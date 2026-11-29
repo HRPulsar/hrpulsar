@@ -1,3 +1,4 @@
+import type { EmploymentDuration } from "./employment-duration";
 import type { DemoPersona } from "./demo";
 import type { SectionCode, SectionLevel } from "./sections";
 
@@ -320,7 +321,7 @@ export interface WorkExperience {
   description: string | null;
   start_date: string;
   end_date: string | null;
-  duration: string | null;
+  duration_parts: EmploymentDuration | null;
   competences: CompetenceRef[];
   created_at: string;
 }
@@ -1203,6 +1204,12 @@ export interface TalentRequiredCompetence {
 }
 
 export interface TalentCardDetail extends TalentCard {
+  /**
+   * HRP-470: false when removing the division would take the card out of
+   * this viewer's hands - a division head on another author's card. Only
+   * the detail read computes it; mutation responses do not carry it.
+   */
+  can_clear_division?: boolean;
   author_id: string;
   tenant_id: string;
   requirements: TalentRequirement[];
@@ -2125,6 +2132,9 @@ export interface InterviewAnalysis {
   key_strength?: string;
   key_risk?: string;
   risk_mitigation?: string;
+  /** HRP-992: the analysis ran without the resume, which the pre-check
+   * judged not to be one. */
+  pre_check?: { resume_skipped?: unknown } | null;
 }
 
 export interface Interview {

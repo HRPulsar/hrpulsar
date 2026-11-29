@@ -170,7 +170,9 @@ def _mutations(s: dict, side: str) -> list[tuple[str, str, dict | None]]:
         ("patch", f"/api/assessments/{a}", {"title": "renamed"}),
         ("post", f"/api/assessments/{a}/status", {"status_code": "cancelled"}),
         ("post", f"/api/assessments/{a}/participants", {"user_id": None}),
-        ("post", f"/api/assessments/{a}/competences", {"competence_ids": []}),
+        # Past the scope check an empty list answers 400 (HRP-1171) — still
+        # "not 403", which is all the in-scope probe asks.
+        ("post", f"/api/assessments/{a}/competences", {"competences": []}),
         ("put", f"/api/assessments/{a}/criteria", {"items": []}),
         ("post", f"/api/assessments/{a}/calibrate", {"results": []}),
         ("post", f"/api/assessments/{a}/calibration/start", None),

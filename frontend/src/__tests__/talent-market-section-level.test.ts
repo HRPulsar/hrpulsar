@@ -55,3 +55,22 @@ describe("the card's Division picker offers the caller's scope (HRP-639)", () =>
     expect(listPage).toContain("const d = flatDivisions.find((d) => d.id === form.division_id);");
   });
 });
+
+// HRP-470: a card created without a division still shows the field - a dash
+// - in every status, with the pencil until the card is terminal.
+describe("the card's Division in Details (HRP-470)", () => {
+  it("is always rendered and editable only on a live card", () => {
+    expect(cardPage).not.toContain("{divisionName && (");
+    expect(cardPage).toContain('{divisionName ?? "\\u2014"}');
+    const pencil = cardPage.indexOf('data-testid="talent-market-btn-edit-division"');
+    expect(pencil).toBeGreaterThan(0);
+    expect(cardPage.slice(pencil - 300, pencil)).toContain("{!isTerminal && canManage && (");
+  });
+
+  it("offers no division only to who keeps the card without one", () => {
+    const picker = cardPage.slice(cardPage.indexOf('data-testid="talent-market-select-edit-division"'));
+    const none = picker.indexOf('<SelectItem value="">{t("divisionNone")}</SelectItem>');
+    expect(none).toBeGreaterThan(0);
+    expect(picker.slice(none - 120, none)).toContain("{card.can_clear_division !== false && (");
+  });
+});

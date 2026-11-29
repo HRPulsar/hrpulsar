@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 //
-// HRP-871: the "assessed" / "expected" chip opens what the match stands on -
-// the person's competences behind the step's capabilities, the score of each
-// and the passing score it was held against. An expected match says so in
-// its own words and shows no score. There is nothing to open for an assigned
+// HRP-871: the "assessed" chip opens what the match stands on - the person's
+// competences behind the step's capabilities, the score of each and the
+// passing score it was held against; a competence the position only expects
+// shows no score (a match itself is always assessed, HRP-913). There is
+// nothing to open for an assigned
 // executor, and nothing at all for a reader the person is hidden from: the
 // coverage row then has no `human`.
 
@@ -134,21 +135,26 @@ it("shows the competence, its score and the passing score behind an assessed mat
   expect(row.textContent).toContain("82%");
 });
 
-it("words an expected match on its own and shows no score", async () => {
+it("lists a competence only expected by the position after the assessed one, with no score", async () => {
+  // HRP-913: a match is always assessed; the grade matrix may still expect
+  // another competence behind the same capability.
   await render({
     ...STEP,
     human: {
       ...HUMAN,
-      label: "expected",
-      grounds: [{ ...HUMAN.grounds![0], state: "expected", percent: null }],
+      grounds: [
+        ...HUMAN.grounds!,
+        { competence_id: "k-2", title: "Lending policy", state: "expected", percent: null, codes: ["P6"] },
+      ],
     },
   });
 
   await open();
 
-  expect(byId("coverage-grounds-drawer")!.getAttribute("data-label")).toBe("expected");
-  expect(byId("coverage-grounds-drawer-text")!.textContent).toBe(enMessages.coverage.groundsExpectedText);
-  const row = byId("coverage-grounds-row-k-1")!;
+  expect(byId("coverage-grounds-drawer")!.getAttribute("data-label")).toBe("assessed");
+  expect(byId("coverage-grounds-drawer-text")!.textContent).toBe(enMessages.coverage.groundsAssessedText);
+  const row = byId("coverage-grounds-row-k-2")!;
+  expect(row.getAttribute("data-state")).toBe("expected");
   expect(row.textContent).toContain(enMessages.coverage.groundsNotAssessed);
   expect(row.textContent).not.toContain("%");
 });

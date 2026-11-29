@@ -2,6 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import type { Interview } from "@/lib/types";
+import { analysisFailureText } from "@/lib/recruitment-helpers";
 import { Check, Circle, Loader2, X } from "lucide-react";
 
 interface AnalysisProgressProps {
@@ -112,7 +113,12 @@ export function AnalysisProgress({ interview }: AnalysisProgressProps) {
       <StageRow
         state={verdict}
         label={t("analysisProgressVerdict")}
-        detail={interview.analysis_error || undefined}
+        detail={
+          analysisFailureText(t, interview.analysis_error) ??
+          (interview.analysis?.pre_check?.resume_skipped
+            ? t("aiPrecheckResumeSkipped")
+            : undefined)
+        }
       />
     </ul>
   );

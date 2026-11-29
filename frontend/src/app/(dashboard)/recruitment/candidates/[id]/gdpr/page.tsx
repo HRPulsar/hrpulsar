@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -31,6 +31,8 @@ type ExportRequest = {
   created_at: string;
 };
 
+const EXPORT_POLL_MS = 3000;
+
 export default function CandidateGDPRPage({
   params,
 }: {
@@ -47,23 +49,45 @@ export default function CandidateGDPRPage({
   const { isAdmin, isHr } = usePermissions();
   const canComply = isAdmin || isHr;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // Only the newest read may write the list: a poll sent before "Start
+  // export" must not overwrite the request that click just created.
+  const latestLoad = useRef(0);
+  // ``silent`` is the poll below: it never raises the spinner, and a failed
+  // tick (a 502 while the backend restarts) keeps the list on screen, so the
+  // processing row - and with it the poll - survives until the next tick.
+  const load = useCallback(async (silent = false) => {
+    const seq = ++latestLoad.current;
+    if (!silent) setLoading(true);
     try {
       const data = await api.get<{ items: ExportRequest[]; total: number }>(
         `/recruitment/gdpr-requests?candidate_id=${id}`,
       );
-      setRequests(data.items);
+      if (seq === latestLoad.current) setRequests(data.items);
     } catch {
-      setRequests([]);
+      if (!silent && seq === latestLoad.current) setRequests([]);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // HRP-989 REDO: the export runs in the background, so a request stayed
+  // "Processing" until F5. Poll while one is in flight and stop as soon as
+  // none is - the vacancy candidates table's pattern (HRP-493).
+  const exportInFlight = requests.some(
+    (r) => r.status === "pending" || r.status === "processing",
+  );
+  useEffect(() => {
+    if (!exportInFlight) return;
+    const timer = setInterval(() => {
+      // Nobody is watching a hidden tab; don't keep the backend busy.
+      if (document.visibilityState === "visible") void load(true);
+    }, EXPORT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [exportInFlight, load]);
 
   async function handleExport() {
     setExporting(true);

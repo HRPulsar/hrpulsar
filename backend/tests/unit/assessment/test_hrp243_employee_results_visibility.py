@@ -23,6 +23,7 @@ from app.modules.assessment.schemas import (
     CompetenceCriteriaItem,
     CriteriaUpdate,
 )
+from app.modules.competence.models import SkillLevel
 from sqlalchemy import select
 
 
@@ -94,6 +95,10 @@ async def _seed_result(db, assessment_id, competence_id) -> AssessmentResult:
 
 async def _create_basic_assessment(db, tenant, user, employee, scale):
     comp = await _make_competence(db, tenant)
+    # HRP-1171: individual competences carry their minimum level.
+    level = SkillLevel(title="Basic", sort_index=1)
+    db.add(level)
+    await db.commit()
     created = await service.create_assessment(
         db,
         tenant.id,
@@ -111,7 +116,9 @@ async def _create_basic_assessment(db, tenant, user, employee, scale):
         created["id"],
         CriteriaUpdate(
             criteria_type="competences",
-            competences=[CompetenceCriteriaItem(competence_id=comp.id)],
+            competences=[
+                CompetenceCriteriaItem(competence_id=comp.id, skill_level_id=level.id)
+            ],
         ),
     )
     return uuid.UUID(str(created["id"])), comp.id

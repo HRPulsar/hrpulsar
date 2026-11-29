@@ -2066,3 +2066,55 @@ async def test_my_loop_prompt_carries_no_issue_codes(
     assert not leaked, f"issue codes reached the personal prompt: {leaked}"
     # And the model was given something to call them instead.
     assert "no development plan" in prompt
+
+
+@pytest.mark.asyncio
+async def test_the_loop_names_the_scope_the_dashboard_picks_its_view_by(
+    auth_client, client, db: AsyncSession, tenant
+):
+    """HRP-1150 (b): the dashboard shows the personal view to whoever sees
+    only themselves, even with "Analytics" open for their role. The loop
+    names the same read scope ``/analytics/hr-metrics`` does - one answer
+    to "sees only themselves", not a guess from the role list."""
+    from app.modules.company.models import Division
+
+    from tests.unit.test_section_gate import _save
+    from tests.unit.test_section_list_tabs import _person
+
+    head = await _person(db, tenant, "manager")
+    division = Division(
+        tenant_id=tenant.id, name=f"Ops {uuid.uuid4().hex[:4]}", manager_id=head.emp.id
+    )
+    db.add(division)
+    await db.commit()
+    await _person(db, tenant, "employee", division_id=division.id)  # the head's subtree
+    nobodys_head = await _person(db, tenant, "manager")
+    alone = await _person(db, tenant, "manager")
+    empty = Division(
+        tenant_id=tenant.id, name=f"New {uuid.uuid4().hex[:4]}", manager_id=alone.emp.id
+    )
+    db.add(empty)
+    await db.commit()
+    hr = await _person(db, tenant, "hr")
+    employee = await _person(db, tenant, "employee")
+    await _save(auth_client, levels={"analytics": {"employee": "view"}})
+
+    async def scopes(h):
+        loop = await client.get("/api/analytics/dev-loop", headers=h)
+        metrics = await client.get("/api/analytics/hr-metrics", headers=h)
+        assert loop.status_code == 200 and metrics.status_code == 200, loop.text
+        return loop.json()["scope"], metrics.json()["scope"]
+
+    for who, h, want in (
+        ("employee with Analytics open", employee.h, "own"),
+        ("manager of no division", nobodys_head.h, "own"),
+        ("manager of a division with nobody else in it", alone.h, "own"),
+        ("manager with a division", head.h, "subtree"),
+        ("hr", hr.h, "workspace"),
+        ("admin", None, "workspace"),  # None: the client's own admin
+    ):
+        assert await scopes(h) == (want, want), who
+
+    # The division's first person makes it a team.
+    await _person(db, tenant, "employee", division_id=empty.id)
+    assert await scopes(alone.h) == ("subtree", "subtree")

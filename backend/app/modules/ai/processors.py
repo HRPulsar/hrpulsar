@@ -3,7 +3,8 @@
 A processor is a company a platform-keyed call hands data to, not a feature:
 Whisper and embeddings both go to ``openai``, SpeechKit to ``yandex``. The
 instance lists the processors every tenant may use (``AI_PROCESSORS_DEFAULT``,
-empty = all); the platform admin adds or removes processors per tenant
+empty = all but the opt-in ``OPT_IN_PROCESSORS``); the platform admin adds or
+removes processors per tenant
 (``tenants.ai_processor_overrides``) or cuts the tenant off platform keys
 entirely (``tenants.ai_own_keys_only``). A tenant's own keys (BYOK) are its
 own contract with the provider and are never restricted here.
@@ -38,9 +39,10 @@ PROCESSOR_LABELS: dict[str, str] = {
     "assemblyai": "AssemblyAI",
 }
 
-# Settings attributes holding each processor's platform key.
+# Settings attributes holding each processor's platform credentials; any
+# one set means the platform can call it.
 _PLATFORM_KEYS: dict[str, tuple[str, ...]] = {
-    "anthropic": ("anthropic_api_key",),
+    "anthropic": ("anthropic_api_key", "anthropic_aws_workspace_id"),
     "openai": ("openai_api_key",),
     "gemini": ("gemini_api_key",),
     "yandex": ("yandex_api_key", "yandex_speechkit_api_key"),
@@ -50,14 +52,21 @@ _PLATFORM_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Processors a tenant's data reaches only when named - in the instance list
+# or per tenant by the platform admin. Jev is a hosted US API with no
+# zero-data-retention terms yet, and since HRP-991/992 it would receive
+# transcript turns and resume text (HRP-991 review).
+OPT_IN_PROCESSORS: frozenset[str] = frozenset({"jev"})
+
+
 def instance_default() -> frozenset[str]:
-    """The instance's list; empty setting = every processor."""
+    """The instance's list; empty setting = every processor but the opt-in ones."""
     names = {
         name.strip().lower()
         for name in settings.ai_processors_default.split(",")
         if name.strip()
     }
-    return frozenset(names) if names else frozenset(PROCESSORS)
+    return frozenset(names) if names else frozenset(PROCESSORS) - OPT_IN_PROCESSORS
 
 
 def effective_processors(
@@ -131,7 +140,20 @@ def _usable(provider: str, allowed: frozenset[str], byok: dict[str, str | None])
     from app.modules.ai import providers
 
     return provider in byok or (
-        provider in allowed and providers.global_key(provider) is not None
+        provider in allowed and providers.has_platform_credentials(provider)
+    )
+
+
+async def provider_usable(
+    db: AsyncSession, tenant_id: uuid.UUID, provider: str
+) -> bool:
+    """Whether a tenant's call can go out on ``provider``: its own key or
+    base_url, or platform credentials on the processor list (HRP-1242)."""
+    from app.modules.ai import providers
+
+    rows = await providers.load_rows(db, tenant_id)
+    return _usable(
+        provider, await allowed_processors(db, tenant_id), providers.byok_models(rows)
     )
 
 

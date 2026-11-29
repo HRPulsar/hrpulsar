@@ -13,12 +13,15 @@ import {
   roundUpTenth,
   selectableProviders,
   settingsToForm,
+  shownProvider,
   withPreset,
+  withProvider,
   type AISettingsFormState,
 } from "@/lib/ai-settings-form";
 import type {
   AISettings,
   AllowedModel,
+  EffortPreset,
   ProviderStatus,
 } from "@/lib/api/ai-settings";
 
@@ -28,6 +31,7 @@ const baseSettings: AISettings = {
   content_language: "en",
   effort_level: "balanced",
   llm_model: null,
+  llm_provider: null,
   temperature: 0.3,
   max_retries: 5,
   company_context: null,
@@ -118,6 +122,151 @@ describe("withPreset", () => {
 
   it("keeps the model when custom is picked", () => {
     expect(withPreset(pinned, "custom")).toEqual(pinned);
+  });
+});
+
+describe("withProvider (HRP-1242)", () => {
+  // The provider picked on the page is saved: the presets run its models.
+  const presets: EffortPreset[] = (["fast", "balanced", "thorough"] as const).map(
+    (name) => ({
+      name,
+      description: name,
+      temperature: 0.3,
+      max_retries: 5,
+      models: {
+        anthropic: `claude-${name}`,
+        openai: `gpt-${name}`,
+        gemini: `gemini-${name}`,
+        yandex: `yandexgpt-${name}`,
+      },
+    }),
+  );
+  const models: AllowedModel[] = [
+    {
+      provider: "anthropic",
+      model: "claude-opus-4-8",
+      label: "Opus",
+      credit_multiplier: 1,
+      accepts_temperature: true,
+    },
+    {
+      provider: "yandex",
+      model: "yandexgpt",
+      label: "YandexGPT Pro",
+      credit_multiplier: 1,
+      accepts_temperature: false,
+    },
+  ];
+
+  const pick = (form: AISettingsFormState, provider: string) =>
+    withProvider(form, provider, models, presets, baseSettings);
+
+  it("saves the picked provider", () => {
+    const next = pick(baseForm, "yandex");
+    expect(next).toEqual({ ...baseForm, llm_provider: "yandex" });
+    expect(buildPatchDiff(baseForm, next)).toEqual({ llm_provider: "yandex" });
+  });
+
+  it("goes back to the saved value when the saved provider is picked again", () => {
+    // Away and back is no change: the workspace keeps following the
+    // platform default instead of pinning it.
+    expect(pick(pick(baseForm, "yandex"), "anthropic")).toEqual(baseForm);
+  });
+
+  it("drops a model of another provider — kept, it would win over the pick", () => {
+    const pinned = {
+      ...baseForm,
+      effort_level: "custom" as const,
+      llm_model: "claude-opus-4-8",
+    };
+    expect(pick(pinned, "yandex")).toEqual({
+      ...pinned,
+      llm_provider: "yandex",
+      llm_model: null,
+    });
+    expect(pick(pinned, "anthropic").llm_model).toBe("claude-opus-4-8");
+  });
+
+  it("keeps the saved pin of the picked provider though the list does not name it", () => {
+    // A dated snapshot is missing from the family-deduped model list.
+    const saved: AISettings = {
+      ...baseSettings,
+      effort_level: "custom",
+      llm_model: "claude-sonnet-4-5-20250929",
+      llm_provider: "anthropic",
+      effective_model: "claude-sonnet-4-5-20250929",
+    };
+    const form = settingsToForm(saved);
+    expect(withProvider(form, "anthropic", models, presets, saved)).toEqual(form);
+  });
+
+  it("only filters the model list for a provider with no preset models", () => {
+    // Browsing a local server's models must not drop the pin.
+    const pinned = {
+      ...baseForm,
+      effort_level: "custom" as const,
+      llm_model: "claude-opus-4-8",
+    };
+    expect(pick(pinned, "openai_compatible")).toEqual(pinned);
+  });
+
+  it("runs the picked provider's tier model until the server answers", () => {
+    const picked = pick(baseForm, "yandex");
+    expect(formRunModel(picked, baseSettings, presets)).toBe("yandexgpt-balanced");
+    expect(
+      formRunModel({ ...picked, effort_level: "fast" }, baseSettings, presets),
+    ).toBe("yandexgpt-fast");
+    expect(
+      formTemperatureApplies(
+        { ...picked, effort_level: "custom", llm_model: null },
+        baseSettings,
+        [
+          ...models,
+          { ...models[1], model: "yandexgpt-balanced", accepts_temperature: true },
+        ],
+        presets,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("shownProvider (HRP-1242)", () => {
+  const providers: ProviderStatus[] = [
+    { provider: "anthropic", label: "Anthropic", configured: true, source: "global", supports_local: false, key_status: null, blocked: false },
+    { provider: "yandex", label: "YandexGPT", configured: false, source: null, supports_local: true, key_status: null, blocked: false },
+    { provider: "gemini", label: "Google Gemini", configured: true, source: "byok", supports_local: false, key_status: "ok", blocked: false },
+  ];
+
+  const models: AllowedModel[] = [
+    {
+      provider: "openai_compatible",
+      model: "llama3.1",
+      label: "llama3.1",
+      credit_multiplier: 1,
+      accepts_temperature: true,
+    },
+  ];
+  const show = (form: AISettingsFormState) =>
+    shownProvider(form, baseSettings, providers, models);
+
+  it("shows the form's pick while the provider is usable", () => {
+    expect(show({ ...baseForm, llm_provider: "gemini" })).toBe("gemini");
+  });
+
+  it("shows what really runs when there is no pick or it lost its key", () => {
+    expect(show(baseForm)).toBe("anthropic");
+    expect(show({ ...baseForm, llm_provider: "yandex" })).toBe("anthropic");
+  });
+
+  it("shows the provider of a pinned model — the pin wins over the pick", () => {
+    expect(
+      show({
+        ...baseForm,
+        effort_level: "custom",
+        llm_model: "llama3.1",
+        llm_provider: "gemini",
+      }),
+    ).toBe("openai_compatible");
   });
 });
 
@@ -261,23 +410,24 @@ describe("temperature control (HRP-1241)", () => {
   };
 
   it("runs the pick, else what the tier runs for the workspace", () => {
-    expect(formRunModel(pinned, settings)).toBe("claude-haiku-4-5-20251001");
-    expect(formRunModel({ ...baseForm, effort_level: "fast" }, settings)).toBe(
+    expect(formRunModel(pinned, settings, [])).toBe("claude-haiku-4-5-20251001");
+    expect(formRunModel({ ...baseForm, effort_level: "fast" }, settings, [])).toBe(
       "llama3.1",
     );
     // A stored pick wins on any tier, as on the backend (picking a preset
     // clears it — withPreset).
-    expect(formRunModel({ ...pinned, effort_level: "fast" }, settings)).toBe(
+    expect(formRunModel({ ...pinned, effort_level: "fast" }, settings, [])).toBe(
       "claude-haiku-4-5-20251001",
     );
     // The custom tier without a pick runs balanced.
-    expect(formRunModel({ ...pinned, llm_model: null }, settings)).toBe(
+    expect(formRunModel({ ...pinned, llm_model: null }, settings, [])).toBe(
       "claude-sonnet-5",
     );
     expect(
       formRunModel(
         { ...baseForm, effort_level: "thorough" },
         { ...settings, preset_runs: {} },
+        [],
       ),
     ).toBeNull();
   });
@@ -290,7 +440,7 @@ describe("temperature control (HRP-1241)", () => {
       llm_model: "gpt-4o",
       effective_model: "gpt-6.2-sol",
     };
-    expect(formRunModel(settingsToForm(saved), saved)).toBe("gpt-6.2-sol");
+    expect(formRunModel(settingsToForm(saved), saved, [])).toBe("gpt-6.2-sol");
   });
 
   it("prices the saved run at the server's multiplier, a new pick off the list", () => {
@@ -305,11 +455,11 @@ describe("temperature control (HRP-1241)", () => {
       effective_model: "claude-opus-5-5-20261101",
       effective_credit_multiplier: 1.4,
     };
-    expect(formMultiplier(settingsToForm(saved), saved, priced)).toBe(1.4);
+    expect(formMultiplier(settingsToForm(saved), saved, priced, [])).toBe(1.4);
     const picked = { ...settingsToForm(saved), llm_model: "claude-opus-5-5" };
-    expect(formMultiplier(picked, saved, priced)).toBe(1.4);
+    expect(formMultiplier(picked, saved, priced, [])).toBe(1.4);
     expect(
-      formMultiplier({ ...picked, llm_model: "qwen2.5-72b" }, saved, priced),
+      formMultiplier({ ...picked, llm_model: "qwen2.5-72b" }, saved, priced, []),
     ).toBe(1.0);
   });
 
@@ -351,37 +501,39 @@ describe("temperature control (HRP-1241)", () => {
       llm_model: "claude-haiku-4-5-20251001",
       effective_temperature_applies: false,
     };
-    expect(formTemperatureApplies(pinned, saved, models)).toBe(false);
+    expect(formTemperatureApplies(pinned, saved, models, [])).toBe(false);
     expect(
       formTemperatureApplies(
         settingsToForm(baseSettings),
         { ...baseSettings, effective_temperature_applies: true },
         models,
+        [],
       ),
     ).toBe(true);
   });
 
   it("follows the tier's run for a tier picked in the form", () => {
     const fast = withPreset(settingsToForm(settings), "fast");
-    expect(formTemperatureApplies(fast, settings, models)).toBe(true);
+    expect(formTemperatureApplies(fast, settings, models, [])).toBe(true);
     const thorough = withPreset(settingsToForm(settings), "thorough");
-    expect(formTemperatureApplies(thorough, settings, models)).toBe(false);
+    expect(formTemperatureApplies(thorough, settings, models, [])).toBe(false);
     // The custom tier without a pick runs balanced.
     const custom = { ...settingsToForm(settings), effort_level: "custom" as const };
-    expect(formTemperatureApplies(custom, settings, models)).toBe(false);
+    expect(formTemperatureApplies(custom, settings, models, [])).toBe(false);
   });
 
   it("asks the model list only for a model just picked", () => {
-    expect(formTemperatureApplies(pinned, settings, models)).toBe(true);
+    expect(formTemperatureApplies(pinned, settings, models, [])).toBe(true);
     expect(
       formTemperatureApplies(
         { ...pinned, llm_model: "claude-sonnet-5-5" },
         settings,
         models,
+        [],
       ),
     ).toBe(false);
     expect(
-      formTemperatureApplies({ ...pinned, llm_model: "qwen2.5-72b" }, settings, models),
+      formTemperatureApplies({ ...pinned, llm_model: "qwen2.5-72b" }, settings, models, []),
     ).toBe(true);
   });
 });

@@ -363,11 +363,15 @@ async def _last_passed_percents(
     HRP-129 REDO: when the assessment ran at a level *higher* than required,
     project the result down to the required level using the per-level
     breakdown (HRP-90 cascade) — average of breakdown rows with
-    ``sort_index <= required_sort``. This matches the Employee Competences
-    tab (HRP-153) and the spec example in the product owner's 2026-05-27 comment.
-    Falls back to ``AssessmentResult.percent`` when no breakdown is
-    available (assessment without answers/scale — only seen in synthetic
-    test fixtures; real Done assessments always carry the breakdown).
+    ``sort_index <= required_sort`` (the spec example in the product
+    owner's 2026-05-27 comment).
+
+    HRP-1150: when the required level is the assessment's own level (or
+    nothing is required), the assessment's stored ``AssessmentResult.percent``
+    is the answer — the number its results page, the employee dashboard and
+    the Employee Competences tab print, calibration included. Re-averaging
+    the rounded breakdown rows drifted by a point. The stored result also
+    answers when no breakdown is available (assessment without answers).
     """
     if not employee_ids or not required_pairs:
         return {}
@@ -529,6 +533,13 @@ async def _last_passed_percents(
     for (emp_id, comp_id), (asmt_id, fallback) in chosen.items():
         required_sort = required_sort_by_comp.get(comp_id)
         breakdown_rows = breakdowns.get(asmt_id, {}).get(comp_id, [])
+        top_sort = max((r["sort_index"] for r in breakdown_rows), default=None)
+        if fallback is not None and (
+            required_sort is None or top_sort is None or required_sort >= top_sort
+        ):
+            # The assessment's own level: its stored result (HRP-1150).
+            out.setdefault(emp_id, {})[comp_id] = fallback
+            continue
         projected: int | None = None
         if breakdown_rows:
             if required_sort is None:

@@ -46,11 +46,11 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
 
     from app.config import settings
     from app.core.s3 import upload_file
-    from app.models import Person
     from app.modules.company.models import Tenant
     from app.modules.recruitment.assessment_service import (
         _ai_score_on_scale,
         _legacy_matrix_scale,
+        _load_manager_cell_scores,
         _matrix_scale_from,
         competence_cells_from_run_data,
     )
@@ -65,10 +65,8 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
     from app.modules.recruitment.models import (
         AIAnalysisRun,
         AIAssessment,
-        Candidate,
         CandidateVacancy,
         ConsolidatedReport,
-        HumanAssessment,
         Interview,
         Vacancy,
         VacancyProfile,
@@ -155,7 +153,6 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
             )
             cv_ids = [cv.id for cv in cvs]
 
-            persons_by_candidate: dict[uuid.UUID, Person] = {}
             candidate_ids = {cv.candidate_id for cv in cvs}
             # HRP-685 / HRP-704: "has a resume" is one shared predicate —
             # a completed ``file_type='resume'`` row unioned with the
@@ -166,27 +163,6 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
             candidates_with_resume = candidate_ids_with_resume_sync(
                 db, vacancy.tenant_id, candidate_ids
             )
-            if candidate_ids:
-                cand_rows = (
-                    db.execute(select(Candidate).where(Candidate.id.in_(candidate_ids)))
-                    .scalars()
-                    .all()
-                )
-                person_ids = {c.person_id for c in cand_rows if c.person_id}
-                persons: dict[uuid.UUID, Person] = {}
-                if person_ids:
-                    persons = {
-                        p.id: p
-                        for p in db.execute(
-                            select(Person).where(Person.id.in_(person_ids))
-                        )
-                        .scalars()
-                        .all()
-                    }
-                for c in cand_rows:
-                    if c.person_id and c.person_id in persons:
-                        persons_by_candidate[c.id] = persons[c.person_id]
-
             stage_names: dict[uuid.UUID, str] = {}
             stage_ids = {cv.stage_id for cv in cvs if cv.stage_id}
             if stage_ids:
@@ -198,33 +174,6 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                     .all()
                 )
                 stage_names = {s.id: s.name for s in stage_rows}
-
-            candidates_payload: list[dict] = []
-            for cv in cvs:
-                person = persons_by_candidate.get(cv.candidate_id)
-                name = (
-                    (
-                        f"{(person.first_name or '').strip()} "
-                        f"{(person.last_name or '').strip()}"
-                    ).strip()
-                    if person
-                    else ""
-                )
-                candidates_payload.append(
-                    {
-                        "candidate_id": cv.candidate_id,
-                        "candidate_vacancy_id": cv.id,
-                        "name": name or "Unknown",
-                        "email": getattr(person, "email", None) if person else None,
-                        "phone": getattr(person, "phone", None) if person else None,
-                        "status": cv.status,
-                        "stage_name": (
-                            stage_names.get(cv.stage_id) if cv.stage_id else None
-                        ),
-                        "ranking_score": cv.ranking_score,
-                        "source": None,
-                    }
-                )
 
             interviews = (
                 db.execute(
@@ -238,56 +187,6 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                 if cv_ids
                 else []
             )
-            interview_payload: list[dict] = []
-            findings_payload: list[dict] = []
-            red_flags_payload: list[dict] = []
-            verdict_rows: list[dict] = []
-            for iv in interviews:
-                iv_cv = next((c for c in cvs if c.id == iv.candidate_vacancy_id), None)
-                if iv_cv is None:
-                    continue
-                person = persons_by_candidate.get(iv_cv.candidate_id)
-                cand_name = (
-                    (
-                        f"{(person.first_name or '').strip()} "
-                        f"{(person.last_name or '').strip()}"
-                    ).strip()
-                    if person
-                    else ""
-                )
-                analysis = iv.analysis_data or {}
-                interview_payload.append(
-                    {
-                        "candidate_name": cand_name or "Unknown",
-                        "interview_date": (
-                            iv.interview_date.isoformat() if iv.interview_date else None
-                        ),
-                        "interviewer_name": None,
-                        "duration_seconds": iv.duration_seconds,
-                        "analysis": analysis,
-                    }
-                )
-                for f in analysis.get("process_findings") or []:
-                    if isinstance(f, dict):
-                        findings_payload.append(
-                            {**f, "candidate_name": cand_name or "Unknown"}
-                        )
-                for r in analysis.get("red_flags") or []:
-                    if isinstance(r, dict):
-                        red_flags_payload.append(
-                            {**r, "candidate_name": cand_name or "Unknown"}
-                        )
-                if analysis.get("verdict_summary") or analysis.get("key_strength"):
-                    verdict_rows.append(
-                        {
-                            "candidate_name": cand_name or "Unknown",
-                            "verdict_summary": analysis.get("verdict_summary"),
-                            "key_strength": analysis.get("key_strength"),
-                            "key_risk": analysis.get("key_risk"),
-                            "risk_mitigation": analysis.get("risk_mitigation"),
-                        }
-                    )
-
             from app.modules.recruitment.models import ScaleConfig
 
             active_scale = db.execute(
@@ -341,20 +240,6 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                 matrix_scale = _legacy_matrix_scale(active_scale)
             min_score, max_score = matrix_scale.min_score, matrix_scale.max_score
 
-            # Comparison grid (covers SCR-56) — averages over evaluators on
-            # the human side, falls back to AI when no human scores exist.
-            human_rows = (
-                db.execute(
-                    select(HumanAssessment).where(
-                        HumanAssessment.candidate_vacancy_id.in_(cv_ids),
-                        HumanAssessment.tenant_id == vacancy.tenant_id,
-                    )
-                )
-                .scalars()
-                .all()
-                if cv_ids
-                else []
-            )
             interview_cv_map = {iv.id: iv.candidate_vacancy_id for iv in interviews}
             ai_rows = (
                 db.execute(
@@ -368,128 +253,21 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                 if interviews
                 else []
             )
-            human_buckets: dict[uuid.UUID, dict[str, list[float]]] = {}
-            for hs in human_rows:
-                if hs.score is None:
-                    continue
-                target_cv = next(
-                    (c for c in cvs if c.id == hs.candidate_vacancy_id), None
-                )
-                if not target_cv:
-                    continue
-                bucket = human_buckets.setdefault(
-                    target_cv.candidate_id, {}
-                ).setdefault(str(hs.competence_id), [])
-                # Canvas cells are entered against the tenant ScaleConfig;
-                # rebased onto the vacancy scale the way the matrix does.
-                bucket.append(round(float(hs.score) * matrix_scale.legacy_ratio, 2))
-            ai_buckets: dict[uuid.UUID, dict[str, list[float]]] = {}
-            for ai in ai_rows:
-                if ai.score is None:
-                    continue
-                cv_id = interview_cv_map.get(ai.interview_id)
-                target_cv = next((c for c in cvs if c.id == cv_id), None)
-                if not target_cv:
-                    continue
-                bucket = ai_buckets.setdefault(target_cv.candidate_id, {}).setdefault(
-                    str(ai.competence_id), []
-                )
-                bucket.append(float(ai.score))
-
-            comparison_competences: list[dict] = []
+            # HRP-774 REDO 12.11 — manager scores through the matrix's own
+            # loader: round sheets (Manager assessments) plus Canvas cells,
+            # the same round choice and the same rebase onto the vacancy
+            # scale. The workbook used to read Canvas cells only, so a
+            # candidate scored in a round printed dashes on every sheet while
+            # the matrix showed the scores.
+            manager_index = _load_manager_cell_scores(
+                db,
+                vacancy.tenant_id,
+                cv_ids,
+                legacy_ratio=matrix_scale.legacy_ratio,
+            )
             profile_competences = (
                 (profile.profile_data or {}).get("competences", []) if profile else []
             )
-
-            def _candidate_display_name(cv: CandidateVacancy) -> str:
-                person = persons_by_candidate.get(cv.candidate_id)
-                if not person:
-                    return "Unknown"
-                return (
-                    f"{person.first_name or ''} {person.last_name or ''}".strip()
-                    or "Unknown"
-                )
-
-            comparison_candidates_payload = [
-                {"id": cv.candidate_id, "name": _candidate_display_name(cv)}
-                for cv in cvs
-            ]
-            for comp in profile_competences:
-                if not isinstance(comp, dict):
-                    continue
-                cid = normalize_competence_id(comp.get("id") or comp.get("name") or "")
-                if cid is None:
-                    continue
-                comp_key = str(cid)
-                cells = []
-                scored = []
-                for cand in comparison_candidates_payload:
-                    cand_id = cand["id"]
-                    if not isinstance(cand_id, uuid.UUID):
-                        continue
-                    human_vals = human_buckets.get(cand_id, {}).get(comp_key)
-                    score: float | None = None
-                    if human_vals:
-                        score = sum(human_vals) / len(human_vals)
-                    else:
-                        ai_vals = ai_buckets.get(cand_id, {}).get(comp_key)
-                        if ai_vals:
-                            score = sum(ai_vals) / len(ai_vals)
-                    if score is not None:
-                        scored.append(score)
-                    cells.append({"candidate_id": cand_id, "score": score})
-                divergence = (
-                    round(max(scored) - min(scored), 2) if len(scored) >= 2 else None
-                )
-                comparison_competences.append(
-                    {
-                        "name": comp.get("name") or comp.get("id"),
-                        "cells": cells,
-                        "divergence": divergence,
-                    }
-                )
-
-            # Human assessments listing (one row per (candidate, comp)).
-            comp_name_by_id: dict[str, str] = {}
-            for comp in profile_competences:
-                if isinstance(comp, dict):
-                    cid = normalize_competence_id(
-                        comp.get("id") or comp.get("name") or ""
-                    )
-                    if cid is not None:
-                        comp_name_by_id[str(cid)] = (
-                            comp.get("name") or comp.get("id") or ""
-                        )
-            assessments_payload: list[dict] = []
-            for hs in human_rows:
-                target_cv = next(
-                    (c for c in cvs if c.id == hs.candidate_vacancy_id), None
-                )
-                if not target_cv:
-                    continue
-                person = persons_by_candidate.get(target_cv.candidate_id)
-                cand_name = (
-                    (
-                        f"{(person.first_name or '').strip()} "
-                        f"{(person.last_name or '').strip()}"
-                    ).strip()
-                    if person
-                    else ""
-                )
-                assessments_payload.append(
-                    {
-                        "candidate_name": cand_name or "Unknown",
-                        "competence_name": comp_name_by_id.get(str(hs.competence_id))
-                        or str(hs.competence_id),
-                        "evaluator_name": hs.evaluator_name or "",
-                        "score": (
-                            None
-                            if hs.score is None
-                            else round(float(hs.score) * matrix_scale.legacy_ratio, 2)
-                        ),
-                        "comment": hs.comment or "",
-                    }
-                )
 
             tenant = db.get(Tenant, vacancy.tenant_id)
             branding: dict = {"tenant_name": tenant.name if tenant else None}
@@ -744,11 +522,11 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
             def _cv_display_name(cv_obj: CandidateVacancy) -> str:
                 # HRP-525 — resume-sourced candidates have no Person row
                 # (person_id is optional since HRP-181 REDO), so keying
-                # the name off ``persons_by_candidate`` rendered every one
-                # of them as "Unknown" — including in the Detail sheet
-                # title. ``candidate_display_name`` prefers the
-                # denormalised ``Candidate.full_name`` and only then falls
-                # back to the linked person.
+                # the name off the linked Person rendered every one of
+                # them as "Unknown" — including in the Detail sheet title.
+                # ``candidate_display_name`` prefers the denormalised
+                # ``Candidate.full_name`` and only then falls back to the
+                # linked person.
                 return candidate_display_name(cv_obj.candidate)
 
             # Per-candidate aggregates (Manager % + AI %, with not_covered
@@ -766,7 +544,9 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                 divergence_count = 0
                 cells_for_matrix: list[dict] = []
                 for ckey in comp_keys:
-                    human_vals = human_buckets.get(cv.candidate_id, {}).get(ckey)
+                    human_vals = [
+                        e["score"] for e in manager_index.get(cv.id, {}).get(ckey, [])
+                    ]
                     manager_score: float | None = None
                     if human_vals:
                         manager_score = round(sum(human_vals) / len(human_vals), 2)

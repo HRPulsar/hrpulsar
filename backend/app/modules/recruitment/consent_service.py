@@ -185,14 +185,7 @@ async def send_consent_request(
     candidate = await _get_candidate(db, tenant_id, candidate_id)
 
     if data.template_id is None:
-        template = (
-            await db.execute(
-                select(ConsentTemplate).where(
-                    ConsentTemplate.tenant_id == tenant_id,
-                    ConsentTemplate.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
+        template = await _active_template(db, tenant_id)
     else:
         template = (
             await db.execute(
@@ -250,6 +243,19 @@ async def send_consent_request(
     )
 
     return _consent_request_to_read(request)
+
+
+async def _active_template(
+    db: AsyncSession, tenant_id: uuid.UUID
+) -> ConsentTemplate | None:
+    return (
+        await db.execute(
+            select(ConsentTemplate).where(
+                ConsentTemplate.tenant_id == tenant_id,
+                ConsentTemplate.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
 
 
 def _issue_consent_request(
@@ -362,6 +368,13 @@ async def resend_consent_request(
     original was issued for - charged like a send.
     (c) A live link whose address was corrected is superseded by a new
     token with the same expiry: the first letter went to someone else.
+
+    HRP-1133: every branch sends the consent text in force *now* - the
+    tenant's active template, which may have replaced the one the first
+    letter carried. A live link whose text changed since is superseded by a
+    new token, as for a corrected address: the candidate may have read the
+    old text behind the old link, and signing it must not record the new
+    one. The request is locked, so a signature in flight cannot interleave.
     """
 
     import logging
@@ -380,12 +393,16 @@ async def resend_consent_request(
             )
             .order_by(ConsentRequest.created_at.desc())
             .limit(1)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if request is None:
         raise AppError("no_pending_consent_request", status.HTTP_404_NOT_FOUND)
 
-    template = await db.get(ConsentTemplate, request.template_id)
+    # With every template switched off since, the link keeps its own text.
+    template = await _active_template(db, tenant_id) or await db.get(
+        ConsentTemplate, request.template_id
+    )
     if template is None:
         raise AppError("consent_template_not_found", status.HTTP_404_NOT_FOUND)
 
@@ -416,9 +433,12 @@ async def resend_consent_request(
             db, tenant_id, user_id, "recruitment.send_consent_request"
         )
         remaining = issued_for
-    elif (request.email or "").lower() != (email or "").lower():
+    elif (request.email or "").lower() != (
+        email or ""
+    ).lower() or request.template_id != template.id:
         # The address was corrected: whoever got the first, mis-addressed
-        # letter must not keep a token that signs for the candidate. The new
+        # letter must not keep a token that signs for the candidate. Or the
+        # consent text changed: the old link shows the old text. The new
         # link keeps the old one's expiry, so this stays a free re-send.
         request.status = "superseded"
         request = _issue_consent_request(

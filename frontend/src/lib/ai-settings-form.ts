@@ -3,6 +3,8 @@ import type {
   AISettingsPatch,
   AllowedModel,
   EffortLevel,
+  EffortPreset,
+  LLMProvider,
   PresetTier,
   ProviderStatus,
 } from "@/lib/api/ai-settings";
@@ -11,6 +13,7 @@ export type AISettingsFormState = {
   content_language: AISettings["content_language"];
   effort_level: EffortLevel;
   llm_model: string | null;
+  llm_provider: LLMProvider | null;
   temperature: number;
   max_retries: number;
   company_context: string;
@@ -21,6 +24,7 @@ export function settingsToForm(s: AISettings): AISettingsFormState {
     content_language: s.content_language,
     effort_level: s.effort_level,
     llm_model: s.llm_model,
+    llm_provider: s.llm_provider,
     temperature: s.temperature,
     max_retries: s.max_retries,
     company_context: s.company_context ?? "",
@@ -41,6 +45,53 @@ export function withPreset(
   };
 }
 
+/** HRP-1242: form after a provider is picked. The presets run it, and a
+ * model of another provider is dropped — kept, it would win over the pick.
+ * Picking the saved provider again restores the saved provider — not a pin
+ * the first pick dropped: the model field shows that, and saving drops it.
+ * A provider with no preset models (a local server) only filters the model
+ * list: the form stays as it is. */
+export function withProvider(
+  form: AISettingsFormState,
+  provider: string,
+  models: AllowedModel[],
+  presets: EffortPreset[],
+  settings: AISettings,
+): AISettingsFormState {
+  if (!presets.some((p) => provider in p.models)) return form;
+  // The saved pin counts too: a dated snapshot is missing from the
+  // family-deduped list.
+  const keepsModel =
+    models.some((m) => m.provider === provider && m.model === form.llm_model) ||
+    (form.llm_model === settings.llm_model &&
+      settings.effective_provider === provider);
+  const saved = settings.llm_provider ?? settings.effective_provider;
+  return {
+    ...form,
+    llm_provider:
+      provider === saved ? settings.llm_provider : (provider as LLMProvider),
+    ...(form.llm_model && !keepsModel ? { llm_model: null } : {}),
+  };
+}
+
+/** HRP-1242: the provider the dropdown shows — a pinned model's (the pin
+ * wins), else the form's pick while the workspace can use it, else what the
+ * saved settings really run (a pick that lost its key gives way to the
+ * platform default on the server). */
+export function shownProvider(
+  form: AISettingsFormState,
+  settings: AISettings,
+  providers: ProviderStatus[],
+  models: AllowedModel[],
+): string {
+  const pinned = models.find((m) => m.model === form.llm_model)?.provider;
+  if (form.llm_model && pinned) return pinned;
+  const picked = form.llm_provider;
+  return picked && providers.some((p) => p.provider === picked && p.configured)
+    ? picked
+    : settings.effective_provider;
+}
+
 export function buildPatchDiff(
   base: AISettingsFormState,
   next: AISettingsFormState,
@@ -54,6 +105,9 @@ export function buildPatchDiff(
   }
   if ((base.llm_model ?? null) !== (next.llm_model ?? null)) {
     patch.llm_model = next.llm_model;
+  }
+  if ((base.llm_provider ?? null) !== (next.llm_provider ?? null)) {
+    patch.llm_provider = next.llm_provider;
   }
   if (base.temperature !== next.temperature) {
     patch.temperature = next.temperature;
@@ -120,12 +174,39 @@ function runTier(form: AISettingsFormState): PresetTier {
   return form.effort_level === "custom" ? "balanced" : form.effort_level;
 }
 
-/** The form still holds the saved tier and model — the server's resolved
- * answers (effective model, its temperature) are exact for it. */
+function providerMatchesSaved(
+  form: AISettingsFormState,
+  settings: AISettings,
+): boolean {
+  return (form.llm_provider ?? null) === (settings.llm_provider ?? null);
+}
+
+/** The form still holds the saved tier, model and provider — the server's
+ * resolved answers (effective model, its temperature) are exact for it. */
 function matchesSaved(form: AISettingsFormState, settings: AISettings): boolean {
   return (
     form.effort_level === settings.effort_level &&
-    (form.llm_model ?? null) === (settings.llm_model ?? null)
+    (form.llm_model ?? null) === (settings.llm_model ?? null) &&
+    providerMatchesSaved(form, settings)
+  );
+}
+
+/** The model the form's tier runs with nothing picked: the server's answer
+ * for the saved provider; for a provider just picked (HRP-1242), that
+ * provider's preset model until the save brings the server's answer. */
+function tierModel(
+  form: AISettingsFormState,
+  settings: AISettings,
+  presets: EffortPreset[],
+): string | null {
+  const tier = runTier(form);
+  if (providerMatchesSaved(form, settings)) {
+    return settings.preset_runs[tier]?.model ?? null;
+  }
+  const provider = form.llm_provider ?? settings.effective_provider;
+  return (
+    presets.find((p) => p.name === tier)?.models[provider as LLMProvider] ??
+    null
   );
 }
 
@@ -137,9 +218,10 @@ export function formMultiplier(
   form: AISettingsFormState,
   settings: AISettings,
   models: AllowedModel[],
+  presets: EffortPreset[],
 ): number {
   if (matchesSaved(form, settings)) return settings.effective_credit_multiplier;
-  const run = formRunModel(form, settings);
+  const run = formRunModel(form, settings, presets);
   return models.find((m) => m.model === run)?.credit_multiplier ?? 1.0;
 }
 
@@ -151,9 +233,10 @@ export function formMultiplier(
 export function formRunModel(
   form: AISettingsFormState,
   settings: AISettings,
+  presets: EffortPreset[],
 ): string | null {
   if (matchesSaved(form, settings)) return settings.effective_model;
-  return form.llm_model || settings.preset_runs[runTier(form)]?.model || null;
+  return form.llm_model || tierModel(form, settings, presets);
 }
 
 /** HRP-1241: whether a model takes `temperature`, per the /models list. A
@@ -174,9 +257,13 @@ export function formTemperatureApplies(
   form: AISettingsFormState,
   settings: AISettings,
   models: AllowedModel[],
+  presets: EffortPreset[],
 ): boolean {
   if (matchesSaved(form, settings)) return settings.effective_temperature_applies;
   if (form.llm_model) return modelTakesTemperature(models, form.llm_model);
+  if (!providerMatchesSaved(form, settings)) {
+    return modelTakesTemperature(models, tierModel(form, settings, presets));
+  }
   return settings.preset_runs[runTier(form)]?.accepts_temperature ?? true;
 }
 

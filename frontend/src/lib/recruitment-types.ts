@@ -626,6 +626,12 @@ export interface AiAnalysisRun {
   // made without a resume reads ``transcript_only`` here while ``mode``
   // still says ``full``.
   readiness?: AiReadiness;
+  // HRP-992: the code of the pre-check gate that stopped this run
+  // (failed status), worded by `analysisFailureText`; null otherwise.
+  rejection_code?: string | null;
+  // HRP-992: a full run analysed without the resume, which the pre-check
+  // judged not to be one - a warning, not a failure.
+  resume_skipped?: boolean;
 }
 
 /** HRP-685 — what the chip next to a verdict says the analysis was based on. */

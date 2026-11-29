@@ -111,6 +111,10 @@ class SourceVacancy(BaseModel):
 
 
 class TalentCardDetail(TalentCardRead):
+    # HRP-470: whether removing the division leaves the card in this
+    # viewer's hands (``TalentScope.keeps_without_division``). Detail only
+    # and required - mutation responses are TalentCardRead and never guess it.
+    can_clear_division: bool
     specializations: list[SpecializationLink] = []
     competences: list[CompetenceLink] = []
     requirements: list[RequirementRead] = []

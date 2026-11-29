@@ -589,10 +589,14 @@ async def test_outside_routes_never_reach_the_talent_market(
     ],
 )
 async def test_agency_title_is_in_the_tenant_language(
-    db, tenant, user, seeded, language, title
+    db, tenant, user, seeded, language, title, monkeypatch
 ):
     """(d): the prefix is the tenant's content language - the language the
     draft and its steps are written in - not the reader's interface."""
+    from app.config import settings
+
+    # HRP-1249: ru is offered only where AVAILABLE_LOCALES lists it.
+    monkeypatch.setattr(settings, "available_locales", "ru,en")
     if title is None:
         catalogs = pytest.importorskip("ee.i18n_catalogs")
         prefix = catalogs.load_catalog(language)["work_hire_need"]["agency_title"]

@@ -176,6 +176,70 @@ class TestAssessmentAndPdpStats:
         assert stats["by_status"] == {"in_progress": 1, "done": 1}
         assert stats["avg_progress"] == 70.0
 
+    async def test_avg_score_counts_completed_assessments_only(
+        self, db: AsyncSession, tenant, user, status_done, type_self
+    ):
+        """HRP-1121 (a): results of an assessment still on review stay out."""
+        on_review = (
+            await db.execute(
+                select(AssessmentStatus).where(AssessmentStatus.code == "on_review")
+            )
+        ).scalar_one_or_none() or AssessmentStatus(
+            code="on_review", title="On review", sequence=5
+        )
+        db.add(on_review)
+        await db.flush()
+        emp = await _make_employee(db, tenant, name="Done")
+        done = await _make_assessment(
+            db, tenant, emp, status_done, type_self, initiator_id=user.id
+        )
+        open_ = await _make_assessment(
+            db, tenant, emp, on_review, type_self, initiator_id=user.id
+        )
+        comp = await _make_competence(db, tenant)
+        db.add(
+            AssessmentResult(
+                assessment_id=done.id, competence_id=comp.id, avg_score=4.0
+            )
+        )
+        db.add(
+            AssessmentResult(
+                assessment_id=open_.id, competence_id=comp.id, avg_score=1.0
+            )
+        )
+        await db.commit()
+
+        stats = await analytics_service.assessment_stats(db, tenant.id, None)
+        assert stats["total"] == 2
+        assert stats["avg_score"] == 4.0
+
+    async def test_avg_pdp_progress_skips_draft_and_cancelled(
+        self, db: AsyncSession, tenant, user
+    ):
+        """HRP-1121 (b): draft and cancelled plans are counted, not averaged."""
+        emp = await _make_employee(db, tenant, name="PdpAvg")
+        for status, progress in (
+            ("in_progress", 40),
+            ("done", 100),
+            ("draft", 0),
+            ("cancelled", 10),
+        ):
+            db.add(
+                PDP(
+                    tenant_id=tenant.id,
+                    title=f"PDP-{status}",
+                    employee_id=emp.id,
+                    author_id=user.id,
+                    status=status,
+                    total_progress=progress,
+                )
+            )
+        await db.commit()
+
+        stats = await analytics_service.pdp_stats(db, tenant.id, None)
+        assert stats["total"] == 4
+        assert stats["avg_progress"] == 70.0
+
 
 class TestExportAssessmentsXlsx:
     async def test_export_contains_rows(

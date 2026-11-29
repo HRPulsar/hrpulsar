@@ -898,3 +898,136 @@ class TestQueryCounts:
             f"Competence Overview must batch SQL -- got {len(executed)} statements "
             f"for 10 assessments. Last few: {executed[-5:]}"
         )
+
+
+class TestStoredResultWins:
+    """HRP-1150: the tab printed 34% where the assessment's results page
+    and the employee dashboard printed 33% — it averaged the per-level rows
+    (each already rounded) instead of reading the stored result. A row at
+    the assessment's own level shows ``AssessmentResult.percent``."""
+
+    @staticmethod
+    def _rows(setup, *percents):
+        names = ("basic", "intermediate", "advanced")
+        return [
+            {
+                "skill_level_id": setup[names[i]].id,
+                "skill_level_title": names[i].title(),
+                "sort_index": i,
+                "percent": pct,
+            }
+            for i, pct in enumerate(percents)
+        ]
+
+    async def _seed(self, db, tenant, emp, done_status, setup, monkeypatch, rows):
+        a = await _make_assessment(
+            db, tenant, emp, done_status, completed_at=datetime(2024, 5, 1, tzinfo=UTC)
+        )
+        monkeypatch.setattr(
+            "app.modules.assessment.breakdown_service.compute_per_level_breakdowns_batch",
+            _stub_breakdown(per_assessment_rows={a.id: rows(a)}),
+        )
+        return a
+
+    async def _store(self, db, a, comp, percent):
+        from app.modules.assessment.models import AssessmentResult
+
+        db.add(
+            AssessmentResult(
+                assessment_id=a.id,
+                competence_id=comp.id,
+                avg_score=percent / 100,
+                percent=percent,
+            )
+        )
+        await db.commit()
+
+    async def test_other_row_shows_the_stored_result(
+        self,
+        db,
+        tenant,
+        employee_with_position,
+        competence_setup,
+        done_status,
+        monkeypatch,
+    ):
+        # Comp A required at Intermediate, assessed at Advanced -> Other.
+        # Rows 33/33/34 average to 33.3 -> 33; the stored result is 34.
+        setup = competence_setup
+        a = await self._seed(
+            db,
+            tenant,
+            employee_with_position,
+            done_status,
+            setup,
+            monkeypatch,
+            lambda a: {setup["comp_a"].id: self._rows(setup, 33, 33, 34)},
+        )
+        await self._store(db, a, setup["comp_a"], 34)
+
+        result = await compute_competence_overview(
+            db, tenant.id, employee_with_position
+        )
+
+        other = {r["competence_title"]: r for r in result["other"]}
+        assert other["Comp A"]["percent"] == 34
+        # A cut below the assessed level has no stored number: the cascade.
+        current = {r["competence_title"]: r for r in result["current_position"]}
+        assert current["Comp A"]["percent"] == 33
+
+    async def test_current_row_at_the_assessed_level_shows_the_stored_result(
+        self,
+        db,
+        tenant,
+        employee_with_position,
+        competence_setup,
+        done_status,
+        monkeypatch,
+    ):
+        # Comp B required at Advanced, assessed at Advanced; a reviewer's
+        # calibration moved the stored result to 70.
+        setup = competence_setup
+        a = await self._seed(
+            db,
+            tenant,
+            employee_with_position,
+            done_status,
+            setup,
+            monkeypatch,
+            lambda a: {setup["comp_b"].id: self._rows(setup, 50, 50, 50)},
+        )
+        await self._store(db, a, setup["comp_b"], 70)
+
+        result = await compute_competence_overview(
+            db, tenant.id, employee_with_position
+        )
+
+        current = {r["competence_title"]: r for r in result["current_position"]}
+        assert current["Comp B"]["percent"] == 70
+
+    async def test_without_a_stored_result_the_breakdown_still_answers(
+        self,
+        db,
+        tenant,
+        employee_with_position,
+        competence_setup,
+        done_status,
+        monkeypatch,
+    ):
+        setup = competence_setup
+        await self._seed(
+            db,
+            tenant,
+            employee_with_position,
+            done_status,
+            setup,
+            monkeypatch,
+            lambda a: {setup["comp_b"].id: self._rows(setup, 40, 50, 60)},
+        )
+
+        result = await compute_competence_overview(
+            db, tenant.id, employee_with_position
+        )
+
+        current = {r["competence_title"]: r for r in result["current_position"]}
+        assert current["Comp B"]["percent"] == 50

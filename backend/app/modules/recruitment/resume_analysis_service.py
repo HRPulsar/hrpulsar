@@ -246,9 +246,12 @@ async def _enqueue_resume_only_unbilled(
     tenant_id: uuid.UUID,
     candidate_vacancy_id: uuid.UUID,
     actor_user_id: uuid.UUID | None = None,
+    *,
+    bulk: bool = False,
 ) -> dict:
     """Inner worker used by the BILLABLE single-row entry point AND by
-    the bulk fan-out. Bulk pays once at the wrapper level
+    the bulk fan-out (``bulk=True``, marked on the run so a refund finds
+    the batch charge). Bulk pays once at the wrapper level
     (``recruitment.bulk_analyze_resume_only`` × N), so it must NOT call
     the wrapped public entry point — that would double-charge by going
     through ``ee/billing.py``'s monkey-patched ``enqueue_resume_only_analysis``
@@ -307,7 +310,7 @@ async def _enqueue_resume_only_unbilled(
         # banner render.
         resume_snapshot_hash=_compute_resume_snapshot_hash(parsed_resume),
         created_by_id=actor_user_id,
-        analysis_data={},
+        analysis_data={"bulk": True} if bulk else {},
     )
     db.add(run)
     # Mark the readiness mirror so the table caption knows a resume
@@ -758,14 +761,49 @@ async def cancel_ai_analysis_run(
     run.cancelled_at = now
     run.cancelled_by_id = actor_user_id
 
-    # Resume-only writes ``cv.ai_readiness='resume_only'`` on enqueue;
-    # top-up sets ``resume_and_transcript``. The cancel should not
-    # leave that mirror advertising work that never landed — but it
-    # also must not erase a prior completed run's readiness. Look up
-    # the latest still-completed run for the same cv and roll the
-    # readiness back to that snapshot.
-    from app.modules.recruitment.models import AIAnalysisRun, CandidateVacancy
+    # Top-up case: the Interview row was flipped to
+    # ``analysis_status='processing'`` at enqueue. Reset it so a
+    # subsequent /analyze can re-enqueue without hitting the
+    # in-flight guard.
+    if run.interview_id is not None:
+        interview = await db.get(Interview, run.interview_id)
+        if interview is not None and interview.analysis_status == "processing":
+            interview.analysis_status = "not_started"
 
+    refund_amount = await settle_unfinished_run(
+        db, tenant_id, actor_user_id, run, refund=refund_eligible
+    )
+
+    await db.commit()
+    return {
+        "run_id": str(run.id),
+        "status": "cancelled",
+        "refunded": refund_amount,
+        "refund_eligible": refund_eligible,
+    }
+
+
+async def settle_unfinished_run(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None,
+    run: Any,
+    *,
+    refund: bool,
+) -> float:
+    """Bookkeeping for a run that ends without an analysis: roll the CV
+    readiness mirror back and, when ``refund``, return the run's credits.
+
+    Shared by the cancel endpoint and the pre-check rejection (HRP-992),
+    which both stop a run before the first LLM stage. Returns the refunded
+    amount; the caller commits.
+    """
+    # Resume-only writes ``cv.ai_readiness='resume_only'`` on enqueue;
+    # top-up sets ``resume_and_transcript``. A run that ends without an
+    # analysis should not leave that mirror advertising work that never
+    # landed — but it also must not erase a prior completed run's
+    # readiness. Look up the latest still-completed run for the same cv
+    # and roll the readiness back to that snapshot.
     cv = await db.get(CandidateVacancy, run.candidate_vacancy_id)
     if cv is not None and run.mode in ("resume_only", "full"):
         prior_active = await db.scalar(
@@ -810,19 +848,10 @@ async def cancel_ai_analysis_run(
         else:
             cv.ai_readiness = "resume_only"
 
-    # Top-up case: the Interview row was flipped to
-    # ``analysis_status='processing'`` at enqueue. Reset it so a
-    # subsequent /analyze can re-enqueue without hitting the
-    # in-flight guard.
-    if run.interview_id is not None:
-        interview = await db.get(Interview, run.interview_id)
-        if interview is not None and interview.analysis_status == "processing":
-            interview.analysis_status = "not_started"
-
     refund_amount = 0.0
-    if refund_eligible:
+    if refund:
         # Soft-import: community builds have no ``ee/`` and no credit
-        # engine, so the cancel path simply skips the refund step.
+        # engine, so the refund step is simply skipped.
         try:
             from ee.credits import refund_credits, resolve_cost
         except ImportError:
@@ -840,16 +869,24 @@ async def cancel_ai_analysis_run(
                 ("full", None): "recruitment.analyze_interview",
             }
             action = action_by_run.get((run.mode, sub_kind))
+            # The entity the charge carries (ee ACTION_ENTITIES), so the
+            # refund finds it and returns credits to the pool they came
+            # from - the run id matched no charge at all.
+            charged: tuple[str, Any] = (
+                "candidate_vacancy",
+                run.candidate_vacancy_id,
+            )
+            if action == "recruitment.analyze_interview":
+                charged = ("interview", run.interview_id)
+            # A bulk run was paid by one debit for the batch, booked on the
+            # vacancy; refunding it as a single run found no charge and put
+            # free credits back as paid (HRP-992 review). One unit back.
+            if (run.analysis_data or {}).get("bulk") and cv is not None:
+                action = "recruitment.bulk_analyze_resume_only"
+                charged = ("vacancy", cv.vacancy_id)
             if action is not None:
                 refund_amount = await resolve_cost(db, tenant_id, action)
                 if refund_amount > 0:
-                    # The entity the charge carries (ee ACTION_ENTITIES), so
-                    # the refund finds it and returns credits to the pool
-                    # they came from - the run id matched no charge at all.
-                    if action == "recruitment.analyze_interview":
-                        charged = ("interview", run.interview_id)
-                    else:
-                        charged = ("candidate_vacancy", run.candidate_vacancy_id)
                     await refund_credits(
                         db,
                         tenant_id,
@@ -860,13 +897,7 @@ async def cancel_ai_analysis_run(
                         entity_id=charged[1],
                     )
 
-    await db.commit()
-    return {
-        "run_id": str(run.id),
-        "status": "cancelled",
-        "refunded": refund_amount,
-        "refund_eligible": refund_eligible,
-    }
+    return refund_amount
 
 
 # ---------------------------------------------------------------------------
@@ -935,7 +966,7 @@ async def enqueue_bulk_resume_only(
             # Going through the wrapped public ``enqueue_resume_only_analysis``
             # here would double-charge every row.
             res = await _enqueue_resume_only_unbilled(
-                db, tenant_id, cv_id, actor_user_id
+                db, tenant_id, cv_id, actor_user_id, bulk=True
             )
             queued.append({"candidate_vacancy_id": str(cv_id), **res})
         except HTTPException as exc:
@@ -1099,6 +1130,17 @@ def serialize_run_for_read(
         or (had_resume if had_resume is not None else stored is not None or candidate_has_resume),
         run.mode == "full",
     )
+    # HRP-992: the code of the pre-check gate that stopped the run; the UI
+    # words it in the reader's language. Read from the gate record, not
+    # ``error_message``, which other failures fill with raw exception text.
+    gate_record = (run.analysis_data or {}).get("pre_check") or {}
+    stopped_by = gate_record.get("rejected_by")
+    if run.status == "failed" and stopped_by:
+        from app.modules.recruitment.pre_check import REJECTION_CODES
+
+        read.rejection_code = REJECTION_CODES.get(stopped_by)
+    # A full run the pre-check let go on without the resume it judged.
+    read.resume_skipped = bool(gate_record.get("resume_skipped"))
     return read
 
 
@@ -1350,4 +1392,5 @@ __all__ = [
     "list_runs_for_cv",
     "candidate_has_resume_for_cv",
     "serialize_run_for_read",
+    "settle_unfinished_run",
 ]

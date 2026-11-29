@@ -19,6 +19,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { AlertTriangle, Lightbulb, ShieldAlert, Target, Trophy } from "lucide-react";
 import { ALERT_TONE, BADGE_COLOR } from "@/lib/badge-tones";
+import { analysisFailureText } from "@/lib/recruitment-helpers";
 
 interface CompetenceDictionary {
   [competenceId: string]: { name?: string };
@@ -366,7 +367,8 @@ export function InterviewAnalysisPanel({
   if (interview.analysis_status === "failed") {
     return (
       <div className={`rounded-md border p-4 text-sm ${ALERT_TONE.rose}`}>
-        {t("interviewAnalysisFailed")} {interview.analysis_error}
+        {t("interviewAnalysisFailed")}{" "}
+        {analysisFailureText(t, interview.analysis_error)}
       </div>
     );
   }
@@ -380,6 +382,15 @@ export function InterviewAnalysisPanel({
 
   return (
     <div data-testid="recruitment-interview-analysis" className="space-y-5">
+      {analysis.pre_check?.resume_skipped ? (
+        <div
+          role="status"
+          className={`rounded-md border p-3 text-sm ${ALERT_TONE.amber}`}
+          data-testid="interview-analysis-resume-skipped"
+        >
+          {t("aiPrecheckResumeSkipped")}
+        </div>
+      ) : null}
       {(analysis.verdict || analysis.verdict_summary) && (
         <section className="space-y-1">
           <h3 className="flex items-center gap-1.5 text-sm font-medium">

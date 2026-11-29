@@ -157,3 +157,15 @@ def test_p3_keeps_p3_when_a_risk_adds_p6():
     """The not-when list names the cases a neighbour takes instead; a risk
     the rule does not name adds P6 but does not take P3 away."""
     assert "P6 is added" not in conventions.CONVENTIONS["P3"].not_when
+
+
+def test_requirements_are_a_document_not_the_artifact():
+    """HRP-913 (Vladimir, 27.11): "system requirements" got P9 - read as the
+    working artifact because they describe interfaces and data. Writing
+    requirements or a specification is P5; designing the solution - API
+    design included (review 27.11: the mapping must keep it P9) - is P9."""
+    text = conventions.render_rules()
+    assert "requirements or a specification included, whatever they list" in text
+    assert "whatever functions, interfaces or data they list" in text
+    assert "an engineer designing the architecture, an API or a data schema" in text
+    assert "HRP-" not in text

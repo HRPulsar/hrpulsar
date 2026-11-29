@@ -76,6 +76,7 @@ async def test_context_card_answer_is_carried(
             "context": "pdp_from_assessment",
             "context_title": "  Q3 plan for Will Gapp  ",
             "answer": "partly",
+            "contact_email": "visitor@example.com",
         },
     )
     assert res.status_code == 204
@@ -97,7 +98,9 @@ async def test_context_fields_are_validated(
     auth_client: AsyncClient, captured_events, extra
 ):
     res = await auth_client.post(
-        "/api/feedback", json={"source": "demo", "answer": "yes"} | extra
+        "/api/feedback",
+        json={"source": "demo", "answer": "yes", "contact_email": "v@example.com"}
+        | extra,
     )
     assert res.status_code == 422
     assert captured_events == []
@@ -122,13 +125,16 @@ async def test_contact_email_alone_is_a_request(
     assert captured_events[0]["contact_email"] == "visitor@example.com"
 
 
-async def test_phone_alone_is_a_request(auth_client: AsyncClient, captured_events):
-    """Sites with the phone field: a number alone asks for a call too."""
+async def test_phone_is_carried_next_to_the_email(
+    auth_client: AsyncClient, captured_events
+):
+    """Sites with the phone field: the number rides along the email."""
     res = await auth_client.post(
         "/api/feedback",
         json={
             "source": "demo",
             "contact_name": " Anna ",
+            "contact_email": "anna@example.com",
             "contact_phone": " +7 900 000-00-00 ",
         },
     )
@@ -136,6 +142,45 @@ async def test_phone_alone_is_a_request(auth_client: AsyncClient, captured_event
     payload = captured_events[0]
     assert payload["contact_name"] == "Anna"
     assert payload["contact_phone"] == "+7 900 000-00-00"
+
+
+@pytest.fixture
+async def demo_tenant(db, tenant):
+    tenant.is_demo = True
+    await db.commit()
+    return tenant
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"source": "demo", "rating": "down", "message": "Could not find the export"},
+        {"source": "demo", "context": "timer", "clarity": "no"},
+        {"source": "demo", "contact_phone": "+7 900 000-00-00"},
+        {"source": "demo", "contact_name": "Anna", "message": "Call me"},
+        # The header's "?" inside a sandbox: the tenant decides, not source.
+        {"source": "platform", "rating": "down", "message": "Not clear"},
+    ],
+)
+async def test_demo_feedback_without_email_is_refused(
+    auth_client: AsyncClient, demo_tenant, captured_events, body
+):
+    """HRP-1130: every way out of a demo sandbox — the card, "Talk to us",
+    the header's "?" — needs an address to answer; a phone does not
+    replace it."""
+    res = await auth_client.post("/api/feedback", json=body)
+    assert res.status_code == 400
+    assert res.json()["code"] == "feedback_email_required"
+    assert captured_events == []
+
+
+async def test_platform_feedback_needs_no_email(
+    auth_client: AsyncClient, captured_events
+):
+    """The in-app "?" widget of a real workspace stays as it was."""
+    res = await auth_client.post("/api/feedback", json={"rating": "down"})
+    assert res.status_code == 204
+    assert captured_events[0]["contact_email"] is None
 
 
 async def test_name_alone_is_still_empty(auth_client: AsyncClient, captured_events):

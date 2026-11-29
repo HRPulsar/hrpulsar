@@ -100,11 +100,15 @@ async def assessment_stats(
 
     total = sum(by_status.values())
 
-    # Avg score for completed
+    # HRP-1121 (a): completed assessments only - a score still on review
+    # can move, so it does not belong in the average yet.
     avg_result = await db.execute(
         select(func.avg(AssessmentResult.avg_score))
         .join(Assessment, Assessment.id == AssessmentResult.assessment_id)
-        .where(Assessment.tenant_id == tenant_id, *scope)
+        .join(AssessmentStatus, AssessmentStatus.id == Assessment.status_id)
+        .where(
+            Assessment.tenant_id == tenant_id, AssessmentStatus.code == "done", *scope
+        )
     )
     avg_score = avg_result.scalar()
 
@@ -135,8 +139,14 @@ async def pdp_stats(
     )
     by_status: dict[str, int] = dict(result.all())  # type: ignore[arg-type]
 
+    # HRP-1121 (b): a draft has not started and a cancelled plan stopped, so
+    # neither says anything about progress; both still count in ``total``.
     avg_result = await db.execute(
-        select(func.avg(PDP.total_progress)).where(PDP.tenant_id == tenant_id, *scope)
+        select(func.avg(PDP.total_progress)).where(
+            PDP.tenant_id == tenant_id,
+            PDP.status.not_in(("draft", "cancelled")),
+            *scope,
+        )
     )
     avg_progress = avg_result.scalar()
 

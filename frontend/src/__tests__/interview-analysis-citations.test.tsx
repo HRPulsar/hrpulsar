@@ -242,4 +242,20 @@ describe("InterviewAnalysisPanel citations", () => {
         ?.textContent,
     ).toBe("Unconfirmed");
   });
+
+  it("warns above the analysis that the resume was left out (HRP-992)", () => {
+    const iv = interview();
+    render(iv);
+    expect(
+      container.querySelector('[data-testid="interview-analysis-resume-skipped"]'),
+    ).toBeNull();
+    iv.analysis!.pre_check = { resume_skipped: { rejected_by: "is_resume" } };
+    render({ ...iv });
+    expect(
+      container.querySelector('[data-testid="interview-analysis-resume-skipped"]')
+        ?.textContent,
+    ).toBe(
+      "The résumé was not used in this analysis: the document does not look like a résumé.",
+    );
+  });
 });

@@ -97,9 +97,8 @@ BREAKDOWN_MAX_TOKENS = 32768
 # everything else the answer depends on: the prompt version, the model, the
 # directive for the content language and the catalog in force. Text
 # normalisation: NFKC, trimmed, runs of whitespace collapsed; the case is
-# kept - names and abbreviations are signal.
-# ponytail: company_context is not in the prompt yet (HRP-952); when it is,
-# it goes into the key, or the cache serves one company's context to another.
+# kept - names and abbreviations are signal. HRP-952: the company context
+# the prompt carries is in the key too - an edited context is a miss.
 BREAKDOWN_CACHE_TTL_S = 30 * 24 * 3600
 
 
@@ -114,9 +113,13 @@ def breakdown_cache_key(
     language: str,
     model: str,
     catalog: str,
+    company_context: Sequence[str] = (),
 ) -> str:
     material = json.dumps(
         {
+            # Only when there is one: a company without a context sends the
+            # prompt it sent before, and its stored breakdowns still answer.
+            **({"context": list(company_context)} if company_context else {}),
             "tenant": str(tenant_id),
             "container": {
                 key: _normalised(container.get(key))
@@ -223,13 +226,18 @@ async def _force_terminate_running(
     session_factory: async_sessionmaker[AsyncSession],
     session_id: uuid.UUID,
     exc: BaseException,
+    *,
+    tokens_used: int | None = None,
 ) -> None:
     """After an unexpected crash the body's session may be unusable: open a
-    fresh one and flip the row so the container's active-run slot frees."""
+    fresh one and flip the row so the container's active-run slot frees.
+    ``tokens_used``: what the run's calls reported before it crashed."""
     async with session_factory() as db:
         sess = await db.get(WorkDecompositionSession, session_id)
         if sess is None or sess.status not in ("pending", "running"):
             return
+        if tokens_used is not None:
+            sess.tokens_used = tokens_used
         if _is_refusal(exc):
             # A refusal with a reason (HRP-1005): "crashed" would send the
             # reader to try again, which changes nothing.
@@ -338,6 +346,16 @@ def _language(tenant_settings: Any) -> str:
     from app.modules.ai_settings import service as ai_settings_service
 
     return ai_settings_service.build_language_directive(tenant_settings)
+
+
+def _company_context(tenant_settings: Any) -> list[str]:
+    """HRP-952: the company context of the AI settings, the block the skill
+    generation gets - ``build_system_prompt_extras`` after its first entry,
+    the language directive, which the breakdown places itself. Empty when
+    the company wrote none."""
+    from app.modules.ai_settings import service as ai_settings_service
+
+    return ai_settings_service.build_system_prompt_extras(tenant_settings)[1:]
 
 
 # HRP-1239: the steps are checked against the content language by the script
@@ -458,8 +476,13 @@ async def split_steps(
             ),
             # The shared prefix alone in the first block - the same bytes on
             # both calls of a session and for every tenant, so the provider
-            # caches it (HRP-951); the directive varies by tenant and follows.
-            system=[prompts.build_system_prompt(primitives), language],
+            # caches it (HRP-951); the directive and the company context
+            # vary by tenant and follow.
+            system=[
+                prompts.build_system_prompt(primitives),
+                language,
+                *_company_context(tenant_settings),
+            ],
             max_tokens=BREAKDOWN_MAX_TOKENS,
             schema=DecompositionSchema,
             tenant_settings=tenant_settings,
@@ -504,7 +527,11 @@ async def classify_steps(
             f"{prompts.build_classify_user_prompt(container, steps, only=only, comment=comment)}"
             f"\n\n{language}"
         ),
-        system=[*prompts.classify_system_blocks(primitives), language],
+        system=[
+            *prompts.classify_system_blocks(primitives),
+            language,
+            *_company_context(tenant_settings),
+        ],
         max_tokens=BREAKDOWN_MAX_TOKENS,
         schema=schema,
         tenant_settings=tenant_settings,
@@ -525,6 +552,7 @@ async def _deliver(
     payload: dict[str, Any],
     *,
     charge: bool,
+    usage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Flip the row to ``ready`` with the payload and settle the credits.
 
@@ -546,11 +574,15 @@ async def _deliver(
             phase=None,
             payload=payload,
             finished_at=datetime.now(UTC),
+            **(usage or {}),
         )
         .returning(WorkDecompositionSession.id)
     )
     if flipped.scalar_one_or_none() is None:
+        session_id = sess.id
         await db.rollback()
+        if usage:
+            await _keep_usage(db, session_id, usage)
         await db.refresh(sess)
         return {"status": sess.status, "session_id": str(sess.id)}
     params = sess.params or {}
@@ -568,6 +600,49 @@ async def _deliver(
     await db.refresh(sess)
     await _broadcast(sess)
     return {"status": "ready", "session_id": str(sess.id)}
+
+
+def _token_usage(
+    sess: WorkDecompositionSession,
+    split: Sequence[ai_usage_hooks.CallRecord],
+    classify: Sequence[ai_usage_hooks.CallRecord] = (),
+) -> dict[str, Any]:
+    """HRP-950: the tokens the run's calls reported, every attempt counted -
+    the total in ``tokens_used``, the two phases next to the run's own
+    bookkeeping in ``params``: one column holds no breakdown, and the
+    journal's rows (EE) carry no phase."""
+    from app.modules.ai import llm_client
+
+    calls = [*split, *classify]
+    usage: dict[str, Any] = {
+        "tokens_used": llm_client.tokens_used(calls),
+        "params": {
+            **(sess.params or {}),
+            "tokens": {
+                "splitting": llm_client.tokens_used(split),
+                "classifying": llm_client.tokens_used(classify),
+            },
+        },
+    }
+    # The model that answered, not the one asked for: a processor
+    # substitute (HRP-1005) is what the tokens were spent on.
+    if answered := llm_client.answered_by(calls):
+        usage["llm_model"] = answered
+    return usage
+
+
+async def _keep_usage(
+    db: AsyncSession, session_id: uuid.UUID, usage: dict[str, Any]
+) -> None:
+    """A run cancelled or reaped under its call spent what the call reported:
+    the tokens go on the row whatever its status. By id: after a rollback
+    the loaded row is expired."""
+    await db.execute(
+        update(WorkDecompositionSession)
+        .where(WorkDecompositionSession.id == session_id)
+        .values(**usage)
+    )
+    await db.commit()
 
 
 def _bind_session_context(sess: Any) -> None:
@@ -589,6 +664,7 @@ def _bind_session_context(sess: Any) -> None:
 async def _execute_body(
     session_factory: async_sessionmaker[AsyncSession], session_id: uuid.UUID
 ) -> dict[str, Any]:
+    from app.modules.ai import llm_client
     from app.modules.ai import providers as ai_providers
     from app.modules.ai_settings import service as ai_settings_service
     from app.modules.primitives.models import Primitive
@@ -654,6 +730,7 @@ async def _execute_body(
             model=effective_model,
             catalog=prompts.build_system_prompt(primitives)
             + prompts.build_classify_system_prompt(primitives),
+            company_context=_company_context(tenant_settings),
         )
         cached = await _cached_breakdown(cache_key)
         if cached is not None:
@@ -703,31 +780,43 @@ async def _execute_body(
             return running
 
         try:
-            steps = await split_steps(container, **call, still_wanted=still_running)
+            with llm_client.collect_usage() as split_calls:
+                steps = await split_steps(container, **call, still_wanted=still_running)
         except RuntimeError as exc:
             await db.refresh(sess, attribute_names=["status"])
             if sess.status != "running":
                 # Cancelled (or reaped) while the model was failing.
+                await _keep_usage(db, sess.id, _token_usage(sess, split_calls))
                 return {"status": sess.status, "session_id": str(sess.id)}
             code, message = _failure_message(exc, "splitting")
+            for column, value in _token_usage(sess, split_calls).items():
+                setattr(sess, column, value)
             return await _terminate(db, sess, error_code=code, message=message)
 
         # Between the phases: a cancel or the reaper ends the run unbilled,
         # and the phase flip refreshes updated_at for the reaper's cutoff.
         await db.refresh(sess, attribute_names=["status"])
         if sess.status != "running":
+            await _keep_usage(db, sess.id, _token_usage(sess, split_calls))
             return {"status": sess.status, "session_id": str(sess.id)}
         sess.phase = "classifying"
         await db.commit()
         await _broadcast(sess)
 
         try:
-            classes = await classify_steps(container, steps, **call)
+            with llm_client.collect_usage() as classify_calls:
+                classes = await classify_steps(container, steps, **call)
         except RuntimeError as exc:
             await db.refresh(sess, attribute_names=["status"])
             if sess.status != "running":
+                await _keep_usage(
+                    db, sess.id, _token_usage(sess, split_calls, classify_calls)
+                )
                 return {"status": sess.status, "session_id": str(sess.id)}
             code, message = _failure_message(exc, "classifying")
+            usage = _token_usage(sess, split_calls, classify_calls)
+            for column, value in usage.items():
+                setattr(sess, column, value)
             return await _terminate(db, sess, error_code=code, message=message)
         merged = [
             # HRP-949: the first call's codes, filtered like the final ones,
@@ -743,7 +832,13 @@ async def _execute_body(
             for step, cls in zip(steps, classes, strict=True)
         ]
         payload = _normalise(merged, codes)
-        result = await _deliver(db, sess, payload, charge=True)
+        result = await _deliver(
+            db,
+            sess,
+            payload,
+            charge=True,
+            usage=_token_usage(sess, split_calls, classify_calls),
+        )
         # Kept only once paid for: a run cancelled during the model call is
         # billed nothing, and its answer must not serve the next run on the
         # same text from the cache for free.
@@ -760,12 +855,22 @@ async def execute_session(
     # ponytail: no heartbeat pulser (HRP-122) - two LLM calls of about a
     # minute each; add it if /health/celery flips during a decomposition or
     # the 30-minute reaper cutoff proves too tight.
+    from app.modules.ai import llm_client
+
     try:
-        return await _execute_body(session_factory, session_id)
+        # HRP-950: every call of the run, for a crash that leaves no phase
+        # behind to write them.
+        with llm_client.collect_usage() as calls:
+            return await _execute_body(session_factory, session_id)
     except Exception as exc:  # noqa: BLE001 - the row must not stay running
         logger.exception("work decomposition %s crashed", session_id)
         try:
-            await _force_terminate_running(session_factory, session_id, exc)
+            await _force_terminate_running(
+                session_factory,
+                session_id,
+                exc,
+                tokens_used=llm_client.tokens_used(calls),
+            )
         except Exception:  # noqa: BLE001
             logger.exception("work decomposition %s: could not mark error", session_id)
         return {
@@ -847,6 +952,8 @@ async def _fail_skill(
     claimed_at: datetime,
     message: str,
     code: str = "service_error",
+    *,
+    tokens_used: int | None = None,
 ) -> dict[str, Any]:
     """A failure writes the status and the error but never clears
     ``content``: the last working file stays in place, and nothing is
@@ -860,7 +967,9 @@ async def _fail_skill(
     ``code`` is what the reader's locale renders (HRP-854); ``message``
     stays the en fallback shown for rows without a known code.
 
-    The credit hold goes either way: nothing will be charged against it."""
+    The credit hold goes either way: nothing will be charged against it.
+    ``tokens_used`` (HRP-950): what a failed call spent, when one was made."""
+    spent = {"tokens_used": tokens_used} if tokens_used is not None else {}
     flipped = await db.execute(
         update(WorkStepSkill)
         .where(
@@ -868,7 +977,7 @@ async def _fail_skill(
             WorkStepSkill.status == "generating",
             WorkStepSkill.updated_at == claimed_at,
         )
-        .values(status="failed", error_code=code, error_message=message[:2000])
+        .values(status="failed", error_code=code, error_message=message[:2000], **spent)
         .returning(WorkStepSkill.id)
     )
     if flipped.scalar_one_or_none() is None:
@@ -980,18 +1089,24 @@ async def _execute_skill_body(
         await db.commit()
 
         try:
-            parsed = await llm_client.generate_json(
-                prompt,
-                system=system,
-                schema=GeneratedSkillSchema,
-                tenant_settings=tenant_settings,
-                credentials=credentials,
-                model=model,
-            )
+            with llm_client.collect_usage() as calls:
+                parsed = await llm_client.generate_json(
+                    prompt,
+                    system=system,
+                    schema=GeneratedSkillSchema,
+                    tenant_settings=tenant_settings,
+                    credentials=credentials,
+                    model=model,
+                )
         except Exception as exc:  # noqa: BLE001 - any failure lands on the row
             logger.exception("skill generation failed for skill row %s", skill_id)
             return await _fail_skill(
-                db, tenant_id, skill_id, claimed_at, type(exc).__name__
+                db,
+                tenant_id,
+                skill_id,
+                claimed_at,
+                type(exc).__name__,
+                tokens_used=llm_client.tokens_used(calls),
             )
         assert isinstance(parsed, GeneratedSkillSchema)
 
@@ -1019,7 +1134,10 @@ async def _execute_skill_body(
                 content=content,
                 error_code=None,
                 error_message=None,
-                llm_model=model,
+                # HRP-950: the model that answered (a processor substitute,
+                # HRP-1005, is not the one asked for) and what it reported.
+                llm_model=llm_client.answered_by(calls) or model,
+                tokens_used=llm_client.tokens_used(calls),
                 generated_at=datetime.now(UTC),
             )
             .returning(WorkStepSkill.id)

@@ -5,7 +5,16 @@
 export type HrScope = "workspace" | "subtree" | "own";
 
 const SCOPES: readonly string[] = ["workspace", "subtree", "own"];
-const SCOPED_HINTS = new Set(["at_risk", "promoted", "engagement", "time_to_promote"]);
+// Which scopes have a text of their own; any other scope reads the
+// company-wide one. The talent-market match is reworded for one's own data
+// only (QA 12.11) - a division head reads an average like everyone else.
+const SCOPED_HINTS = new Map<string, readonly HrScope[]>([
+  ["at_risk", ["subtree", "own"]],
+  ["promoted", ["subtree", "own"]],
+  ["engagement", ["subtree", "own"]],
+  ["time_to_promote", ["subtree", "own"]],
+  ["avg_match", ["own"]],
+]);
 
 /** The scope a response named; anything else (an older backend, a missing
  *  field) keeps today's company-wide texts. */
@@ -15,7 +24,7 @@ export function hrScope(raw: unknown): HrScope {
 
 /** Key under `analytics` for a metric's hint at that scope. */
 export function hrMetricHintKey(code: string, scope: HrScope): string {
-  return scope !== "workspace" && SCOPED_HINTS.has(code)
+  return SCOPED_HINTS.get(code)?.includes(scope)
     ? `hrMetricWhy_${code}_${scope}`
     : `hrMetricWhy_${code}`;
 }

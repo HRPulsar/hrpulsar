@@ -11,6 +11,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from app.config import settings
 from botocore.exceptions import ClientError
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -664,27 +665,41 @@ class TestLLMClientDefaultModel:
     def test_default_claude(self):
         from app.modules.ai.llm_client import _get_default_model
 
-        with patch("app.modules.ai.llm_client.settings") as mock_settings:
-            mock_settings.llm_provider = "claude"
-            mock_settings.anthropic_api_key = "sk-ant-xxx"
+        # The real settings object: the credential check reads it through
+        # ``providers`` (HRP-1244), not through llm_client's binding.
+        with patch.multiple(
+            settings,
+            llm_provider="claude",
+            anthropic_api_key="sk-ant-xxx",
+            anthropic_aws_workspace_id="",
+        ):
+            assert "claude" in _get_default_model()
+
+    def test_default_claude_on_aws(self):
+        from app.modules.ai.llm_client import _get_default_model
+
+        with patch.multiple(
+            settings,
+            llm_provider="claude",
+            anthropic_api_key="",
+            anthropic_aws_workspace_id="wrkspc_x",
+        ):
             assert "claude" in _get_default_model()
 
     def test_default_gemini(self):
         from app.modules.ai.llm_client import _get_default_model
 
-        with patch("app.modules.ai.llm_client.settings") as mock_settings:
-            mock_settings.llm_provider = "gemini"
-            mock_settings.anthropic_api_key = ""
-            mock_settings.gemini_api_key = "gm-xxx"
+        with patch.multiple(
+            settings, llm_provider="gemini", anthropic_api_key="", gemini_api_key="gm-xxx"
+        ):
             assert "gemini" in _get_default_model()
 
     def test_default_openai_fallback(self):
         from app.modules.ai.llm_client import _get_default_model
 
-        with patch("app.modules.ai.llm_client.settings") as mock_settings:
-            mock_settings.llm_provider = "openai"
-            mock_settings.anthropic_api_key = ""
-            mock_settings.gemini_api_key = ""
+        with patch.multiple(
+            settings, llm_provider="openai", anthropic_api_key="", gemini_api_key=""
+        ):
             assert "gpt" in _get_default_model()
 
 

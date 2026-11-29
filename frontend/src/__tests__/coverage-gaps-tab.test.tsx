@@ -289,3 +289,20 @@ it("confirms the people the match found in the executors' dialog (HRP-1198)", as
   expect(stepPeople).toHaveBeenCalledWith("s-1");
   expect(byTestId("coverage-modal-assign-option-e-olga")!.hasAttribute("data-checked")).toBe(true);
 });
+
+it("lists several candidates instead of one name, and Assign ticks nobody (HRP-913)", async () => {
+  const ivan = { ...OLGA, employee_id: "e-ivan", name: "Ivan Roe", score: 90, load_assigned: 1, load_matched: 0 };
+  const olga = { ...OLGA, score: 85, load_assigned: 0, load_matched: 0 };
+  listGaps.mockResolvedValue([{ ...PEOPLE, human: null, candidates: [olga, ivan], candidates_count: 2 }]);
+  stepPeople.mockResolvedValue([]);
+  await render();
+
+  expect(byTestId("coverage-people-row-s-1-matched")!.textContent).toBe("Matched, not assigned:Olga Bergand 1 more");
+  expect(byTestId("coverage-people-row-s-1-unassigned")).toBeNull();
+  await click("coverage-people-row-s-1-candidates-more");
+  expect(byTestId("coverage-people-row-s-1-candidates-option-e-ivan-aside")!.textContent).toBe("90% · 1 step");
+  // No "confirm" for a choice nobody made: Assign opens the list unticked.
+  expect(byTestId("coverage-people-row-s-1-btn-confirm")).toBeNull();
+  await click("coverage-people-row-s-1-btn-assign");
+  expect(stepPeople).toHaveBeenCalledWith("s-1");
+});

@@ -12,12 +12,16 @@ export interface PersonRow {
   disabledNote?: string;
   /** A short note on the right of the row (a match percent). */
   aside?: string | null;
+  /** What the note stands for, on hover (HRP-913: the parts of a load). */
+  asideTitle?: string;
 }
 
 interface Props {
   rows: PersonRow[];
-  isSelected: (id: string) => boolean;
-  onToggle: (id: string) => void;
+  isSelected?: (id: string) => boolean;
+  /** Without it the list is read-only: no checkboxes, nothing dimmed
+   *  (HRP-913: the candidates of a step, as a reader sees them). */
+  onToggle?: (id: string) => void;
   loading?: boolean;
   loadingLabel: string;
   emptyLabel: string;
@@ -85,15 +89,17 @@ export function PeopleSelectList({
                 row.disabled ? "opacity-50" : ""
               }`}
             >
-              <Checkbox
-                // The name sits in a sibling paragraph, so the box itself
-                // reads as "checkbox" to a screen reader without this.
-                aria-label={row.name}
-                checked={isSelected(row.id)}
-                disabled={row.disabled}
-                onCheckedChange={() => onToggle(row.id)}
-                data-testid={rowTestId?.(row.id)}
-              />
+              {onToggle && (
+                <Checkbox
+                  // The name sits in a sibling paragraph, so the box itself
+                  // reads as "checkbox" to a screen reader without this.
+                  aria-label={row.name}
+                  checked={isSelected?.(row.id) ?? false}
+                  disabled={row.disabled}
+                  onCheckedChange={() => onToggle(row.id)}
+                  data-testid={rowTestId?.(row.id)}
+                />
+              )}
               <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">{row.name}</p>
                 {row.subtitle && (
@@ -110,6 +116,7 @@ export function PeopleSelectList({
               {row.aside && (
                 <span
                   className="shrink-0 text-xs tabular-nums text-muted-foreground"
+                  title={row.asideTitle}
                   data-testid={rowTestId?.(row.id) && `${rowTestId(row.id)}-aside`}
                 >
                   {row.aside}

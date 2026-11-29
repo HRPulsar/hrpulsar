@@ -18,6 +18,13 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
 import {
@@ -71,6 +78,7 @@ import { MatchDrawer } from "@/components/talent-market/match-drawer";
 import { HireNeedOriginLine } from "@/components/coverage/hire-need-origin";
 import { EmployeeSummaryLine } from "@/components/employee/employee-summary-line";
 import { inlineEditKeys, useInlineEdit } from "@/hooks/use-inline-edit";
+import { flattenTree } from "@/lib/utils";
 import { usePermissions } from "@/hooks/use-permissions";
 
 const statusColors: Record<string, string> = {
@@ -596,6 +604,13 @@ export default function TalentCardDetailPage() {
   // enforces a publish-lock on match_percent (HRP-128), so the affordance
   // is hidden once the card flips out of Draft.
   const matchEdit = useInlineEdit<string>(() => "");
+  // HRP-470: Division is set or changed after creation like the other
+  // Details fields; "" stands for no division. The options are the
+  // caller's scope, the same set the create dialog offers.
+  const divisionEdit = useInlineEdit<string>(() => "");
+  const [divisionOptions, setDivisionOptions] = useState<
+    { id: string; name: string; depth: number }[]
+  >([]);
 
   const load = useCallback(async () => {
     try {
@@ -784,6 +799,31 @@ export default function TalentCardDetailPage() {
     await saveField(
       { start_date: start, end_date: end || null },
       () => datesEdit.close(),
+    );
+  }
+
+  async function startDivisionEdit() {
+    if (!card) return;
+    try {
+      const [divs, scope] = await Promise.all([
+        api.get<Division[]>("/divisions"),
+        api.get<{ id: string }[]>("/divisions/scope"),
+      ]);
+      const inScope = new Set(scope.map((d) => d.id));
+      // A card already filed elsewhere keeps its current division listed.
+      setDivisionOptions(
+        flattenTree(divs).filter((d) => inScope.has(d.id) || d.id === card.division_id),
+      );
+      divisionEdit.start(card.division_id ?? "");
+    } catch {
+      toast.error(t("toastLoadFailed"));
+    }
+  }
+
+  async function saveDivision() {
+    await saveField(
+      { division_id: divisionEdit.draft || null },
+      () => divisionEdit.close(),
     );
   }
 
@@ -1118,12 +1158,74 @@ export default function TalentCardDetailPage() {
                 {statusLabel(t, card.status)}
               </Badge>
             </div>
-            {divisionName && (
-              <div>
-                <p className="text-muted-foreground">{t("fieldDivision")}</p>
-                <p className="font-medium" data-testid="talent-market-detail-division">{divisionName}</p>
-              </div>
-            )}
+            {/* HRP-470: the field is there in every status - a dash when the
+                card has no division, the pencil until the card is terminal. */}
+            <div>
+              <p className="text-muted-foreground">{t("fieldDivision")}</p>
+              {divisionEdit.editing ? (
+                <div className="mt-1 flex items-center gap-2">
+                  <Select
+                    value={divisionEdit.draft}
+                    onValueChange={(val) => divisionEdit.setDraft(val ?? "")}
+                    disabled={saving}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-56 text-sm"
+                      data-testid="talent-market-select-edit-division"
+                    >
+                      <SelectValue placeholder={t("divisionNone")}>
+                        {divisionOptions.find((d) => d.id === divisionEdit.draft)?.name}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {/* A division head holds another author's card only
+                          through its division - no "None" for them. */}
+                      {card.can_clear_division !== false && (
+                        <SelectItem value="">{t("divisionNone")}</SelectItem>
+                      )}
+                      {divisionOptions.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {"\u2014".repeat(d.depth)} {d.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="icon-sm"
+                    onClick={saveDivision}
+                    disabled={saving}
+                    data-testid="talent-market-btn-save-division"
+                  >
+                    <Check className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    onClick={divisionEdit.cancel}
+                    disabled={saving}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              ) : (
+                <p
+                  className="flex items-center gap-2 font-medium"
+                  data-testid="talent-market-detail-division"
+                >
+                  <span>{divisionName ?? "\u2014"}</span>
+                  {!isTerminal && canManage && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={startDivisionEdit}
+                      data-testid="talent-market-btn-edit-division"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                  )}
+                </p>
+              )}
+            </div>
             <div>
               <p className="text-muted-foreground">{t("fieldCreated")}</p>
               <p className="font-medium">{formatDate(card.created_at)}</p>

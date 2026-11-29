@@ -259,6 +259,14 @@ class CompetenceRef(BaseModel):
     title: str
 
 
+class EmploymentDuration(BaseModel):
+    """HRP-1132: the spell's length as numbers; the page words it."""
+
+    years: int
+    months: int
+    days: int
+
+
 class WorkExperienceRead(BaseModel):
     id: uuid.UUID
     employee_id: uuid.UUID
@@ -271,7 +279,10 @@ class WorkExperienceRead(BaseModel):
     description: str | None
     start_date: date
     end_date: date | None
-    duration: str | None = None
+    # HRP-1132: a new name, not ``duration`` reshaped - a page still on the
+    # old bundle reads the missing string as no chip instead of rendering
+    # an object.
+    duration_parts: EmploymentDuration | None = None
     competences: list[CompetenceRef] = []
     created_at: datetime
 

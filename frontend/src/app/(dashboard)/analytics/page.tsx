@@ -322,7 +322,15 @@ export default function AnalyticsPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">{t("kpiAvgAssessmentScore")}</CardTitle>
+            {/* HRP-1121: the hint states the rule the average is taken by. */}
+            <CardTitle className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
+              {t("kpiAvgAssessmentScore")}
+              <Hint
+                text={t("kpiAvgAssessmentScoreHint")}
+                title={t("kpiAvgAssessmentScore")}
+                data-testid="analytics-kpi-avg-score-hint"
+              />
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold">{assessmentStats?.avg_score ?? "—"}</div>
@@ -347,7 +355,14 @@ export default function AnalyticsPage() {
 
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium text-muted-foreground">{t("kpiAvgPdpProgress")}</CardTitle>
+                <CardTitle className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
+                  {t("kpiAvgPdpProgress")}
+                  <Hint
+                    text={t("kpiAvgPdpProgressHint")}
+                    title={t("kpiAvgPdpProgress")}
+                    data-testid="analytics-kpi-avg-pdp-progress-hint"
+                  />
+                </CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="text-3xl font-bold">{pdpStats.avg_progress}%</div>

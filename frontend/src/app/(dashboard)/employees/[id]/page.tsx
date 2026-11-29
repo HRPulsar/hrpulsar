@@ -122,6 +122,7 @@ import { ISSUE_TONE } from "@/lib/employee-issues";
 import { toast } from "sonner";
 import { ArrowLeft, DollarSign, ExternalLink, Info, Mail, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { BADGE_COLOR } from "@/lib/badge-tones";
+import { formatEmploymentDuration } from "@/lib/employment-duration";
 
 const statusColors: Record<string, string> = {
   active: BADGE_COLOR.green,
@@ -1500,13 +1501,13 @@ export default function EmployeeDetailPage() {
                               {item.role && (
                                 <Badge variant="secondary">{item.role}</Badge>
                               )}
-                              {item.duration && (
+                              {item.duration_parts && (
                                 <Badge
                                   variant="outline"
                                   className="text-xs"
                                   data-testid={`employee-experience-duration-${item.id}`}
                                 >
-                                  {item.duration}
+                                  {formatEmploymentDuration(t, item.duration_parts)}
                                 </Badge>
                               )}
                             </div>

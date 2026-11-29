@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SecretInput } from "@/components/ui/secret-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, KeyRound, Plus, Save, Trash2 } from "lucide-react";
@@ -247,9 +248,8 @@ export default function LLMProvidersPage() {
             </div>
             <div className="space-y-1">
               <Label htmlFor="llm-key">{t("llmApiKeyLabel")}</Label>
-              <Input
+              <SecretInput
                 id="llm-key"
-                type="password"
                 value={draft.api_key}
                 onChange={(e) =>
                   setDraft((d) => ({ ...d, api_key: e.target.value }))

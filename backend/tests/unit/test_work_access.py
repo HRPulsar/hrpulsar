@@ -807,14 +807,22 @@ def test_redact_people_keeps_verdicts_and_assignees():
                 "human": assignee,
                 "human_backup": False,
                 "executors": [assignee],
+                "candidates": [],
             },
             {
                 "verdict": "agent",
                 "human": matched,
                 "human_backup": True,
                 "executors": [],
+                "candidates": [matched],
             },
-            {"verdict": "gap", "human": None, "human_backup": False, "executors": []},
+            {
+                "verdict": "gap",
+                "human": None,
+                "human_backup": False,
+                "executors": [],
+                "candidates": [],
+            },
         ]
     }
     steps = coverage.redact_people(result, visible=set())["steps"]
@@ -838,9 +846,11 @@ def test_redact_people_keeps_the_status():
         "steps": [
             {"verdict": "human", "human": person("e1", "on_leave"), "human_backup": False,
              "executors": [person("e1", "on_leave")],
+             "candidates": [],
              "accountable": person("e2", "on_leave")},
             {"verdict": "human", "human": person("e3", "terminated"), "human_backup": False,
              "executors": [person("e3", "terminated")],
+             "candidates": [],
              "accountable": person("e4", "on_leave")},
         ]
     }
@@ -890,12 +900,14 @@ def test_redact_people_keeps_a_colleague_within_the_reader_scope():
                     "human": dict(matched),
                     "human_backup": True,
                     "executors": [],
+                    "candidates": [dict(matched)],
                 },
                 {
                     "verdict": "human",
                     "human": dict(assignee),
                     "human_backup": False,
                     "executors": [dict(assignee), dict(other)],
+                    "candidates": [],
                 },
             ]
         }

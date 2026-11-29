@@ -1413,17 +1413,65 @@ async def add_participant(
 # --- Competences / Criteria ---
 
 
+async def _require_competence_levels(
+    db: AsyncSession, tenant_id: uuid.UUID, items
+) -> None:
+    """HRP-1171: "individual competences" names a minimum level per row.
+
+    Without one the questionnaire falls back to every indicator up to the
+    top of the ladder — a level nobody chose. The drawer keeps Save off
+    until each row has one; every API path that writes such rows refuses
+    the same way. The level must also be one this tenant sees — an origin
+    level or its own: an unknown id used to surface as a 500 from the
+    foreign key, another tenant's level was taken and named in the detail.
+    """
+    from app.modules.competence.models import SkillLevel
+
+    if any(item.skill_level_id is None for item in items):
+        raise AppError(
+            "assessment_competence_level_required",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    wanted = {item.skill_level_id for item in items}
+    if not wanted:
+        return
+    visible = set(
+        (
+            await db.execute(
+                select(SkillLevel.id).where(
+                    SkillLevel.id.in_(wanted),
+                    or_(
+                        SkillLevel.tenant_id.is_(None),
+                        SkillLevel.tenant_id == tenant_id,
+                    ),
+                )
+            )
+        ).scalars()
+    )
+    if wanted - visible:
+        raise AppError("skill_level_not_found", status.HTTP_400_BAD_REQUEST)
+
+
 async def add_competences(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
-    competence_ids: list[uuid.UUID],
+    items: list,
 ) -> list[uuid.UUID]:
-    """Legacy: append competences without level. Kept for backwards compatibility."""
+    """Legacy: append competences to a draft's individual-competence criteria.
+
+    Kept for backwards compatibility (no UI caller). Each item names its
+    minimum level, as ``PUT .../criteria`` requires (HRP-1171).
+    """
+    competence_ids = [item.competence_id for item in items]
     a = await db.get(Assessment, assessment_id)
     if not a or a.tenant_id != tenant_id:
         raise AppError("assessment_not_found", status.HTTP_404_NOT_FOUND)
     await _assert_not_terminal(db, a)
+    if not items:
+        # An empty body or an empty list would still flip the criteria
+        # type below on an assessment that then has no criteria (HRP-1171).
+        raise AppError("assessment_competence_required", status.HTTP_400_BAD_REQUEST)
 
     if a.criteria_type is None:
         a.criteria_type = "competences"
@@ -1433,11 +1481,18 @@ async def add_competences(
             status.HTTP_400_BAD_REQUEST,
         )
 
+    await _require_competence_levels(db, tenant_id, items)
     from app.modules.competence.service import assert_catalogue_competences
 
     await assert_catalogue_competences(db, tenant_id, competence_ids)
-    for cid in competence_ids:
-        db.add(AssessmentCompetence(assessment_id=assessment_id, competence_id=cid))
+    for item in items:
+        db.add(
+            AssessmentCompetence(
+                assessment_id=assessment_id,
+                competence_id=item.competence_id,
+                skill_level_id=item.skill_level_id,
+            )
+        )
     await db.commit()
     return competence_ids
 
@@ -1625,6 +1680,7 @@ async def _apply_criteria_to_assessment(
                 "assessment_competence_required",
                 status.HTTP_400_BAD_REQUEST,
             )
+        await _require_competence_levels(db, tenant_id, data.competences)
         assessment.specialization_id = None
         assessment.grade_id = None
         from app.modules.competence.service import assert_catalogue_competences
@@ -1670,6 +1726,16 @@ async def set_group_criteria(
     g = await db.get(AssessmentGroup, group_id)
     if not g or g.tenant_id != tenant_id:
         raise AppError("assessment_group_not_found", status.HTTP_404_NOT_FOUND)
+
+    # HRP-1171: the payload itself, not only through the children — a group
+    # with no open child would otherwise store level-less criteria.
+    if data.criteria_type == "competences":
+        if not data.competences:
+            raise AppError(
+                "assessment_competence_required",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        await _require_competence_levels(db, tenant_id, data.competences)
 
     # Pre-validate target_position once for the whole group
     if data.criteria_type == "target_position":
@@ -3551,6 +3617,49 @@ async def create_mass_assessment(
     return result_dict
 
 
+def assessment_tab_clauses(
+    tab: Literal["mine", "todo"], participant_user_id: uuid.UUID | None
+) -> list[ColumnElement[bool]]:
+    """The caller's own side of the section (HRP-826, QA 13.10), one source
+    for the tab's list and its "To do (N)" count (HRP-1126): ``mine`` - past
+    Draft, where they take part as Self; ``todo`` - neither Draft, Done nor
+    Cancelled, where they take part in any role and their questionnaire is
+    not completed. Per assessment, not per participant row: a 360 that holds
+    the caller twice is one row."""
+    mine = select(AssessmentParticipant.assessment_id).where(
+        AssessmentParticipant.user_id == participant_user_id
+    )
+    if tab == "mine":
+        mine = mine.where(AssessmentParticipant.role == "self")
+        closed: tuple[str, ...] = ("draft",)
+    else:
+        mine = mine.where(AssessmentParticipant.is_completed.is_(False))
+        closed = ("draft", "done", "cancelled")
+    return [
+        Assessment.id.in_(mine),
+        Assessment.status_id.in_(
+            select(AssessmentStatus.id).where(AssessmentStatus.code.not_in(closed))
+        ),
+    ]
+
+
+async def count_assessments_to_do(
+    db: AsyncSession, tenant_id: uuid.UUID, participant_user_id: uuid.UUID
+) -> int:
+    """HRP-1126: the N of "To do (N)" in one COUNT - the tab's list loaded
+    every row only to take its length."""
+    return (
+        await db.execute(
+            select(func.count())
+            .select_from(Assessment)
+            .where(
+                Assessment.tenant_id == tenant_id,
+                *assessment_tab_clauses("todo", participant_user_id),
+            )
+        )
+    ).scalar_one()
+
+
 async def list_assessments_grouped(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -3565,11 +3674,9 @@ async def list_assessments_grouped(
     tab: Literal["mine", "todo"] | None = None,
 ) -> tuple[list[dict], int]:
     """``tab`` (HRP-826, QA 13.10) narrows to the caller's own side of the
-    section, ``participant_user_id`` being the caller: ``mine`` - past
-    Draft, where they take part as Self; ``todo`` - neither Draft, Done nor
-    Cancelled, where they take part in any role and their questionnaire is
-    not completed. A tab lists assessments one by one, mass ones included:
-    the group card would open everyone else's rows in it."""
+    section, ``participant_user_id`` being the caller - see
+    ``assessment_tab_clauses``. A tab lists assessments one by one, mass
+    ones included: the group card would open everyone else's rows in it."""
     from collections import defaultdict
 
     # HRP-113: was a per-function `_apply_scope` closure; same predicate as
@@ -3583,21 +3690,7 @@ async def list_assessments_grouped(
         )
         if tab is None:
             return query
-        mine = select(AssessmentParticipant.assessment_id).where(
-            AssessmentParticipant.user_id == participant_user_id
-        )
-        if tab == "mine":
-            mine = mine.where(AssessmentParticipant.role == "self")
-            closed: tuple[str, ...] = ("draft",)
-        else:
-            mine = mine.where(AssessmentParticipant.is_completed.is_(False))
-            closed = ("draft", "done", "cancelled")
-        return query.where(
-            Assessment.id.in_(mine),
-            Assessment.status_id.in_(
-                select(AssessmentStatus.id).where(AssessmentStatus.code.not_in(closed))
-            ),
-        )
+        return query.where(*assessment_tab_clauses(tab, participant_user_id))
 
     is_scoped = visible_employee_ids is not None or restrict_to_active
 

@@ -469,6 +469,7 @@ def _card_to_detail(
     viewer_employee_id: uuid.UUID | None = None,
     reacted_by_me: bool = False,
     can_manage: bool = True,
+    can_clear_division: bool,
 ) -> dict:
     """Card detail with embedded candidates.
 
@@ -486,6 +487,9 @@ def _card_to_detail(
     the cost of computing it.
     """
     data = _card_to_read(c, reacted_by_me=reacted_by_me, can_manage=can_manage)
+    # HRP-470: detail only, and no default - computed from the viewer's
+    # scope by the one read that builds a detail, never assumed.
+    data["can_clear_division"] = can_clear_division
     data["specializations"] = [
         {
             "id": s.id,

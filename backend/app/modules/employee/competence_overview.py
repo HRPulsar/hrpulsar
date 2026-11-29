@@ -36,6 +36,12 @@ Resolution rules per the spec + product owner clarifications (2026-05-26):
   at level >= that best target. Otherwise, take the latest Done
   assessment at that best target and compute percent the same way
   (average of breakdown rows with ``sort_index <= best.sort_index``).
+* HRP-1150: a row at the assessment's own target level shows that
+  assessment's stored result (``AssessmentResult.percent``) — the number
+  its results page and the employee dashboard print. Averaging the
+  rounded per-level rows again drifted by a point (33 vs 34) and never
+  saw a reviewer's calibration. Only a cut below the target, which no
+  stored number covers, keeps the breakdown average.
 """
 
 from __future__ import annotations
@@ -49,6 +55,7 @@ from sqlalchemy.orm import selectinload
 
 from app.modules.assessment.models import (
     Assessment,
+    AssessmentResult,
     AssessmentStatus,
 )
 from app.modules.competence.models import Competence, SkillLevel
@@ -132,6 +139,37 @@ def _avg_up_to(rows: list[dict], max_sort: int) -> int | None:
     return round(sum(pcts) / len(pcts))
 
 
+async def _stored_percents(
+    db: AsyncSession, assessments: list[Assessment]
+) -> dict[tuple[uuid.UUID, uuid.UUID], int]:
+    """``(assessment_id, competence_id) -> AssessmentResult.percent``."""
+    if not assessments:
+        return {}
+    rows = await db.execute(
+        select(
+            AssessmentResult.assessment_id,
+            AssessmentResult.competence_id,
+            AssessmentResult.percent,
+        ).where(
+            AssessmentResult.assessment_id.in_([a.id for a in assessments]),
+            AssessmentResult.percent.is_not(None),
+        )
+    )
+    return {(a_id, c_id): pct for a_id, c_id, pct in rows.all()}
+
+
+def _percent_at(
+    chosen: dict, comp_id: uuid.UUID, cut_sort: int, stored: dict
+) -> int | None:
+    """The row's percent at ``cut_sort``: the assessment's stored result when
+    the cut is its own target level, the breakdown average below it."""
+    if cut_sort == chosen["target_level_sort"]:
+        pct = stored.get((chosen["assessment_id"], comp_id))
+        if pct is not None:
+            return pct
+    return _avg_up_to(chosen["rows"], cut_sort)
+
+
 async def compute_competence_overview(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -153,6 +191,7 @@ async def compute_competence_overview(
     # SQL statements regardless of how many done assessments the employee
     # has -- see HRP-153 review notes.
     breakdowns = await compute_per_level_breakdowns_batch(db, assessments)
+    stored = await _stored_percents(db, assessments)
 
     # Per-competence list of "candidate" assessments. Each candidate carries
     # the assessment's effective *target* level (highest sort_index reached
@@ -236,7 +275,7 @@ async def compute_competence_overview(
             if c["target_level_sort"] >= req_sort
         ]
         chosen = qualifying[0] if qualifying else None
-        percent = _avg_up_to(chosen["rows"], req_sort) if chosen else None
+        percent = _percent_at(chosen, comp_id, req_sort, stored) if chosen else None
         breakdown_payload = _breakdown_payload(chosen["rows"]) if chosen else []
 
         current_rows.append(
@@ -282,7 +321,7 @@ async def compute_competence_overview(
         chosen = next(c for c in candidates if c["target_level_sort"] == best_sort)
         comp = comps_by_id.get(comp_id)
         target_sl = levels_by_id.get(chosen["target_level_id"])
-        percent = _avg_up_to(chosen["rows"], best_sort)
+        percent = _percent_at(chosen, comp_id, best_sort, stored)
         other_rows.append(
             {
                 "competence_id": comp_id,

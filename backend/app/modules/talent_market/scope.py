@@ -120,9 +120,20 @@ class TalentScope:
         condition alone because ``read_filter`` builds on it."""
         if not self.manages or self.competes_on(card.id):
             return False
-        if self.unrestricted or card.author_id == self.user_id:
+        return self._holds(card.author_id, card.division_id)
+
+    def keeps_without_division(self, card: TalentCard) -> bool:
+        """Whether the card stays writable once its division is removed -
+        the admin level or authorship, not the division arm (HRP-470). A
+        division head who is not the author would file the card out of
+        their own reach, so the UI does not offer them "no division"."""
+        return self.writable(card) and self._holds(card.author_id, None)
+
+    def _holds(self, author_id: uuid.UUID, division_id: uuid.UUID | None) -> bool:
+        """The org arms of ``writable``: admin level, author, own division."""
+        if self.unrestricted or author_id == self.user_id:
             return True
-        return card.division_id is not None and card.division_id in self.division_ids
+        return division_id is not None and division_id in self.division_ids
 
     def readable(self, card: TalentCard) -> bool:
         """``read_filter`` for a card already in hand.

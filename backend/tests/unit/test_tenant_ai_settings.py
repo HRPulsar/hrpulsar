@@ -182,22 +182,232 @@ class TestServiceModelWhitelist:
         assert service.get_effective_credit_multiplier(row) == pytest.approx(1.0)
 
 
-class TestServiceReset:
-    async def test_reset_returns_defaults(self, db: AsyncSession, tenant) -> None:
-        await service.update(
+class TestServiceProvider:
+    """HRP-1242: the provider picked on the page is the workspace's — the
+    presets run its models. It used to be a list filter only, so saving
+    put the workspace back on the platform default provider."""
+
+    async def test_presets_run_the_saved_provider(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        with patch.object(settings, "yandex_api_key", "y-key"):
+            row = await service.update(
+                db, tenant.id, AISettingsUpdate(llm_provider="yandex")
+            )
+            assert row.llm_provider == "yandex"
+            assert row.effort_level == "balanced"
+            assert service.get_effective_model(row) == model_registry.YANDEX_BALANCED
+            assert service.get_effective_provider(row) == "yandex"
+
+            row = await service.update(
+                db, tenant.id, AISettingsUpdate(effort_level="fast")
+            )
+            assert row.llm_provider == "yandex"
+            assert service.get_effective_model(row) == model_registry.YANDEX_FAST
+
+    async def test_provider_without_a_key_rejected(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        from app.core.errors import AppError
+
+        with pytest.raises(AppError) as exc:
+            await service.update(db, tenant.id, AISettingsUpdate(llm_provider="yandex"))
+        assert exc.value.code == "ai_provider_not_available"
+        assert exc.value.status_code == 422
+
+    async def test_provider_off_the_processor_list_rejected(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        from app.core.errors import AppError
+
+        with (
+            patch.object(settings, "yandex_api_key", "y-key"),
+            patch.object(settings, "ai_processors_default", "openai"),
+            pytest.raises(AppError) as exc,
+        ):
+            await service.update(db, tenant.id, AISettingsUpdate(llm_provider="yandex"))
+        assert exc.value.code == "ai_provider_not_available"
+
+    async def test_provider_behind_a_row_dispatch_skips_rejected(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        # Re-review: a short-name Yandex row predates the HRP-599 guard and
+        # is never dispatched — the pick would silently run the platform
+        # default, so the save is refused like a provider with no key.
+        from app.core.errors import AppError
+
+        from tests.unit.test_ai_providers import _add_config
+
+        await _add_config(
+            db, tenant.id, provider="yandex", model="yandexgpt", api_key="ya-tenant"
+        )
+        with pytest.raises(AppError) as exc:
+            await service.update(db, tenant.id, AISettingsUpdate(llm_provider="yandex"))
+        assert exc.value.code == "ai_provider_not_available"
+
+    async def test_null_provider_returns_to_the_platform_default(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        with patch.object(settings, "yandex_api_key", "y-key"):
+            await service.update(db, tenant.id, AISettingsUpdate(llm_provider="yandex"))
+        row = await service.update(db, tenant.id, AISettingsUpdate(llm_provider=None))
+        assert row.llm_provider is None
+        assert service.get_effective_model(row) == model_registry.ANTHROPIC_BALANCED
+
+    async def test_a_provider_that_lost_its_key_gives_way_to_the_platform_default(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        # Review: the operator removed the key after the pick. The presets
+        # must not keep sending every call to a provider that cannot answer.
+        from tests.unit.test_ai_providers import _add_config
+
+        with patch.object(settings, "yandex_api_key", "y-key"):
+            row = await service.update(
+                db, tenant.id, AISettingsUpdate(llm_provider="yandex")
+            )
+        assert (
+            await service.get_effective_model_async(db, row)
+            == model_registry.ANTHROPIC_BALANCED
+        )
+        projected = await service.to_read_dict_async(db, row)
+        assert projected["llm_provider"] == "yandex"
+        assert projected["effective_provider"] == "anthropic"
+        assert (
+            projected["preset_runs"]["fast"]["model"] == model_registry.ANTHROPIC_FAST
+        )
+
+        # The workspace's own key keeps the pick working.
+        await _add_config(
             db,
             tenant.id,
-            AISettingsUpdate(
-                effort_level="thorough",
-                company_context="Acme",
-                llm_model="claude-opus-4-8",
-            ),
+            provider="yandex",
+            model="gpt://b1gtenant/yandexgpt/latest",
+            api_key="ya-tenant",
         )
+        assert (
+            await service.get_effective_model_async(db, row)
+            == model_registry.YANDEX_BALANCED
+        )
+
+    async def test_provider_with_no_runnable_tier_model_rejected(
+        self, db: AsyncSession, tenant
+    ) -> None:
+        # Review: the catalog disabled the provider's fast model and has no
+        # replacement — saving the pick would fail every call afterwards.
+        # The catalog is platform-wide and other tests seed it, so the fast
+        # model is a fresh id alone in its tier (as in HRP-987).
+        from app.core.errors import AppError
+        from app.modules.ai.models import ModelCatalogEntry
+        from sqlalchemy import delete
+
+        suffix = uuid.uuid4().hex[:6]
+        model_id = f"yandexgpt-off-{suffix}"
+        db.add(
+            ModelCatalogEntry(
+                provider="yandex",
+                model_id=model_id,
+                label=model_id,
+                tier=f"tier-{suffix}",
+                status="approved",
+                enabled=False,
+                credit_multiplier=1.0,
+                source="discovered",
+            )
+        )
+        await db.commit()
+        try:
+            with (
+                patch.dict(
+                    service.EFFORT_PRESETS["fast"]["models"], {"yandex": model_id}
+                ),
+                patch.object(settings, "yandex_api_key", "y-key"),
+                pytest.raises(AppError) as exc,
+            ):
+                await service.update(
+                    db,
+                    tenant.id,
+                    AISettingsUpdate(llm_provider="yandex", effort_level="fast"),
+                )
+            assert exc.value.code == "ai_model_unavailable"
+        finally:
+            await db.rollback()
+            await db.execute(
+                delete(ModelCatalogEntry).where(ModelCatalogEntry.model_id == model_id)
+            )
+            await db.commit()
+
+
+class TestProviderBackfill:
+    """Review: before HRP-1242 pinning a model was the only way onto another
+    provider. Those rows get the model's provider, so picking a preset keeps
+    the workspace on it instead of the platform default."""
+
+    async def test_backfill_classifies_like_the_provider_registry(
+        self, db: AsyncSession
+    ) -> None:
+        from app.modules.company.models import Tenant
+        from migrations.versions.hrp1242aiprov_tenant_ai_settings_provider import (
+            BACKFILL_SQL,
+        )
+        from sqlalchemy import text
+
+        models = [
+            "claude-opus-4-8",
+            "gemini-2.5-pro",
+            "gpt-4o",
+            "o3-mini",
+            "gpt://b1gtenant/yandexgpt/latest",
+            "yandexgpt-lite",
+            "qwen-local-7b",
+        ]
+        ids = []
+        for model in models:
+            tenant = Tenant(
+                name=f"bf-{uuid.uuid4().hex[:6]}", slug=f"bf-{uuid.uuid4().hex[:8]}"
+            )
+            db.add(tenant)
+            await db.flush()
+            row = TenantAISettings(
+                tenant_id=tenant.id, effort_level="custom", llm_model=model
+            )
+            db.add(row)
+            await db.flush()
+            ids.append(row.id)
+        await db.commit()
+
+        await db.execute(text(BACKFILL_SQL))
+        await db.commit()
+
+        stored = {
+            r.llm_model: r.llm_provider
+            for r in (
+                await db.execute(
+                    select(TenantAISettings).where(TenantAISettings.id.in_(ids))
+                )
+            ).scalars()
+        }
+        assert stored == {model: providers.classify_model(model) for model in models}
+
+
+class TestServiceReset:
+    async def test_reset_returns_defaults(self, db: AsyncSession, tenant) -> None:
+        with patch.object(settings, "yandex_api_key", "y-key"):
+            await service.update(
+                db,
+                tenant.id,
+                AISettingsUpdate(
+                    effort_level="thorough",
+                    company_context="Acme",
+                    llm_model="claude-opus-4-8",
+                    llm_provider="yandex",
+                ),
+            )
         row = await service.reset(db, tenant.id)
         assert row.effort_level == "balanced"
         assert row.content_language == "en"
         assert row.company_context is None
         assert row.llm_model is None
+        assert row.llm_provider is None
         assert row.temperature == 0.3
         assert row.max_retries == 5
 
@@ -437,6 +647,35 @@ class TestRouterPatch:
                 "accepts_temperature": False,
             },
         }
+
+    async def test_patch_provider_is_saved_and_read_back(
+        self, auth_client: AsyncClient
+    ) -> None:
+        # HRP-1242: the provider picked on the page survives the save — the
+        # projection, its preset runs and a fresh GET all carry it.
+        with patch.object(settings, "yandex_api_key", "y-key"):
+            resp = await auth_client.patch(
+                "/api/admin/ai-settings",
+                json={"llm_provider": "yandex", "temperature": 0.4},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["llm_provider"] == "yandex"
+            assert body["effective_provider"] == "yandex"
+            assert body["effective_model"] == model_registry.YANDEX_BALANCED
+            assert body["preset_runs"]["fast"]["model"] == model_registry.YANDEX_FAST
+
+            again = (await auth_client.get("/api/admin/ai-settings")).json()
+            assert again["llm_provider"] == "yandex"
+            assert again["effective_provider"] == "yandex"
+
+    async def test_patch_unknown_provider_rejected(
+        self, auth_client: AsyncClient
+    ) -> None:
+        resp = await auth_client.patch(
+            "/api/admin/ai-settings", json={"llm_provider": "openai_compatible"}
+        )
+        assert resp.status_code == 422
 
     async def test_patch_temperature_flips_to_custom(
         self, auth_client: AsyncClient

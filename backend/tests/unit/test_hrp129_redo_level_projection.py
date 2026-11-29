@@ -99,6 +99,7 @@ async def _seed_assessment_with_breakdown(
     competence: Competence,
     answered_levels: list[SkillLevel],
     finished_at: datetime | None = None,
+    stored_percent: int = 999,
 ) -> Assessment:
     """Spin up a Done assessment with one indicator per level on `competence`.
 
@@ -181,10 +182,11 @@ async def _seed_assessment_with_breakdown(
             assessment_id=a.id,
             competence_id=competence.id,
             avg_score=2.0,
-            # Intentionally store a misleading value to prove the matcher
-            # does NOT read AssessmentResult.percent when breakdowns are
-            # available — it must use the projected average instead.
-            percent=999,
+            # By default a misleading value, to prove the matcher projects a
+            # cut below the assessed level instead of reading it. At the
+            # assessed level itself the stored result is the answer
+            # (HRP-1150), so those tests pass a real one.
+            percent=stored_percent,
         )
     )
     await db.commit()
@@ -579,6 +581,7 @@ class TestHrp129AutoPoolEndToEnd:
                 target_level=inter,
                 competence=comp,
                 answered_levels=[basic, inter],
+                stored_percent=100,
             )
 
         card_dict = await service.create_card(
@@ -643,3 +646,84 @@ class TestHrp129AutoPoolEndToEnd:
         db.add_all([basic, inter, adv])
         await db.flush()
         return basic, inter, adv
+
+
+class TestHrp1150StoredResultAtAssessedLevel:
+    """HRP-1150 review: the candidate breakdown printed 66% where the
+    assessment, the dashboard and the Competences tab printed 67%. When the
+    required level is the level the assessment ran at, the matcher reads the
+    stored result (calibration included); only a cut below it projects."""
+
+    async def test_required_at_the_assessed_level_reads_the_stored_result(
+        self, db: AsyncSession, tenant, user, employee
+    ):
+        levels = TestHrp129LevelProjection()
+        basic, inter, adv = await levels._setup_levels(db, tenant)
+        scale, high = await _seed_scale(db, tenant)
+        card, comps = await levels._setup_card_with_three_comps(
+            db, tenant, user, req_levels=[adv]
+        )
+        card = await db.get(TalentCard, card.id)
+        # Breakdown {Basic 100, Int 100, Adv 0} averages to 67; the stored
+        # result says 70 (a reviewer calibrated it).
+        await _seed_assessment_with_breakdown(
+            db,
+            tenant=tenant,
+            employee=employee,
+            scale=scale,
+            answer_high=high,
+            target_level=adv,
+            competence=comps[0],
+            answered_levels=[basic, inter],
+            stored_percent=70,
+        )
+
+        score, basis = await service._compute_match_score(db, card, employee.id)
+        assert basis == "competence"
+        assert score == 70
+
+    async def test_required_without_a_level_reads_the_stored_result(
+        self, db: AsyncSession, tenant, user, employee
+    ):
+        """The other branch: a required competence with no level takes the
+        assessment as it ran — its stored result, not the breakdown mean."""
+        levels = TestHrp129LevelProjection()
+        basic, inter, adv = await levels._setup_levels(db, tenant)
+        scale, high = await _seed_scale(db, tenant)
+        card_dict = await service.create_card(
+            db,
+            tenant.id,
+            user.id,
+            TalentCardCreate(
+                title="HRP-1150 no level", card_type="vacancy", match_percent=50
+            ),
+        )
+        card = await db.get(TalentCard, card_dict["id"])
+        group = CompetenceGroup(tenant_id=tenant.id, title="G-none")
+        db.add(group)
+        await db.flush()
+        comp = Competence(tenant_id=tenant.id, group_id=group.id, title="C-none")
+        db.add(comp)
+        await db.flush()
+        db.add(
+            TalentCardCompetence(
+                card_id=card.id, competence_id=comp.id, skill_level_id=None
+            )
+        )
+        await db.commit()
+        await _seed_assessment_with_breakdown(
+            db,
+            tenant=tenant,
+            employee=employee,
+            scale=scale,
+            answer_high=high,
+            target_level=adv,
+            competence=comp,
+            answered_levels=[basic, inter],
+            stored_percent=70,
+        )
+        card = await db.get(TalentCard, card.id)
+
+        score, basis = await service._compute_match_score(db, card, employee.id)
+        assert basis == "competence"
+        assert score == 70

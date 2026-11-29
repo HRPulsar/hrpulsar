@@ -52,6 +52,14 @@ def _seed_origin_levels(skill_levels):
 
 
 @pytest.fixture(autouse=True)
+def _assessments(assessment_statuses, assessment_types, default_answer_scale):
+    """HRP-913: the match names only people whose completed assessments
+    confirm the step, so the seed has to lay its assessments down - it
+    skips them on a database without the migration-shipped statuses, types
+    and default scale, and the demo would then name nobody."""
+
+
+@pytest.fixture(autouse=True)
 async def _catalog(db: AsyncSession):
     """The primitive catalog and the built-in packs are migration-seeded
     platform reference data; the test schema is built from metadata, so

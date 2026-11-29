@@ -51,18 +51,17 @@ class TestGrounds:
             }
         ]
 
-    async def test_an_expected_match_has_no_score(self, db, tenant, user, seeded):
+    async def test_the_grade_alone_is_no_match(self, db, tenant, user, seeded):
+        """HRP-913: expected by the position, never assessed - nobody is
+        named, so there are no grounds to show."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P6"])
         comp = await _competence(db, tenant.id, ["P6"])
         position = await _position_expecting(db, tenant, comp, passing_score=60)
         await _employee(db, tenant, position=position)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["human"]["label"] == "expected"
-        assert row["human"]["passing_score"] == 60
-        assert [(g["state"], g["percent"]) for g in row["human"]["grounds"]] == [
-            ("expected", None)
-        ]
+        assert row["human"] is None
+        assert row["candidates"] == []
 
     async def test_the_bar_is_the_grade_specializations(self, db, tenant, user, seeded):
         c = await _container(db, tenant, user)
@@ -76,10 +75,14 @@ class TestGrounds:
         assert row["human"]["passing_score"] == 60
         assert row["human"]["grounds"][0]["percent"] == 65
 
-    async def test_a_mixed_match_lists_confirmed_first(self, db, tenant, user, seeded):
+    async def test_confirmed_grounds_come_first(self, db, tenant, user, seeded):
+        """A code assessed through one competence and expected through
+        another: the match stands on the assessment, listed first; the
+        expectation follows without a score, and the score of the match is
+        the assessed one alone (HRP-913)."""
         c = await _container(db, tenant, user)
-        step = await _step(db, tenant, c, ["P6", "P7"])
-        expected = await _competence(db, tenant.id, ["P7"])
+        step = await _step(db, tenant, c, ["P6"])
+        expected = await _competence(db, tenant.id, ["P6"])
         proven = await _competence(db, tenant.id, ["P6"])
         other = await _competence(db, tenant.id, ["P8"])  # not this step's
         position = await _position_expecting(db, tenant, expected)
@@ -87,13 +90,14 @@ class TestGrounds:
         await _done(db, tenant, emp, proven, 90)
         await _done(db, tenant, emp, other, 95)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["human"]["label"] == "expected"
+        assert row["human"]["label"] == "assessed"
+        assert row["human"]["score"] == 90
         assert [
-            (g["competence_id"], g["state"], g["codes"])
+            (g["competence_id"], g["state"], g["percent"])
             for g in row["human"]["grounds"]
         ] == [
-            (proven.id, "assessed", ["P6"]),
-            (expected.id, "expected", ["P7"]),
+            (proven.id, "assessed", 90),
+            (expected.id, "expected", None),
         ]
 
     async def test_a_failed_competence_is_no_ground(self, db, tenant, user, seeded):

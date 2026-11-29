@@ -1,24 +1,33 @@
 import { api } from "../api";
+import { getAvailableLocales } from "../locale";
 import { EE_CONTENT_LANGUAGES } from "../locale-ee";
 
 export type ContentLanguage = "en" | "de" | "ru";
-/** Languages the AI may generate content in. Adding one: widen the
- * ContentLanguage union here and the backend Literal in
- * ai_settings/schemas.py (no DB migration — HRP-480 dropped the CHECK).
- * Deliberately NOT tied to AVAILABLE_LOCALES: the content language is
- * orthogonal to the interface locale, so an en-only UI deployment may
- * still generate AI content in German. Enterprise-only languages (ru)
- * join the select options via locale-ee.ts — the union and the backend
- * Literal accept them in every edition, community just never offers
- * them in the UI. Enterprise builds offer these extras unconditionally
- * on every deployment — deliberate (HRP-564), not an oversight. */
-export const CONTENT_LANGUAGES: ContentLanguage[] = [
-  "en",
-  "de",
-  ...(EE_CONTENT_LANGUAGES as readonly ContentLanguage[]),
-];
+/** Core languages the AI may generate content in, offered everywhere.
+ * Adding one: widen the ContentLanguage union here and the backend Literal
+ * in ai_settings/schemas.py (no DB migration — HRP-480 dropped the CHECK).
+ * Not tied to AVAILABLE_LOCALES: the content language is orthogonal to the
+ * interface locale, so an en-only UI deployment may still generate AI
+ * content in German. */
+const CORE_CONTENT_LANGUAGES: ContentLanguage[] = ["en", "de"];
+
+/** The content languages this installation offers (HRP-1249): the core
+ * set, plus an enterprise-only language (locale-ee.ts) only where
+ * AVAILABLE_LOCALES lists it — the same narrowing getAvailableLocales()
+ * applies to the interface, so a Russian white-label installation offers
+ * Russian and HRPulsar does not. Mirrors offered_content_languages() on the
+ * backend, which rejects saving anything else. */
+export function getContentLanguages(): ContentLanguage[] {
+  const available = getAvailableLocales();
+  return [
+    ...CORE_CONTENT_LANGUAGES,
+    ...(EE_CONTENT_LANGUAGES.filter((code) =>
+      available.includes(code),
+    ) as ContentLanguage[]),
+  ];
+}
 export type EffortLevel = "fast" | "balanced" | "thorough" | "custom";
-export type LLMProvider = "anthropic" | "openai" | "gemini";
+export type LLMProvider = "anthropic" | "openai" | "gemini" | "yandex";
 
 export interface ProviderStatus {
   provider: string;
@@ -46,6 +55,8 @@ export interface AISettings {
   content_language: ContentLanguage;
   effort_level: EffortLevel;
   llm_model: string | null;
+  /** HRP-1242: the provider the presets run on; null = the platform default. */
+  llm_provider: LLMProvider | null;
   temperature: number;
   max_retries: number;
   company_context: string | null;
@@ -93,6 +104,7 @@ export type AISettingsPatch = Partial<{
   content_language: ContentLanguage;
   effort_level: EffortLevel;
   llm_model: string | null;
+  llm_provider: LLMProvider | null;
   temperature: number;
   max_retries: number;
   company_context: string | null;

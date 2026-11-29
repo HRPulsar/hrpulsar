@@ -26,6 +26,7 @@ from app.modules.assessment import service
 from app.modules.assessment.schemas import (
     AnswerRecord,
     AssessmentCreate,
+    CompetenceCriteriaItem,
     CriteriaUpdate,
     MassAssessmentCreate,
 )
@@ -100,7 +101,13 @@ async def _make_competence_with_indicator(db: AsyncSession, tenant, suffix: str)
         db, tenant.id, CompetenceCreate(title=f"Comp-{suffix}", group_id=group.id)
     )
 
-    sl = (await db.execute(select(SkillLevel).limit(1))).scalar_one_or_none()
+    # An origin level: one another test's tenant created is not this
+    # tenant's to use (HRP-1171 refuses it).
+    sl = (
+        await db.execute(
+            select(SkillLevel).where(SkillLevel.tenant_id.is_(None)).limit(1)
+        )
+    ).scalar_one_or_none()
     if not sl:
         sl = SkillLevel(title="Basic", sort_index=0)
         db.add(sl)
@@ -167,7 +174,16 @@ class TestBug6SubmitAnswersFlipsCompletionAndStatus:
         await db.commit()
 
         created = await _make_assessment(db, tenant, user, employee)
-        await service.add_competences(db, tenant.id, created["id"], [comp.id])
+        await service.add_competences(
+            db,
+            tenant.id,
+            created["id"],
+            [
+                CompetenceCriteriaItem(
+                    competence_id=comp.id, skill_level_id=ind.skill_level_id
+                )
+            ],
+        )
         await seed_send_prereqs(db, tenant.id, created["id"])
         await service.change_status(db, tenant.id, created["id"], "sent")
 
@@ -204,7 +220,16 @@ class TestBug6SubmitAnswersFlipsCompletionAndStatus:
 
         comp, ind = await _make_competence_with_indicator(db, tenant, "p6b")
         created = await _make_assessment(db, tenant, user, employee)
-        await service.add_competences(db, tenant.id, created["id"], [comp.id])
+        await service.add_competences(
+            db,
+            tenant.id,
+            created["id"],
+            [
+                CompetenceCriteriaItem(
+                    competence_id=comp.id, skill_level_id=ind.skill_level_id
+                )
+            ],
+        )
         await seed_send_prereqs(db, tenant.id, created["id"])
         await service.change_status(db, tenant.id, created["id"], "sent")
 

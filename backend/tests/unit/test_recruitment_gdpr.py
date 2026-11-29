@@ -171,9 +171,38 @@ class TestGDPRExport:
         assert payload["candidate"]["id"] == str(cand_obj.id)
         assert len(payload["resumes"]) == 1
         assert payload["resumes"][0]["raw_text"] == "Full CV text with PII"
+        # HRP-1025: no copy of the model's parse until someone corrects it.
+        assert "parsed_data_original" not in payload["resumes"][0]
         assert len(payload["candidate_vacancies"]) == 1
         assert len(payload["interviews"]) == 1
         assert len(payload["interview_segments"]) == 2
+
+    async def test_export_carries_the_kept_model_parse(
+        self, db: AsyncSession, tenant, user
+    ) -> None:
+        """HRP-1025: a corrected resume keeps the model's own parse - data we
+        hold about the subject, so the export carries it."""
+        from app.modules.recruitment.models import Candidate
+
+        candidate = await _make_candidate_with_data(
+            db, tenant, user, with_interview=False
+        )
+        cand_id = uuid.UUID(str(candidate["id"]))
+        resume = (
+            await db.execute(
+                select(CandidateFile).where(CandidateFile.candidate_id == cand_id)
+            )
+        ).scalar_one()
+        await service.update_resume_parsed_data(
+            db, tenant.id, resume.id, {"summary": "Corrected by hand"}
+        )
+        payload = await _gather_candidate_payload(
+            db, tenant.id, await db.get(Candidate, cand_id)
+        )
+        assert payload["resumes"][0]["parsed_data_original"] == {
+            "summary": "Senior dev"
+        }
+        assert payload["resumes"][0]["parsed_data"] == {"summary": "Corrected by hand"}
 
     async def test_export_dispatches_and_persists_processing_row(
         self, db: AsyncSession, tenant, user, monkeypatch
@@ -275,6 +304,16 @@ class TestGDPRErase:
     ) -> None:
         candidate = await _make_candidate_with_data(db, tenant, user)
         cand_id = uuid.UUID(str(candidate["id"]))
+        # HRP-1025: a corrected resume keeps the model's parse - PII as well.
+        resume = (
+            await db.execute(
+                select(CandidateFile).where(CandidateFile.candidate_id == cand_id)
+            )
+        ).scalar_one()
+        await service.update_resume_parsed_data(
+            db, tenant.id, resume.id, {"summary": "Corrected by hand"}
+        )
+        assert resume.parsed_data_original == {"summary": "Senior dev"}
 
         log_row = await gdpr_service.gdpr_erase(
             db, tenant.id, user.id, cand_id
@@ -317,6 +356,7 @@ class TestGDPRErase:
         for r in resumes:
             assert r.raw_text is None
             assert r.parsed_data == {"redacted": True}
+            assert r.parsed_data_original is None
 
         # Interview transcript & segments redacted (this tenant only).
         ivs = (

@@ -36,8 +36,10 @@ vi.mock("@/lib/turnstile", () => ({
 import {
   DEMO_SAVE_STATE_EVENT,
   DemoFeedbackPopup,
+  HIRE_NEED_VACANCY_EVENT,
   OPEN_DEMO_FEEDBACK_EVENT,
 } from "@/components/dashboard/demo-feedback-popup";
+import { FeedbackDialog } from "@/components/feedback-dialog";
 import { MUTATION_EVENT, type MutationEventDetail } from "@/lib/api";
 import { submitFeedback } from "@/lib/api/feedback";
 import { saveDemoAccess } from "@/lib/demo";
@@ -67,6 +69,7 @@ function mount() {
   act(() => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
+        <FeedbackDialog />
         <DemoFeedbackPopup />
       </NextIntlClientProvider>,
     );
@@ -96,6 +99,13 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
 function click(id: string) {
   act(() => {
     (byTestId(id) as HTMLButtonElement).click();
+  });
+}
+
+function blur(el: HTMLElement) {
+  act(() => {
+    el.focus();
+    el.blur();
   });
 }
 
@@ -176,15 +186,15 @@ describe("timer card (HRP-587, HRP-1158)", () => {
     expect(popup()).toBeNull();
   });
 
-  it("asks no sales contacts, only the save block", () => {
+  it("asks for an email and offers the save, no other sales contacts", () => {
     mount();
     act(() => {
       vi.advanceTimersByTime(DELAY);
     });
     expect(byTestId("demo-feedback-rating-up")).not.toBeNull();
     expect(byTestId("demo-feedback-input-name")).toBeNull();
-    expect(byTestId("demo-feedback-input-email")).toBeNull();
-    expect(byTestId("demo-feedback-save-email")).not.toBeNull();
+    expect(input("demo-feedback-input-email").required).toBe(true);
+    expect(input("demo-feedback-save-keep").checked).toBe(false);
   });
 
   it("is not shown once a value moment happened", () => {
@@ -205,7 +215,6 @@ describe("value moments (HRP-1158)", () => {
     ["/assessments", { employee_name: "Will Gapp" }, "assessment_created", "Your assessment: Will Gapp"],
     ["/assessment-groups", { title: "Q4 review" }, "assessment_created", "Your assessment: Q4 review"],
     ["/work/decomposition/sessions/s-1/apply", { created_steps: [] }, "decomposition_applied", "Your process breakdown"],
-    ["/work/containers/c-1/gaps/hire-need", { id: "h-1" }, "hire_need_created", "Your hire need"],
   ])("%s gives its own card", (path, data, context, heading) => {
     mount();
     mutate(path, data);
@@ -276,12 +285,132 @@ describe("value moments (HRP-1158)", () => {
   });
 });
 
+describe("the hire need's card asks on its vacancy (HRP-1243)", () => {
+  const HIRE = "/work/containers/c-1/gaps/hire-need";
+  // The vacancy's "Based on" line loaded (true) or went away (false).
+  const line = (here: boolean) =>
+    act(() => {
+      window.dispatchEvent(new CustomEvent(HIRE_NEED_VACANCY_EVENT, { detail: here }));
+    });
+  const vacancy = () => line(true);
+
+  it("not on the process page where it was made: the vacancy link stays clear", () => {
+    mount();
+    mutate(HIRE, { id: "h-1" });
+    act(() => {
+      vi.advanceTimersByTime(DELAY);
+    });
+    expect(popup()).toBeNull();
+    // Still the visitor's first action: the timer card stays away.
+    expect(storage.get("demo_feedback_done:t-demo")).toBe("1");
+  });
+
+  it("on the vacancy based on the process", () => {
+    mount();
+    mutate(HIRE, { id: "h-1" });
+    vacancy();
+    expect(popup()?.dataset.context).toBe("hire_need_created");
+    expect(byTestId("demo-feedback-heading")?.textContent).toBe("Your hire need");
+    expect(byTestId("demo-feedback-answer-partly")).not.toBeNull();
+  });
+
+  it("survives a reload between the create and the vacancy", () => {
+    mount();
+    mutate(HIRE, { id: "h-1" });
+    act(() => root.unmount());
+    root = createRoot(container);
+    mount();
+    vacancy();
+    expect(popup()?.dataset.context).toBe("hire_need_created");
+  });
+
+  it("not on a vacancy before any hire need was made", () => {
+    mount();
+    vacancy();
+    expect(popup()).toBeNull();
+  });
+
+  it("once: a second vacancy does not ask again", () => {
+    mount();
+    mutate(HIRE, { id: "h-1" });
+    vacancy();
+    click("demo-feedback-dismiss");
+    vacancy();
+    expect(popup()).toBeNull();
+    mutate(HIRE, { id: "h-2" });
+    vacancy();
+    expect(popup()).toBeNull();
+  });
+
+  it("the create takes down an open timer card that would cover the link", () => {
+    mount();
+    act(() => {
+      vi.advanceTimersByTime(DELAY);
+    });
+    expect(popup()?.dataset.context).toBe("survey");
+    mutate(HIRE, { id: "h-1" });
+    expect(popup()).toBeNull();
+    vacancy();
+    expect(popup()?.dataset.context).toBe("hire_need_created");
+  });
+
+  it("a card of another kind keeps the slot and hands it over on the vacancy, once", () => {
+    mount();
+    mutate("/pdp", { title: "Plan" });
+    // The create leaves the other card alone: its question is its own.
+    mutate(HIRE, { id: "h-1" });
+    expect(popup()?.dataset.context).toBe("pdp_created");
+    vacancy();
+    expect(popup()?.dataset.context).toBe("pdp_created");
+    click("demo-feedback-dismiss");
+    expect(popup()?.dataset.context).toBe("hire_need_created");
+    click("demo-feedback-dismiss");
+    expect(popup()).toBeNull();
+    vacancy();
+    expect(popup()).toBeNull();
+  });
+
+  it("an other card closed after leaving the vacancy waits for the next vacancy", () => {
+    mount();
+    mutate("/pdp", { title: "Plan" });
+    mutate(HIRE, { id: "h-1" });
+    vacancy();
+    line(false);
+    click("demo-feedback-dismiss");
+    expect(popup()).toBeNull();
+    vacancy();
+    expect(popup()?.dataset.context).toBe("hire_need_created");
+  });
+
+  it("asks even where storage keeps nothing", () => {
+    const denied = () => {
+      throw new Error("storage denied");
+    };
+    vi.stubGlobal("localStorage", { getItem: denied, setItem: denied, removeItem: denied, clear: denied });
+    try {
+      mount();
+      mutate(HIRE, { id: "h-1" });
+      expect(popup()).toBeNull();
+      vacancy();
+      expect(popup()?.dataset.context).toBe("hire_need_created");
+      // Asked once: the next vacancy does not ask again.
+      click("demo-feedback-dismiss");
+      line(false);
+      vacancy();
+      expect(popup()).toBeNull();
+    } finally {
+      vi.stubGlobal("localStorage", memoryStorage(storage));
+    }
+  });
+});
+
 describe("sending a moment card", () => {
   it("sends the answer with its context", async () => {
     mount();
     mutate("/pdp", { title: "Q3 plan", assessment_id: "a-1" });
     click("demo-feedback-answer-partly");
     type(input("demo-feedback-input-message"), "Deadlines are missing");
+    type(input("demo-feedback-input-email"), "anna@company.com");
     await submit();
     expect(vi.mocked(submitFeedback).mock.calls[0][0]).toMatchObject({
       source: "demo",
@@ -289,18 +418,21 @@ describe("sending a moment card", () => {
       context_title: "Q3 plan",
       answer: "partly",
       message: "Deadlines are missing",
-      contact_email: null,
+      contact_email: "anna@company.com",
+      contact_name: null,
     });
+    // HRP-1130: the email alone is no account request any more.
     expect(saveDemoAccess).not.toHaveBeenCalled();
     expect(popup()).toBeNull();
-    // Closed without an email: the banner may now remind.
+    // Closed without saving: the banner may now remind.
     expect(storage.get("demo_save_skipped:t-demo")).toBe("1");
   });
 
-  it("an email alone sends only save access, keeping the data", async () => {
+  it("the save alone sends only save access, keeping the data", async () => {
     mount();
     mutate("/pdp", { title: "Plan" });
-    type(input("demo-feedback-save-email"), "anna@company.com");
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    click("demo-feedback-save-keep");
     await submit();
     expect(submitFeedback).not.toHaveBeenCalled();
     expect(vi.mocked(saveDemoAccess).mock.calls[0][0]).toMatchObject({
@@ -318,7 +450,8 @@ describe("sending a moment card", () => {
     mount();
     mutate("/assessments", { employee_name: "Will Gapp" });
     click("demo-feedback-answer-yes");
-    type(input("demo-feedback-save-email"), "anna@company.com");
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    click("demo-feedback-save-keep");
     type(input("demo-feedback-save-name"), "Anna");
     await submit();
     expect(vi.mocked(submitFeedback).mock.calls[0][0]).toMatchObject({
@@ -336,7 +469,8 @@ describe("sending a moment card", () => {
     mount();
     mutate("/pdp", { title: "Plan" });
     click("demo-feedback-answer-no");
-    type(input("demo-feedback-save-email"), "anna@company.com");
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    click("demo-feedback-save-keep");
     await submit();
     expect(popup()).not.toBeNull();
     expect(byTestId("demo-feedback-error")?.textContent).toContain("Try again later");
@@ -390,15 +524,15 @@ describe("Talk to us (HRP-587)", () => {
       act(() => {
         window.dispatchEvent(new Event(OPEN_DEMO_FEEDBACK_EVENT));
       });
-      // Either contact will do: a phone lifts the email requirement.
+      // HRP-1130: the phone rides along, it does not replace the email.
       type(input("demo-feedback-input-phone"), "+7 900 000-00-00");
-      expect(input("demo-feedback-input-email").required).toBe(false);
+      expect(input("demo-feedback-input-email").required).toBe(true);
     } finally {
       delete window.__ENV__;
     }
   });
 
-  it("never fills the save block of the card that follows", async () => {
+  it("carries the email to the card that follows, never the save", async () => {
     mount();
     act(() => {
       window.dispatchEvent(new Event(OPEN_DEMO_FEEDBACK_EVENT));
@@ -409,7 +543,9 @@ describe("Talk to us (HRP-587)", () => {
       contact_email: "anna@company.com",
     });
     mutate("/pdp", { title: "Plan" });
-    expect(input("demo-feedback-save-email").value).toBe("");
+    // HRP-1130 review: the email is asked once per tab, not on every card.
+    expect(input("demo-feedback-input-email").value).toBe("anna@company.com");
+    expect(input("demo-feedback-save-keep").checked).toBe(false);
   });
 
   it("a moment that comes meanwhile waits for the request to close", async () => {
@@ -421,5 +557,119 @@ describe("Talk to us (HRP-587)", () => {
     expect(popup()?.dataset.context).toBe("contact");
     click("demo-feedback-dismiss");
     expect(popup()?.dataset.context).toBe("pdp_created");
+  });
+});
+
+describe("the email is required on every card (HRP-1130)", () => {
+  function openTalkToUs() {
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_DEMO_FEEDBACK_EVENT));
+    });
+  }
+
+  it("Talk to us: no error on open, one on Send, nothing sent", async () => {
+    mount();
+    openTalkToUs();
+    type(input("demo-feedback-input-message"), "Call me about pricing");
+    expect(byTestId("demo-feedback-email-error")).toBeNull();
+    await submit();
+    expect(byTestId("demo-feedback-email-error")?.textContent).toBe(
+      enMessages.feedback.emailRequired,
+    );
+    expect(input("demo-feedback-input-email").getAttribute("aria-invalid")).toBe(
+      "true",
+    );
+    expect(submitFeedback).not.toHaveBeenCalled();
+    expect(popup()).not.toBeNull();
+  });
+
+  it("a malformed email shows the error after the first blur", async () => {
+    mount();
+    openTalkToUs();
+    const email = input("demo-feedback-input-email");
+    type(email, "anna@company");
+    expect(byTestId("demo-feedback-email-error")).toBeNull();
+    blur(email);
+    expect(byTestId("demo-feedback-email-error")).not.toBeNull();
+    type(email, "anna@company.com");
+    expect(byTestId("demo-feedback-email-error")).toBeNull();
+    await submit();
+    expect(vi.mocked(submitFeedback).mock.calls[0][0]).toMatchObject({
+      contact_email: "anna@company.com",
+    });
+  });
+
+  it("a phone alone is not enough where the site offers it", async () => {
+    window.__ENV__ = { NEXT_PUBLIC_DEMO_CONTACT_PHONE: "true" };
+    try {
+      mount();
+      openTalkToUs();
+      type(input("demo-feedback-input-phone"), "+7 900 000-00-00");
+      await submit();
+      expect(byTestId("demo-feedback-email-error")).not.toBeNull();
+      expect(submitFeedback).not.toHaveBeenCalled();
+    } finally {
+      delete window.__ENV__;
+    }
+  });
+
+  it("the timer card does not send a rating without an email", async () => {
+    mount();
+    act(() => {
+      vi.advanceTimersByTime(DELAY);
+    });
+    click("demo-feedback-rating-down");
+    await submit();
+    expect(byTestId("demo-feedback-email-error")).not.toBeNull();
+    expect(submitFeedback).not.toHaveBeenCalled();
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    await submit();
+    expect(vi.mocked(submitFeedback).mock.calls[0][0]).toMatchObject({
+      context: "timer",
+      rating: "down",
+      contact_email: "anna@company.com",
+    });
+  });
+
+  it("a moment card does not send an answer without an email", async () => {
+    mount();
+    mutate("/pdp", { title: "Plan" });
+    click("demo-feedback-answer-no");
+    await submit();
+    expect(byTestId("demo-feedback-email-error")).not.toBeNull();
+    expect(submitFeedback).not.toHaveBeenCalled();
+    expect(saveDemoAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe("review follow-ups (HRP-1130)", () => {
+  it("a Send with nothing to send says why", () => {
+    mount();
+    mutate("/pdp", { title: "Plan" });
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    expect((byTestId("demo-feedback-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId("demo-feedback-submit-hint")?.getAttribute("aria-label")).toBe(
+      enMessages.feedback.demoSendNeedsContentOrSave,
+    );
+    click("demo-feedback-answer-yes");
+    expect(byTestId("demo-feedback-submit-hint")).toBeNull();
+    expect((byTestId("demo-feedback-submit") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a card's email fills the next card too", async () => {
+    mount();
+    mutate("/pdp", { title: "Plan" });
+    click("demo-feedback-answer-yes");
+    type(input("demo-feedback-input-email"), "anna@company.com");
+    await submit();
+    mutate("/assessments", { employee_name: "Will Gapp" });
+    expect(input("demo-feedback-input-email").value).toBe("anna@company.com");
+  });
+
+  it("the header's ? opens the demo card inside a sandbox", () => {
+    mount();
+    click("header-btn-feedback");
+    expect(popup()?.dataset.context).toBe("contact");
+    expect(byTestId("feedback-dialog")).toBeNull();
   });
 });

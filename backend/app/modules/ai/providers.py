@@ -162,12 +162,21 @@ def global_key(provider: str) -> str | None:
     return getattr(settings, spec.global_key_attr) or None
 
 
+def has_platform_credentials(provider: str) -> bool:
+    """Whether the platform can call ``provider`` without a workspace key:
+    an env key, or for Anthropic a Claude Platform on AWS workspace, which
+    signs requests with AWS credentials instead of a key (HRP-1244)."""
+    if provider == "anthropic" and settings.anthropic_aws_workspace_id:
+        return True
+    return global_key(provider) is not None
+
+
 @dataclass(frozen=True)
 class GenerationTarget:
     """Resolved dispatch target for one generation call."""
 
     provider: str
-    api_key: str | None = None  # None → the provider's global env key
+    api_key: str | None = None  # None → the platform's credentials for it
     base_url: str | None = None  # OpenAI-compatible servers only
     source: str = "global"  # global | byok | local
     # The BYOK/local row's configured model. llm_client uses it when the
@@ -411,10 +420,10 @@ def _fallback_target(
     if not model or _accepts_unknown_models(default):
         return GenerationTarget(provider=default)
 
-    if global_key(default) is None:
+    if not has_platform_credentials(default):
         logger.warning(
             "generation: model %s matches no provider and the default (%s) has "
-            "no key — refusing to dispatch",
+            "no platform credentials — refusing to dispatch",
             model,
             default,
         )
@@ -557,7 +566,8 @@ async def configured_providers(
 
     A provider is configured when any credential source exists for it:
     ``byok`` (tenant key), ``local`` (tenant base_url), or ``global``
-    (platform env key). Only configured providers should be offered in
+    (platform credentials: an env key, or Claude Platform on AWS for
+    Anthropic). Only configured providers should be offered in
     model/provider selectors.
 
     HRP-514: a non-empty ciphertext is not a usable key. When it fails to
@@ -597,7 +607,7 @@ async def configured_providers(
             if plaintext is not None and source is None:
                 source = "byok"
                 key_status = "ok"
-        if source is None and global_key(spec.name) is not None:
+        if source is None and has_platform_credentials(spec.name):
             source = "global"
         # HRP-1005: a platform key the tenant may not use is not a source —
         # the picker shows the provider as not enabled for the workspace.

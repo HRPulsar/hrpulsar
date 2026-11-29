@@ -20,6 +20,7 @@ from app.core.access_scope import get_visible_employee_ids
 from app.core.errors import AppError
 from app.modules.assessment.models import PDP
 from app.modules.auth.models import User
+from app.modules.company.service import _get_division
 from app.modules.position.models import Position
 from app.modules.talent_market import common
 from app.modules.talent_market.common import _card_to_detail, _card_to_read
@@ -54,6 +55,10 @@ logger = logging.getLogger(__name__)
 async def create_card(
     db: AsyncSession, tenant_id: uuid.UUID, author_id: uuid.UUID, data
 ) -> dict:
+    # HRP-470: the route's scope check passes any id for an admin-level
+    # role - the division must at least be this workspace's (404 otherwise).
+    if data.division_id is not None:
+        await _get_division(db, tenant_id, data.division_id)
 
     # HRP-92: start_date is required by the spec; default to today when the
     # client omits it so existing API callers stay backwards-compatible.
@@ -264,6 +269,9 @@ async def get_card_detail(
         viewer_employee_id=viewer_employee_id,
         reacted_by_me=reacted_by_me,
         can_manage=scope.writable(card) if scope is not None else True,
+        can_clear_division=(
+            scope.keeps_without_division(card) if scope is not None else True
+        ),
     )
     if not employee_view:
         # HRP-693: Details names the requisition the card was posted from.
@@ -381,6 +389,8 @@ async def update_card(
         raise AppError("tm_card_not_found", status.HTTP_404_NOT_FOUND)
     common.assert_card_not_terminal(card)
     patch = data.model_dump(exclude_unset=True)
+    if patch.get("division_id") is not None:  # HRP-470, as in create_card
+        await _get_division(db, tenant_id, patch["division_id"])
     # HRP-128: explicit null on match_percent is a no-op — the column is
     # NOT NULL and we treat "omit" and "null" the same on update. Also
     # locks the field once the card is published (mirrors the requirements

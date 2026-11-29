@@ -34,7 +34,7 @@ import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { BADGE_COLOR } from "@/lib/badge-tones";
 import { trimLongText } from "@/lib/long-text";
-import { cn, newClientId } from "@/lib/utils";
+import { newClientId } from "@/lib/utils";
 import { EECreditCostBadge } from "@/lib/ee-hooks";
 import { ApiError } from "@/lib/api";
 import {
@@ -356,26 +356,20 @@ function ContainerView({ id }: { id: string }) {
           </div>
         </div>
         {/* HRP-1229: the goal and the description side by side, the goal
-            first; a long one folds, as on a vacancy. */}
-        {(container.goal || container.description) && (
-          <div
-            className={cn(
-              "grid gap-3",
-              container.goal && container.description && "sm:grid-cols-2",
-            )}
-          >
-            {container.goal && (
-              <LongText testId="coverage-detail-goal" title={t("goalTitle")} text={container.goal} />
-            )}
-            {container.description && (
-              <LongText
-                testId="coverage-detail-description"
-                title={t("fieldDescription")}
-                text={container.description}
-              />
-            )}
-          </div>
-        )}
+            first, always both - an empty one reads a dash; a long one
+            folds, as on a vacancy. */}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <LongText
+            testId="coverage-detail-goal"
+            title={t("goalTitle")}
+            text={container.goal ?? ""}
+          />
+          <LongText
+            testId="coverage-detail-description"
+            title={t("fieldDescription")}
+            text={container.description ?? ""}
+          />
+        </div>
       </div>
 
       {/* The run is about the whole container, not about one tab: the
@@ -623,14 +617,18 @@ const FOLDED_LINES = 4;
 
 /** A text of the process in its own card (HRP-1229): a long one shows its
  * beginning and unfolds - the vacancy's own limit and wording, plus a limit
- * on lines, since this text keeps its line breaks. */
+ * on lines, since this text keeps its line breaks. An empty one reads a
+ * dash, as an empty field of a vacancy. */
 function LongText({ testId, title, text }: { testId: string; title: string; text: string }) {
   const t = useTranslations("coverage");
   const [expanded, setExpanded] = useState(false);
   const trimmed = trimLongText(text, expanded);
   const lines = trimmed.visible.split("\n");
   const tall = text.split("\n").length > FOLDED_LINES;
-  const isLong = trimmed.isLong || tall;
+  // Empty is judged on the trimmed text, and so is long: a goal of line
+  // breaks alone is a dash, with nothing to unfold.
+  const filled = !!text.trim();
+  const isLong = filled && (trimmed.isLong || tall);
   const visible =
     expanded || lines.length <= FOLDED_LINES
       ? trimmed.visible
@@ -638,18 +636,24 @@ function LongText({ testId, title, text }: { testId: string; title: string; text
   return (
     <div className="rounded-md bg-muted/50 p-3" data-testid={testId}>
       <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide">{title}</h2>
-      <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{visible}</p>
-      {isLong && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          aria-expanded={expanded}
-          className="mt-2 inline-flex items-center gap-1 text-sm text-primary hover:underline"
-          data-testid={`${testId}-toggle`}
-        >
-          {expanded ? t("showLess") : t("showMore")}
-          {expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-        </button>
+      {filled ? (
+        <>
+          <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{visible}</p>
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              className="mt-2 inline-flex items-center gap-1 text-sm text-primary hover:underline"
+              data-testid={`${testId}-toggle`}
+            >
+              {expanded ? t("showLess") : t("showMore")}
+              {expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+            </button>
+          )}
+        </>
+      ) : (
+        <p className="text-sm italic text-muted-foreground/70">—</p>
       )}
     </div>
   );

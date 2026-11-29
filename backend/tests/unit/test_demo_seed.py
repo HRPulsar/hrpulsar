@@ -815,8 +815,9 @@ async def test_seed_division_tree_consistent(db: AsyncSession, tenant, user):
 
 @pytest.mark.asyncio
 async def test_seed_pdps_cover_all_statuses(db: AsyncSession, tenant, user):
-    """S4 must produce PDPs in every status used by the kanban
-    (draft / in_progress / review / returned / done / cancelled)."""
+    """S4 must produce PDPs in every status the demo shows (sent /
+    in_progress / review / returned / done / cancelled) and no drafts:
+    the demo does not show them (HRP-1076)."""
     await _flag_demo(db, tenant)
     await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
     await db.commit()
@@ -827,8 +828,59 @@ async def test_seed_pdps_cover_all_statuses(db: AsyncSession, tenant, user):
         .all()
     )
     statuses = {p.status for p in pdps}
-    for expected in {"draft", "in_progress", "review", "returned", "done", "cancelled"}:
+    for expected in {"sent", "in_progress", "review", "returned", "done", "cancelled"}:
         assert expected in statuses, f"PDP status '{expected}' is missing"
+    assert "draft" not in statuses
+
+
+@pytest.mark.asyncio
+async def test_every_seeded_plan_has_its_progress_dynamics(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1076: the plan page draws "Progress dynamics" from the plan's
+    versions (``analytics.pdp_progress_timeline``). Every seeded plan carries
+    the versions its path writes — "sent" first, with nothing done yet — and
+    the last one shows the items as they are now; a returned one dips after
+    its review, and no version predates its plan (review round 1). Only the
+    statuses the product itself snapshots (review round 2)."""
+    from app.modules.analytics.service import pdp_progress_timeline
+    from app.modules.assessment.pdp_service import PDP_VERSION_STATUSES
+    from app.modules.demo.seed import PDP_VERSION_PATH
+
+    await _flag_demo(db, tenant)
+    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    pdps = (
+        (await db.execute(select(PDP).where(PDP.tenant_id == tenant.id)))
+        .scalars()
+        .all()
+    )
+    assert pdps
+    for pdp in pdps:
+        path = PDP_VERSION_PATH[pdp.status]
+        assert set(path) <= PDP_VERSION_STATUSES
+        timeline = await pdp_progress_timeline(db, tenant.id, pdp.id)
+        assert [p["status"] for p in timeline] == list(path), pdp.title
+        assert timeline[0]["progress"] == 0, pdp.title
+        items = (
+            (await db.execute(select(PDPItem).where(PDPItem.pdp_id == pdp.id)))
+            .scalars()
+            .all()
+        )
+        passed = sum(1 for i in items if i.is_passed)
+        if len(path) > 1:
+            assert timeline[-1]["passed_items"] == passed, pdp.title
+        dates = [p["created_at"] for p in timeline]
+        assert dates == sorted(dates), pdp.title
+        assert dates[0] >= pdp.created_at.isoformat(), pdp.title
+        if pdp.status == "returned":
+            assert timeline[1]["progress"] == 100, pdp.title
+            assert 0 < timeline[-1]["progress"] < 100, pdp.title
+    review = [p for p in pdps if p.status == "review"]
+    # A plan on review with an open item: "Return" stays available
+    # (409 pdp_all_items_accepted otherwise).
+    assert any(p.total_progress < 100 for p in review)
 
 
 @pytest.mark.asyncio
@@ -2701,3 +2753,92 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
     # HRP-726: "Not scored yet" is a real state and the demo should show
     # it — but only on funnels big enough to spare a row.
     assert unscored_funnels >= 4
+
+
+@pytest.mark.asyncio
+async def test_seed_individual_competences_carry_their_level(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1171: every competence of an "individual competences" criteria
+    names its level — Advanced, the level the seeded questionnaires reach —
+    which the criteria drawer and PUT .../criteria now require."""
+    from app.modules.assessment.models import AssessmentCompetence
+
+    await _flag_demo(db, tenant)
+    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    rows = (
+        await db.execute(
+            select(AssessmentCompetence.skill_level_id, SkillLevel.title)
+            .join(Assessment, Assessment.id == AssessmentCompetence.assessment_id)
+            .outerjoin(
+                SkillLevel, SkillLevel.id == AssessmentCompetence.skill_level_id
+            )
+            .where(
+                Assessment.tenant_id == tenant.id,
+                Assessment.criteria_type == "competences",
+            )
+        )
+    ).all()
+    assert rows
+    assert {title for _level, title in rows} == {"Advanced"}
+
+
+@pytest.mark.asyncio
+async def test_seeded_analyses_follow_the_prompt_contract(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1003 review round 3: a seeded analysis is shaped as the product
+    writes one, so the candidate card and the vacancy table agree.
+
+    The analysis prompts (``recruitment/prompts_interview.py``) leave a
+    ``not_covered`` competence without a score in both modes, and an
+    ``insufficient`` one in resume-only mode; the resume-only prompt also
+    puts every ``not_covered`` competence into ``blind_spots``. The matrix
+    skips any cell that is not assessed while ``aggregate_ai_score_sync``
+    averages every score present — a score on an unassessed row is how the
+    card's AI score and the table's AI % came apart. A full run's
+    ``insufficient`` row carries no score either: the matrix ignores it,
+    so a number there is the same divergence.
+    """
+    from app.modules.recruitment.assessment_service import get_assessment_matrix
+    from app.modules.recruitment.models import AIAnalysisRun
+
+    await _flag_demo(db, tenant)
+    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    rows = (
+        await db.execute(
+            select(CandidateVacancy, AIAnalysisRun)
+            .join(
+                AIAnalysisRun, AIAnalysisRun.candidate_vacancy_id == CandidateVacancy.id
+            )
+            .where(CandidateVacancy.tenant_id == tenant.id)
+        )
+    ).all()
+    assert rows
+    for cv, run in rows:
+        data = run.analysis_data or {}
+        blind = {spot["competence_id"] for spot in data.get("blind_spots") or []}
+        for row in data.get("competence_assessments") or []:
+            where = (cv.id, run.mode, row["competence_id"], row["status"])
+            if row["status"] != "assessed":
+                assert row.get("score") is None, where
+            if run.mode == "resume_only" and row["status"] == "not_covered":
+                assert row["competence_id"] in blind, where
+        assert run.ai_score == cv.ai_score, cv.id
+
+    matrix_ai = {}
+    for vacancy_id in {cv.vacancy_id for cv, _ in rows}:
+        matrix = await get_assessment_matrix(db, tenant.id, vacancy_id)
+        for candidate in matrix["candidates"]:
+            matrix_ai[candidate["candidate_vacancy_id"]] = candidate["ai_percent"]
+    for cv, _ in rows:
+        assert cv.ai_score is not None and matrix_ai[cv.id] is not None, cv.id
+        assert matrix_ai[cv.id] == pytest.approx(cv.ai_score * 100, abs=1), (
+            cv.id,
+            cv.ai_score,
+            matrix_ai[cv.id],
+        )

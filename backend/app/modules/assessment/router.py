@@ -28,6 +28,7 @@ from app.modules.assessment.schemas import (
     BulkStatusChangeResult,
     CalibrateRequest,
     CalibrateTotalsRequest,
+    CompetenceCriteriaItem,
     CPAAnalytics,
     CPACreate,
     CPACriteriaCreate,
@@ -234,7 +235,20 @@ async def add_participant(
 
 
 class _LegacyCompetenceIds(BaseModel):
-    competence_ids: list[uuid.UUID]
+    """``competences`` name their level (HRP-1171); bare ``competence_ids``
+    carry none, so a non-empty list of them is refused like a level-less
+    item. A body with neither is refused too."""
+
+    competences: list[CompetenceCriteriaItem] | None = None
+    competence_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        deprecated=True,
+        description=(
+            "Deprecated (HRP-1171): ids carry no level, so a non-empty list "
+            "answers 400 assessment_competence_level_required. Send "
+            "`competences` with a skill_level_id each."
+        ),
+    )
 
 
 @router.post("/assessments/{assessment_id}/competences", status_code=201)
@@ -245,8 +259,11 @@ async def add_competences(
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
 ):
+    items = (data.competences or []) + [
+        CompetenceCriteriaItem(competence_id=cid) for cid in data.competence_ids or []
+    ]
     return await service.add_competences(
-        db, current_user.tenant_id, assessment_id, data.competence_ids
+        db, current_user.tenant_id, assessment_id, items
     )
 
 
@@ -559,16 +576,12 @@ async def count_my_assessments_to_do(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, int]:
-    """The N of the "To do (N)" tab (HRP-826)."""
-    _, total = await service.list_assessments_grouped(
-        db,
-        current_user.tenant_id,
-        0,
-        1,
-        participant_user_id=current_user.id,
-        tab="todo",
-    )
-    return {"count": total}
+    """The N of the "To do (N)" tab (HRP-826), one COUNT (HRP-1126)."""
+    return {
+        "count": await service.count_assessments_to_do(
+            db, current_user.tenant_id, current_user.id
+        )
+    }
 
 
 @router.get("/assessments-grouped", response_model=GroupedAssessmentList)

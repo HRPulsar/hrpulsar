@@ -21,6 +21,9 @@ evidence of an absent choice.
 An explicit ``"en"`` is a real choice and wins over the vacancy
 language — the fallback is for tenants who never answered the question,
 not for tenants who answered "English".
+
+HRP-1249: a stored language this installation does not offer (ru saved on
+HRPulsar) counts as no answer - ``offered_content_language``.
 """
 
 import uuid
@@ -31,8 +34,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.modules.ai_settings.models import TenantAISettings
+from app.modules.ai_settings.schemas import offered_content_language
 
-__all__ = ["resolve_analysis_language", "resolve_analysis_language_sync"]
+__all__ = [
+    "resolve_analysis_language",
+    "resolve_analysis_language_sync",
+    "transcription_language_sync",
+]
 
 DEFAULT_ANALYSIS_LANGUAGE = "en"
 
@@ -40,7 +48,7 @@ DEFAULT_ANALYSIS_LANGUAGE = "en"
 def _pick(content_language: str | None, vacancy: Any | None) -> str:
     vacancy_language = getattr(vacancy, "language", None) if vacancy else None
     return (
-        (content_language or "").strip()
+        (offered_content_language((content_language or "").strip()) or "")
         or (vacancy_language or "").strip()
         or DEFAULT_ANALYSIS_LANGUAGE
     )
@@ -75,3 +83,12 @@ def resolve_analysis_language_sync(
     if db is None or tenant_id is None:
         return _pick(None, vacancy)
     return _pick(db.execute(_stmt(tenant_id)).scalar_one_or_none(), vacancy)
+
+
+def transcription_language_sync(db: Session, tenant_id: uuid.UUID | str) -> str | None:
+    """Language hint for speech-to-text: the tenant's own content language
+    when this installation offers it, else ``None`` - the provider detects
+    (HRP-628). No vacancy fallback: a recording is in whatever language the
+    interview was conducted in. HRP-1249: a stored unoffered value is no
+    hint."""
+    return offered_content_language(db.execute(_stmt(tenant_id)).scalar_one_or_none())

@@ -122,14 +122,14 @@ NOTIFICATIONS: list[dict] = [
     },
     {
         "template_code": "pdp.approved",
-        "subject_data": "Plan completed — Anna Rising (Q3)",
+        "subject_data": "Development plan Q3 — Anna Rising",
         "is_read": True,
         "status": "sent",
         "days_ago": 4,
     },
     {
         "template_code": "pdp.returned",
-        "subject_data": "Returned — please expand items",
+        "subject_data": "Development plan Q4 — Ivan Petrov",
         "is_read": False,
         "status": "sent",
         "days_ago": 1,
@@ -157,7 +157,7 @@ NOTIFICATIONS: list[dict] = [
     },
     {
         "template_code": "pdp.approved",
-        "subject_data": "Cancelled — superseded by Q1 plan",
+        "subject_data": "Development plan Q3 — Kate Highmore",
         "is_read": True,
         "status": "sent",
         "days_ago": 7,

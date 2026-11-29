@@ -22,6 +22,14 @@ describe("hr metric hints (HRP-822)", () => {
     expect(hrMetricHintKey("plans_closed", "own")).toBe("hrMetricWhy_plans_closed");
   });
 
+  // HRP-822 (QA 12.11): the talent-market match speaks to the reader only at
+  // the own scope; a division head keeps the company-wide wording.
+  it("gives the talent-market match its own text at the own scope only", () => {
+    expect(hrMetricHintKey("avg_match", "own")).toBe("hrMetricWhy_avg_match_own");
+    expect(hrMetricHintKey("avg_match", "subtree")).toBe("hrMetricWhy_avg_match");
+    expect(hrMetricHintKey("avg_match", "workspace")).toBe("hrMetricWhy_avg_match");
+  });
+
   it("has every key it can ask for in every catalog", () => {
     const codes = ["at_risk", "promoted", "engagement", "time_to_promote", "plans_closed", "turnover", "avg_match"];
     for (const file of readdirSync(MESSAGES).filter((f) => f.endsWith(".json"))) {

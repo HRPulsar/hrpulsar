@@ -47,6 +47,7 @@ from app.modules.assessment.models import (
     AssessmentStatus,
     AssessmentType,
     PDPItem,
+    PDPVersion,
 )
 from app.modules.auth.models import User
 from app.modules.auth.roles import ensure_baseline_employee_role, grant_role
@@ -67,6 +68,7 @@ from app.modules.demo.seed_data import (
     PRIYA_RESUME_ANALYSIS,
     TOMAS_INTERVIEW_ANALYSIS,
     VACANCIES,
+    analysis_scores,
     build_candidate_analysis,
     candidates,
     load_transcript,
@@ -856,6 +858,96 @@ async def _seed_employees(
     await db.flush()
 
 
+def _seeded_ai_score(
+    tenant_id: uuid.UUID, candidate_vacancy_id: uuid.UUID, spec: dict
+) -> float | None:
+    """HRP-1003 review: a seeded candidate's AI score is what the product
+    computes from the analysis rows (``aggregate_ai_score_sync``: the mean
+    of the scored competences, clamped), not a number typed beside them.
+    ``ai_score_normalized`` is the same value — demo tenants carry no
+    active ScaleConfig (HRP-274 identity rebase).
+
+    Every seeded analysis scores something (``test_demo_vacancy_profiles``),
+    so the function never reaches its fallback — the last completed run,
+    which needs a database session; ``None`` stands in for one.
+    """
+    from app.modules.recruitment.resume_analysis_service import (
+        aggregate_ai_score_sync,
+    )
+
+    scores = analysis_scores(spec)
+    if not scores:
+        return None
+    return aggregate_ai_score_sync(None, tenant_id, candidate_vacancy_id, scores)
+
+
+# HRP-1076: the statuses ``change_pdp_status`` snapshots (its
+# ``PDP_VERSION_STATUSES``) on the way to each seeded status. The plan page's
+# "Progress dynamics" chart is drawn from these versions only, so a seeded
+# plan without them opened with no chart at all. ``in_progress`` is reached
+# from ``sent`` without a snapshot and ``cancelled`` takes none either, so
+# a plan under way shows its "Sent" point only — exactly what the product
+# draws for one; a live point of current progress would be a product change
+# to the chart, not seed data.
+PDP_VERSION_PATH: dict[str, tuple[str, ...]] = {
+    "sent": ("sent",),
+    "in_progress": ("sent",),
+    "review": ("sent", "review"),
+    "returned": ("sent", "review", "returned"),
+    "done": ("sent", "review", "done"),
+    "cancelled": ("sent",),
+}
+
+
+async def _seed_pdp_versions(
+    db: AsyncSession,
+    pdp: PDP,
+    items: list[tuple[PDPItem, bool]],
+    *,
+    sent_at: datetime,
+    last_at: datetime,
+) -> None:
+    """Write the version history the plan's path would have left: "sent"
+    with nothing done yet; "review" with what the employee reported — all of
+    it on a plan the reviewer then returned, which reopens items; every
+    later point with the items as seeded. Built by the product's own
+    snapshot, dated along the plan."""
+    from app.modules.assessment.pdp_service import _create_version_snapshot
+
+    path = PDP_VERSION_PATH[pdp.status]
+    for number, version_status in enumerate(path, start=1):
+        for item, passed in items:
+            item.is_passed = (
+                False
+                if version_status == "sent"
+                else True
+                if version_status == "review" and pdp.status == "returned"
+                else passed
+            )
+        await db.flush()
+        await _create_version_snapshot(db, pdp.id, version_status)
+        await db.flush()
+        version = (
+            await db.execute(
+                select(PDPVersion).where(
+                    PDPVersion.pdp_id == pdp.id,
+                    PDPVersion.version_number == number,
+                )
+            )
+        ).scalar_one()
+        # The review lands three days before the version that answers it.
+        version.created_at = (
+            sent_at
+            if number == 1
+            else last_at
+            if number == len(path)
+            else last_at - timedelta(days=3)
+        )
+    for item, passed in items:
+        item.is_passed = passed
+    await db.flush()
+
+
 async def _seed_assessments_and_pdps(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1014,6 +1106,10 @@ async def _seed_assessments_and_pdps(
             done_assessment_by_employee[spec["employee_index"]] = assessment
         assessment_count += 1
 
+        # HRP-1171: individual competences carry their level, as the
+        # criteria drawer now requires. The seeded questionnaires run every
+        # indicator up to Advanced, the top of the demo ladder.
+        advanced = ctx.skill_levels["sl-l3"]
         for comp_key in spec["competence_keys"]:
             competence = ctx.competences.get(comp_key)
             if competence is None:
@@ -1022,7 +1118,7 @@ async def _seed_assessments_and_pdps(
                 AssessmentCompetence(
                     assessment_id=assessment.id,
                     competence_id=competence.id,
-                    skill_level_id=None,
+                    skill_level_id=advanced.id,
                 )
             )
 
@@ -1332,6 +1428,10 @@ async def _seed_assessments_and_pdps(
             # and the detail page prints Created — both would contradict
             # the dates the dashboard counts.
             pdp.created_at = started_at
+        if spec["status"] == "sent":
+            # Its "Sent" version is dated two days back; the plan cannot be
+            # younger than that (HRP-1076 review).
+            pdp.created_at = now - timedelta(days=2)
         if spec.get("stuck"):
             # Dev-loop storyline: pin updated_at three weeks back so the
             # review/returned plan reads as stalled on the dashboard
@@ -1343,6 +1443,9 @@ async def _seed_assessments_and_pdps(
 
         pdp_specialization_id = ctx.specializations[spec["specialization_key"]].id
         items_with_competence: list[tuple[PDPItem, uuid.UUID, str]] = []
+        # Items start undone: the "sent" version shows the plan as handed
+        # over, and ``_seed_pdp_versions`` brings them to the seeded state.
+        seeded_items: list[tuple[PDPItem, bool]] = []
         for idx, item_spec in enumerate(items):
             competence = ctx.competences.get(item_spec["competence_key"])
             item = PDPItem(
@@ -1354,10 +1457,11 @@ async def _seed_assessments_and_pdps(
                 or (competence.title if competence is not None else ""),
                 description=item_spec.get("description"),
                 sort_index=idx * 10,
-                is_passed=item_spec.get("is_passed", False),
+                is_passed=False,
                 entity_type="competence" if competence is not None else "custom",
             )
             db.add(item)
+            seeded_items.append((item, item_spec.get("is_passed", False)))
             if competence is not None:
                 items_with_competence.append(
                     (item, competence.id, item_spec["competence_key"])
@@ -1393,6 +1497,15 @@ async def _seed_assessments_and_pdps(
                 up_to_skill_level_sort_index=target_sort,
             )
         await db.flush()
+
+        await _seed_pdp_versions(
+            db,
+            pdp,
+            seeded_items,
+            sent_at=started_at or pdp.created_at,
+            last_at=finished_at
+            or (pdp.updated_at if spec.get("stuck") else now - timedelta(days=1)),
+        )
 
     return (assessment_count, pdp_count)
 
@@ -1645,11 +1758,8 @@ async def _seed_talent_market(
         for cand_spec in spec.get("candidates", []):
             employee = ctx.employees[cand_spec["employee_index"]]
             cand_status = cand_spec["status"]
-            response_at = (
-                now - timedelta(days=7)
-                if cand_status in {"matched", "appointed"}
-                else None
-            )
+            reacted = cand_spec.get("reacted", cand_status in {"matched", "appointed"})
+            response_at = now - timedelta(days=7) if reacted else None
             appointed_at = (
                 now - timedelta(days=3) if cand_status == "appointed" else None
             )
@@ -1873,10 +1983,6 @@ async def _seed_recruitment_extras(
             status=spec["status"],
             stage_id=stage_ids.get(_STATUS_TO_STAGE_CODE.get(spec["status"], "new")),
             attached_by=owner_user_id,
-            ai_score=spec["ai_score"],
-            # HRP-274: identity rebase — demo tenants carry no active
-            # ScaleConfig, so normalized equals the raw 0..1 score.
-            ai_score_normalized=spec["ai_score"],
             ai_readiness=ai_readiness_value,
             ai_verdict=spec["ai_verdict"],
             ai_verdict_summary=spec["ai_summary"],
@@ -1886,6 +1992,7 @@ async def _seed_recruitment_extras(
         )
         db.add(cv)
         await db.flush()
+        cv.ai_score = cv.ai_score_normalized = _seeded_ai_score(tenant_id, cv.id, spec)
         cv_by_spec_email[spec["email"]] = cv
 
         if spec["interview_kind"] is not None:
@@ -2588,10 +2695,6 @@ async def _create_candidates(
             status=spec["status"],
             stage_id=stage_ids.get(_STATUS_TO_STAGE_CODE.get(spec["status"], "new")),
             attached_by=owner_user_id,
-            ai_score=spec["ai_score"] if analysed else None,
-            # HRP-274: identity rebase — demo tenants carry no active
-            # ScaleConfig, so normalized equals the raw 0..1 score.
-            ai_score_normalized=spec["ai_score"] if analysed else None,
             ai_readiness=(
                 "resume_and_transcript"
                 if spec["interview"] and with_interviews
@@ -2605,6 +2708,10 @@ async def _create_candidates(
         )
         db.add(cv)
         await db.flush()
+        if analysed:
+            cv.ai_score = cv.ai_score_normalized = _seeded_ai_score(
+                tenant_id, cv.id, spec
+            )
 
         # Key by the ASCII-only email instead of the display name so
         # locale-dependent ``Candidate.full_name`` (HRP-666) can't

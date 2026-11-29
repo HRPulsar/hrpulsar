@@ -58,7 +58,10 @@ import {
   dispatchResumeExcerptFocus,
   type ResumeExcerptFocusDetail,
 } from "@/lib/resume-excerpt-focus";
-import { CANDIDATE_INTERVIEWS_ANCHOR_ID } from "@/lib/recruitment-helpers";
+import {
+  analysisFailureText,
+  CANDIDATE_INTERVIEWS_ANCHOR_ID,
+} from "@/lib/recruitment-helpers";
 import { vacancyLocks } from "@/lib/vacancy-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -196,6 +199,10 @@ export function AiInsightsSection({
       ),
     [runs],
   );
+  // HRP-992: the newest run was stopped by a pre-check gate — say why,
+  // above whatever analysis is still on screen. Runs arrive newest first.
+  const rejectedRun =
+    runs[0]?.status === "failed" && runs[0].rejection_code ? runs[0] : null;
 
   // HRP-680: the citations are needed on the other side of the page —
   // the parsed-resume card marks the items they quote. Published from
@@ -409,6 +416,24 @@ export function AiInsightsSection({
             revoked={aiConsent.revoked}
             testId="candidate-section-ai-insights-consent-hint"
           />
+        )}
+        {rejectedRun && !inFlightRun && (
+          <div
+            role="status"
+            className={`rounded-md p-3 text-sm ${ALERT_TONE.rose}`}
+            data-testid="ai-analysis-precheck-rejected"
+          >
+            {analysisFailureText(t, rejectedRun.rejection_code)}
+          </div>
+        )}
+        {activeRun?.resume_skipped && !inFlightRun && (
+          <div
+            role="status"
+            className={`rounded-md p-3 text-sm ${ALERT_TONE.amber}`}
+            data-testid="ai-analysis-precheck-resume-skipped"
+          >
+            {t("aiPrecheckResumeSkipped")}
+          </div>
         )}
         {inFlightRun ? (
           <InFlightCard

@@ -13,9 +13,21 @@ from app.modules.ai_settings import service as ai_settings_service
 pytestmark = pytest.mark.asyncio
 
 
-def test_empty_instance_list_allows_every_processor(monkeypatch) -> None:
+def test_empty_instance_list_allows_every_processor_but_jev(monkeypatch) -> None:
+    """HRP-991 review: Jev is a US-hosted API without ZDR terms yet; an
+    installation that never wrote a list must not send it tenant data."""
     monkeypatch.setattr(settings, "ai_processors_default", "")
-    assert processors.instance_default() == frozenset(processors.PROCESSORS)
+    assert processors.instance_default() == frozenset(processors.PROCESSORS) - {"jev"}
+
+
+def test_jev_is_reached_only_when_named(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ai_processors_default", "")
+    assert "jev" not in processors.effective_processors(None, False)
+    # Allowed per tenant by the platform admin (HRP-1005)...
+    assert "jev" in processors.effective_processors({"jev": True}, False)
+    # ...or named in the instance list.
+    monkeypatch.setattr(settings, "ai_processors_default", "anthropic,jev")
+    assert "jev" in processors.effective_processors(None, False)
 
 
 def test_instance_list_ignores_case_and_spaces(monkeypatch) -> None:
@@ -107,6 +119,22 @@ def _platform_keys(monkeypatch, **keys: str) -> None:
         monkeypatch.setattr(settings, f"{name}_api_key", keys.get(name, ""))
 
 
+@pytest.fixture
+def empty_catalog(monkeypatch):
+    """The substitution tests below sit on the "empty catalog before the
+    first seed" branch (HRP-1240): the registry's tier model stands in. The
+    approved catalog is read from the shared test database, where other
+    suites commit rows (ee/test_ai_credit_multiplier.py ran first in a CI
+    shard and the substitute vanished), so the premise is pinned here."""
+    from sqlalchemy import false, select
+
+    monkeypatch.setattr(
+        processors,
+        "_catalog_query",
+        lambda: select(ModelCatalogEntry).where(false()),
+    )
+
+
 def _row(provider: str, model_id: str, tier: str) -> ModelCatalogEntry:
     return ModelCatalogEntry(
         provider=provider,
@@ -157,6 +185,19 @@ def test_a_disabled_tier_model_is_not_substituted_back_in(monkeypatch) -> None:
     disabled.enabled = False
     assert (
         processors.choose_model("gpt-4o", [disabled], frozenset({"anthropic"}), {})
+        is None
+    )
+
+
+def test_a_catalog_without_the_tier_model_substitutes_nothing(monkeypatch) -> None:
+    # HRP-1240: the registry's tier model stands in for an empty catalog or
+    # when its own row is approved and enabled. A non-empty catalog without
+    # that row reads as "not offered" - no substitute, the call is refused.
+    _platform_keys(monkeypatch, anthropic="a", openai="o")
+    monkeypatch.setattr(settings, "llm_provider", "claude")
+    foreign = _row("anthropic", "claude-foreign", "fast")
+    assert (
+        processors.choose_model("gpt-4o", [foreign], frozenset({"anthropic"}), {})
         is None
     )
 
@@ -228,7 +269,9 @@ def test_a_local_model_is_not_governed(monkeypatch) -> None:
     )
 
 
-async def test_resolver_forces_the_substitute(db, tenant, monkeypatch) -> None:
+async def test_resolver_forces_the_substitute(
+    db, tenant, monkeypatch, empty_catalog
+) -> None:
     _platform_keys(monkeypatch, anthropic="a", openai="o")
     monkeypatch.setattr(settings, "llm_provider", "claude")
     monkeypatch.setattr(settings, "ai_processors_default", "")
@@ -252,7 +295,7 @@ async def test_resolver_refuses_when_nothing_is_allowed(db, tenant, monkeypatch)
 
 
 async def test_resolver_sync_substitutes_a_disallowed_default_provider(
-    db, tenant, monkeypatch
+    db, tenant, monkeypatch, empty_catalog
 ) -> None:
     """F3a: ``resolve_generation_target_sync`` — the sync twin Celery
     workers use — must force a substitute exactly like the async resolver
@@ -377,7 +420,9 @@ def test_enforce_target_borrows_byok_credentials_for_an_unclassifiable_model() -
 # --- Task 3: settings, billing and the /processors endpoint follow the list -
 
 
-async def test_billing_and_dispatch_agree_on_the_substitute(db, tenant, monkeypatch) -> None:
+async def test_billing_and_dispatch_agree_on_the_substitute(
+    db, tenant, monkeypatch, empty_catalog
+) -> None:
     """The multiplier is read off the effective model — it must be the model
     that really goes out."""
     _platform_keys(monkeypatch, anthropic="a", openai="o")

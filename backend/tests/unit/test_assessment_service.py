@@ -8,6 +8,7 @@ from app.modules.assessment.schemas import (
     AnswerRecord,
     AssessmentCreate,
     CalibrateItem,
+    CompetenceCriteriaItem,
     CPACreate,
     MassAssessmentCreate,
     ParticipantAdd,
@@ -651,7 +652,16 @@ class TestTerminalStatusGuard:
         await service.change_status(db, tenant.id, created["id"], "cancelled")
 
         with pytest.raises(HTTPException) as exc:
-            await service.add_competences(db, tenant.id, created["id"], [uuid.uuid4()])
+            await service.add_competences(
+                db,
+                tenant.id,
+                created["id"],
+                [
+                    CompetenceCriteriaItem(
+                        competence_id=uuid.uuid4(), skill_level_id=uuid.uuid4()
+                    )
+                ],
+            )
         assert exc.value.status_code == 400
 
     async def test_cannot_record_answer_terminal(
@@ -805,14 +815,33 @@ class TestAddCompetencesEdgeCases:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        result = await service.add_competences(db, tenant.id, created["id"], [comp.id])
+        from app.modules.competence.models import SkillLevel
+
+        level = SkillLevel(title="Basic", sort_index=0)
+        db.add(level)
+        await db.commit()
+        result = await service.add_competences(
+            db,
+            tenant.id,
+            created["id"],
+            [CompetenceCriteriaItem(competence_id=comp.id, skill_level_id=level.id)],
+        )
         assert comp.id in result
 
     async def test_add_competences_assessment_not_found(
         self, db: AsyncSession, tenant, assessment_statuses, assessment_types
     ):
         with pytest.raises(HTTPException) as exc:
-            await service.add_competences(db, tenant.id, uuid.uuid4(), [uuid.uuid4()])
+            await service.add_competences(
+                db,
+                tenant.id,
+                uuid.uuid4(),
+                [
+                    CompetenceCriteriaItem(
+                        competence_id=uuid.uuid4(), skill_level_id=uuid.uuid4()
+                    )
+                ],
+            )
         assert exc.value.status_code == 404
 
 
@@ -845,7 +874,11 @@ class TestRecordAnswer:
             db, tenant.id, CompetenceCreate(title="AnswerC", group_id=group.id)
         )
 
-        result = await db.execute(select(SkillLevel).limit(1))
+        # An origin level: one another test's tenant created is not this
+        # tenant's to use (HRP-1171 refuses it).
+        result = await db.execute(
+            select(SkillLevel).where(SkillLevel.tenant_id.is_(None)).limit(1)
+        )
         sl = result.scalar_one_or_none()
         if not sl:
             sl = SkillLevel(title="Basic", sort_index=0)
@@ -869,7 +902,12 @@ class TestRecordAnswer:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        await service.add_competences(db, tenant.id, created["id"], [comp.id])
+        await service.add_competences(
+            db,
+            tenant.id,
+            created["id"],
+            [CompetenceCriteriaItem(competence_id=comp.id, skill_level_id=sl.id)],
+        )
         detail = await service.get_assessment_detail(db, tenant.id, created["id"])
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
@@ -909,7 +947,11 @@ class TestRecordAnswer:
         outside_comp = await comp_service.create_competence(
             db, tenant.id, CompetenceCreate(title="OutsideC", group_id=group.id)
         )
-        result = await db.execute(select(SkillLevel).limit(1))
+        # An origin level: one another test's tenant created is not this
+        # tenant's to use (HRP-1171 refuses it).
+        result = await db.execute(
+            select(SkillLevel).where(SkillLevel.tenant_id.is_(None)).limit(1)
+        )
         sl = result.scalar_one_or_none()
         if not sl:
             sl = SkillLevel(title="Basic", sort_index=0)
@@ -1119,26 +1161,17 @@ class TestListScales:
     async def test_list_scales_includes_origin_and_tenant(
         self, db: AsyncSession, tenant
     ):
-        from sqlalchemy import select as sa_select
-
-        # Reuse-or-seed the singleton global default scale (partial unique
-        # index forbids a second tenant_id=NULL is_default=true row).
-        existing_q = await db.execute(
-            sa_select(AnswerScale).where(
-                AnswerScale.tenant_id.is_(None),
-                AnswerScale.is_default.is_(True),
-                AnswerScale.deleted_at.is_(None),
-            )
+        # An origin scale, deliberately NOT the default: the test only needs
+        # origin-ness, and a committed default without options is what
+        # create_assessment and the demo seed then picked up as "the"
+        # default scale in every later file of the process (HRP-1171 gate).
+        origin_scale = AnswerScale(
+            title=f"Origin Scale {uuid.uuid4().hex[:6]}",
+            is_default=False,
+            tenant_id=None,
         )
-        origin_scale = existing_q.scalar_one_or_none()
-        if origin_scale is None:
-            origin_scale = AnswerScale(
-                title="Standard 5-Point Scale",
-                is_default=True,
-                tenant_id=None,
-            )
-            db.add(origin_scale)
-            await db.flush()
+        db.add(origin_scale)
+        await db.flush()
         # Tenant-owned custom scale
         tenant_scale = AnswerScale(
             title=f"Tenant Scale {uuid.uuid4().hex[:6]}",
@@ -1847,7 +1880,9 @@ class TestCriteriaSelection:
         from sqlalchemy import select
 
         result = await db.execute(
-            select(SkillLevel).where(SkillLevel.sort_index == sort_index).limit(1)
+            select(SkillLevel)
+            .where(SkillLevel.sort_index == sort_index, SkillLevel.tenant_id.is_(None))
+            .limit(1)
         )
         sl = result.scalar_one_or_none()
         if sl:
@@ -2217,6 +2252,227 @@ class TestCriteriaSelection:
         )
         assert foreign_grade.id not in {i["id"] for i in items}
 
+    async def test_individual_competence_without_level_is_refused(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+    ):
+        """HRP-1171: with "individual competences" every competence needs its
+        minimum level — on one assessment and on a mass one alike."""
+        from app.modules.assessment.schemas import (
+            CompetenceCriteriaItem,
+            CriteriaUpdate,
+        )
+
+        comp = await self._make_competence(db, tenant, "NoLevel")
+        other = await self._make_competence(db, tenant, "WithLevel")
+        level = await self._make_skill_level(db, sort_index=1)
+        created = await _make_assessment(
+            db, tenant, user, employee, assessment_statuses, assessment_types
+        )
+        half_set = CriteriaUpdate(
+            criteria_type="competences",
+            competences=[
+                CompetenceCriteriaItem(competence_id=other.id, skill_level_id=level.id),
+                CompetenceCriteriaItem(competence_id=comp.id),
+            ],
+        )
+        with pytest.raises(HTTPException) as exc:
+            await service.set_assessment_criteria(
+                db, tenant.id, created["id"], half_set
+            )
+        assert exc.value.status_code == 400
+        assert exc.value.code == "assessment_competence_level_required"
+
+        mass = await service.create_mass_assessment(
+            db,
+            tenant.id,
+            user.id,
+            MassAssessmentCreate(
+                title="MassNoLevel", employee_ids=[employee.id], type_code="self"
+            ),
+        )
+        with pytest.raises(HTTPException) as exc:
+            await service.set_group_criteria(db, tenant.id, mass["id"], half_set)
+        assert exc.value.code == "assessment_competence_level_required"
+
+    async def test_legacy_add_competences_needs_the_level_too(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+        auth_client,
+    ):
+        """HRP-1171 review: POST .../competences was a way around the rule."""
+        comp = await self._make_competence(db, tenant, "Legacy")
+        level = await self._make_skill_level(db, sort_index=1)
+        created = await _make_assessment(
+            db, tenant, user, employee, assessment_statuses, assessment_types
+        )
+        url = f"/api/assessments/{created['id']}/competences"
+        res = await auth_client.post(url, json={"competence_ids": [str(comp.id)]})
+        assert res.status_code == 400
+        assert res.json()["code"] == "assessment_competence_level_required"
+        res = await auth_client.post(
+            url,
+            json={
+                "competences": [
+                    {"competence_id": str(comp.id), "skill_level_id": str(level.id)}
+                ]
+            },
+        )
+        assert res.status_code == 201
+        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        assert [c["skill_level_id"] for c in detail["competences"]] == [level.id]
+
+    async def test_group_criteria_check_the_payload_without_open_children(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+    ):
+        """HRP-1171 review: a mass assessment whose children are all closed
+        used to store level-less criteria — the check ran only per child."""
+        from app.modules.assessment.models import Assessment
+        from app.modules.assessment.schemas import (
+            CompetenceCriteriaItem,
+            CriteriaUpdate,
+        )
+        from sqlalchemy import select
+
+        comp = await self._make_competence(db, tenant, "Closed")
+        mass = await service.create_mass_assessment(
+            db,
+            tenant.id,
+            user.id,
+            MassAssessmentCreate(
+                title="MassClosed", employee_ids=[employee.id], type_code="self"
+            ),
+        )
+        children = (
+            (
+                await db.execute(
+                    select(Assessment).where(Assessment.group_id == mass["id"])
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for child in children:
+            await service.change_status(db, tenant.id, child.id, "cancelled")
+        with pytest.raises(HTTPException) as exc:
+            await service.set_group_criteria(
+                db,
+                tenant.id,
+                mass["id"],
+                CriteriaUpdate(
+                    criteria_type="competences",
+                    competences=[CompetenceCriteriaItem(competence_id=comp.id)],
+                ),
+            )
+        assert exc.value.code == "assessment_competence_level_required"
+
+    async def test_unknown_or_foreign_level_is_refused(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+        auth_client,
+    ):
+        """HRP-1171 review round 2: a level id nobody has answered 500 from
+        the foreign key; another tenant's level was taken and named in the
+        detail. Both are refused on every path that writes the criteria."""
+        from app.modules.assessment.schemas import CriteriaUpdate
+        from app.modules.company.models import Tenant
+        from app.modules.competence.models import SkillLevel
+
+        other = Tenant(name="Other HRP-1171", slug=f"other-{uuid.uuid4().hex[:8]}")
+        db.add(other)
+        await db.flush()
+        foreign = SkillLevel(title="Theirs", sort_index=1, tenant_id=other.id)
+        db.add(foreign)
+        await db.commit()
+        comp = await self._make_competence(db, tenant, "Levels")
+        created = await _make_assessment(
+            db, tenant, user, employee, assessment_statuses, assessment_types
+        )
+        mass = await service.create_mass_assessment(
+            db,
+            tenant.id,
+            user.id,
+            MassAssessmentCreate(
+                title="MassLevels", employee_ids=[employee.id], type_code="self"
+            ),
+        )
+        for level_id in (uuid.uuid4(), foreign.id):
+            payload = CriteriaUpdate(
+                criteria_type="competences",
+                competences=[
+                    CompetenceCriteriaItem(
+                        competence_id=comp.id, skill_level_id=level_id
+                    )
+                ],
+            )
+            with pytest.raises(HTTPException) as exc:
+                await service.set_assessment_criteria(
+                    db, tenant.id, created["id"], payload
+                )
+            assert exc.value.code == "skill_level_not_found"
+            with pytest.raises(HTTPException) as exc:
+                await service.set_group_criteria(db, tenant.id, mass["id"], payload)
+            assert exc.value.code == "skill_level_not_found"
+            res = await auth_client.post(
+                f"/api/assessments/{created['id']}/competences",
+                json={
+                    "competences": [
+                        {"competence_id": str(comp.id), "skill_level_id": str(level_id)}
+                    ]
+                },
+            )
+            assert res.status_code == 400
+            assert res.json()["code"] == "skill_level_not_found"
+
+    @pytest.mark.parametrize("body", [{}, {"competences": []}, {"competence_ids": []}])
+    async def test_legacy_add_competences_refuses_an_empty_body(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+        auth_client,
+        body,
+    ):
+        created = await _make_assessment(
+            db, tenant, user, employee, assessment_statuses, assessment_types
+        )
+        res = await auth_client.post(
+            f"/api/assessments/{created['id']}/competences", json=body
+        )
+        assert res.status_code == 400
+        assert res.json()["code"] == "assessment_competence_required"
+        # Nothing was added, so the assessment must not read as one with
+        # competence criteria.
+        from app.modules.assessment.models import Assessment
+
+        a = await db.get(Assessment, created["id"])
+        await db.refresh(a)
+        assert a.criteria_type is None
+
     async def test_set_group_criteria_propagates(
         self,
         db: AsyncSession,
@@ -2232,6 +2488,7 @@ class TestCriteriaSelection:
         )
 
         comp = await self._make_competence(db, tenant, "GroupC")
+        level = await self._make_skill_level(db, sort_index=1)
         mass = await service.create_mass_assessment(
             db,
             tenant.id,
@@ -2248,7 +2505,11 @@ class TestCriteriaSelection:
             mass["id"],
             CriteriaUpdate(
                 criteria_type="competences",
-                competences=[CompetenceCriteriaItem(competence_id=comp.id)],
+                competences=[
+                    CompetenceCriteriaItem(
+                        competence_id=comp.id, skill_level_id=level.id
+                    )
+                ],
             ),
         )
         assert result["criteria_type"] == "competences"
@@ -2404,7 +2665,14 @@ class TestParticipantCompletionSkillLevelCascade:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        await service.add_competences(db, tenant.id, created["id"], [comp.id])
+        # Rows written before HRP-1171 can carry no level; no API writes one
+        # any more, so the legacy row is built directly.
+        from app.modules.assessment.models import Assessment, AssessmentCompetence
+
+        legacy = await db.get(Assessment, created["id"])
+        legacy.criteria_type = "competences"
+        db.add(AssessmentCompetence(assessment_id=legacy.id, competence_id=comp.id))
+        await db.commit()
         detail = await service.get_assessment_detail(db, tenant.id, created["id"])
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 

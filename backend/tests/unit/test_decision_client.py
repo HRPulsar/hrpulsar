@@ -3,9 +3,11 @@
 No test here reaches the network: Jev calls go through ``httpx.MockTransport``.
 """
 
+import asyncio
 import base64
 import json
 import uuid
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -108,9 +110,21 @@ async def test_no_key_anywhere_returns_none(db: AsyncSession, tenant) -> None:
 
 async def test_platform_key_resolves(db, monkeypatch, tenant) -> None:
     monkeypatch.setattr(settings, "jev_api_key", "platform")
+    monkeypatch.setattr(settings, "ai_processors_default", "anthropic,jev")
     provider = await dc.resolve_provider(db, tenant.id)
     assert isinstance(provider, dc.JevProvider)
     assert provider._base_url == settings.jev_base_url
+
+
+async def test_platform_key_is_opt_in(db, monkeypatch, tenant) -> None:
+    """HRP-991 review: an installation that never wrote a processor list
+    does not send tenant data to Jev; a tenant allowed in platform admin does."""
+    monkeypatch.setattr(settings, "jev_api_key", "platform")
+    monkeypatch.setattr(settings, "ai_processors_default", "")
+    assert await dc.resolve_provider(db, tenant.id) is None
+    tenant.ai_processor_overrides = {"jev": True}
+    await db.commit()
+    assert isinstance(await dc.resolve_provider(db, tenant.id), dc.JevProvider)
 
 
 async def test_platform_key_needs_jev_on_the_tenants_list(db, monkeypatch, tenant) -> None:
@@ -138,10 +152,93 @@ async def test_platform_key_never_goes_to_a_tenant_base_url(
     monkeypatch, db: AsyncSession, tenant
 ) -> None:
     monkeypatch.setattr(settings, "jev_api_key", "platform")
+    monkeypatch.setattr(settings, "ai_processors_default", "jev")
     await _add_jev_row(db, tenant.id, key=None, base_url="https://evil.test")
     provider = await dc.resolve_provider(db, tenant.id)
     assert isinstance(provider, dc.JevProvider)
     assert provider._base_url == settings.jev_base_url
+
+
+# --- Sync twin for Celery workers (HRP-991) ----------------------------------
+
+
+async def test_sync_resolver_reads_the_tenants_byok_row(
+    monkeypatch, db: AsyncSession, tenant
+) -> None:
+    """Without it a worker never sees the tenant's own key and the call goes
+    out on the platform one."""
+    monkeypatch.setattr(settings, "jev_api_key", "platform")
+    await _add_jev_row(db, tenant.id, key="tenant", base_url="https://proxy.test")
+    provider = await db.run_sync(dc.resolve_provider_sync, tenant.id)
+    assert isinstance(provider, dc.JevProvider)
+    assert (provider._api_key, provider._base_url) == ("tenant", "https://proxy.test")
+
+
+async def test_sync_resolver_gates_the_platform_key_by_the_processor_list(
+    monkeypatch, db: AsyncSession, tenant
+) -> None:
+    assert await db.run_sync(dc.resolve_provider_sync, tenant.id) is None
+    monkeypatch.setattr(settings, "jev_api_key", "platform")
+    # Opt-in: the empty instance list leaves Jev out.
+    assert await db.run_sync(dc.resolve_provider_sync, tenant.id) is None
+    monkeypatch.setattr(settings, "ai_processors_default", "anthropic,jev")
+    provider = await db.run_sync(dc.resolve_provider_sync, tenant.id)
+    assert isinstance(provider, dc.JevProvider)
+    assert provider._api_key == "platform"
+    monkeypatch.setattr(settings, "ai_processors_default", "anthropic")
+    assert await db.run_sync(dc.resolve_provider_sync, tenant.id) is None
+
+
+async def test_decide_sync_without_a_provider_is_the_old_path(monkeypatch, tenant) -> None:
+    monkeypatch.setattr(dc, "resolve_provider_sync", lambda db, tenant_id: None)
+    before = _calls("none", "not_configured")
+    answers = await asyncio.to_thread(
+        dc.decide_sync, "x", QUESTIONS, tenant=tenant.id, db=MagicMock()
+    )
+    assert answers is None
+    assert _calls("none", "not_configured") == before + 1
+
+
+async def test_decide_sync_failed_key_lookup_falls_back(monkeypatch, tenant) -> None:
+    def _broken(db, tenant_id):
+        raise RuntimeError("db is gone")
+
+    monkeypatch.setattr(dc, "resolve_provider_sync", _broken)
+    before = _calls("none", "resolve_error")
+    answers = await asyncio.to_thread(
+        dc.decide_sync, "x", QUESTIONS, tenant=tenant.id, db=MagicMock()
+    )
+    assert answers is None
+    assert _calls("none", "resolve_error") == before + 1
+
+
+async def test_decide_sync_failed_lookup_leaves_the_worker_session_usable(
+    monkeypatch, db: AsyncSession, tenant
+) -> None:
+    """The lookup runs in a savepoint: a failed query in it must not leave
+    the worker's own transaction aborted for its next statement."""
+    from sqlalchemy import text
+
+    monkeypatch.setattr(
+        dc, "_byok_query", lambda tenant_id: text("SELECT * FROM no_such_table")
+    )
+
+    def run(session) -> int:
+        assert dc.decide_sync("x", QUESTIONS, tenant=tenant.id, db=session) is None
+        return session.execute(text("SELECT 1")).scalar_one()
+
+    assert await db.run_sync(run) == 1
+
+
+async def test_decide_sync_asks_the_resolved_provider(monkeypatch, tenant) -> None:
+    fake = dc.FakeDecisionProvider()
+    monkeypatch.setattr(dc, "resolve_provider_sync", lambda db, tenant_id: fake)
+    answers = await asyncio.to_thread(
+        dc.decide_sync, "x", QUESTIONS, tenant=tenant.id, db=MagicMock()
+    )
+    assert answers is not None
+    assert set(answers.answers) == set(QUESTIONS)
+    assert fake.calls == [("x", QUESTIONS)]
 
 
 async def test_tenant_base_url_is_ssrf_guarded_on_saas(

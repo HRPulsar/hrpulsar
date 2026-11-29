@@ -349,6 +349,8 @@ async def get_coverage(
         container_id,
         user_id=actor.user_id,
         schedule_mapping=actor.manage,
+        # HRP-913: a candidate's load counts the processes this reader sees.
+        readable=access.visible(actor),
     )
     # Before the summary write: a failed write rolls back, and that expires
     # ``current_user`` - reading its roles afterwards would lazy-load in an
@@ -377,6 +379,7 @@ async def list_gaps(
         user_id=actor.user_id,
         schedule_mapping=actor.manage,
         visible=visible,
+        readable=access.visible(actor),
     )
 
 

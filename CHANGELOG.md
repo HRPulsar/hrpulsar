@@ -6,6 +6,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.7.0] - 2026-11-28
+
+### Added
+- AI: the platform can reach Claude through Claude Platform on AWS instead of a direct API key, set with `ANTHROPIC_AWS_WORKSPACE_ID` and `ANTHROPIC_AWS_REGION` (HRP-1244)
+- Recruitment: with the optional decision provider (Jev), the interviewer and candidate turns of a transcript without speaker separation are labelled in one quick request; the LLM pass stays as the fallback (HRP-991)
+- Recruitment: with the optional decision provider (Jev), a pre-check stops an AI analysis of a résumé that is not one, or of a transcript that is not a usable interview or, recognised from a recording, not in the workspace's AI content language, shows why and notifies the recruiter; a full analysis goes on without an attached résumé that is not one and says so (HRP-992)
+
+### Changed
+- Coverage: where several people hold a step equally, the row lists them - "Anna Petrova and 4 more" - with each one's assessed score and steps already on them, and one tick assigns a person, instead of naming the first by the alphabet (HRP-913)
+- Coverage: a person is matched to a step only when completed assessments confirm every capability of it; a step only the grade matrix of a position expects is a gap, and the executor list ranks people by what assessments confirm, marking what a position only expects (HRP-913)
+- Coverage: breaking a process down and reclassifying a step take the company context from Settings → AI into account (HRP-952)
+- AI: the decision provider Jev is opt-in — an installation without `AI_PROCESSORS_DEFAULT` no longer sends workspace data to it; it is allowed per workspace in platform admin or by naming `jev` in the list (HRP-991)
+- API: `POST /api/assessments/{id}/competences` takes `competences` with a `skill_level_id` each; bare `competence_ids` carry no level and are refused with 400, as is a request that adds no competence (HRP-1171)
+- Demo: feedback from a sandbox — the feedback card, Talk to us and the header's "?" — needs an email to send (HRP-1130)
+- Demo: saving the sandbox's data from a feedback card is a "Keep my data" checkbox next to its email (HRP-1130)
+
+### Fixed
+- Dashboard: everyone who sees only their own data gets the personal dashboard, also when their role was given Analytics (HRP-1150)
+- Coverage: a step that writes requirements or a specification is tagged as writing text, not as building a working artifact, so it no longer matches the people who build it (HRP-913)
+- Recruitment: while an interview's AI analysis runs, its hint points to the progress checklist above instead of on the left (HRP-1156)
+- Recruitment: the browser no longer fills a saved login into the header search, the model field or the API key on the LLM and transcription provider settings; API keys are typed into a masked plain field, and the profile's password change tells the browser which password is current and which is new (HRP-1135)
+- Recruitment: a consent link sent again carries the consent template active at that moment, and the signing page and the signed consent record the same text (HRP-1133)
+- Recruitment: a transcript from Whisper or a Whisper-compatible server is no longer stored a few words a segment — fragments cut mid-sentence are joined into sentences before the speakers are labelled, and one speaker's consecutive pieces into a turn (HRP-1108)
+- Recruitment: a transcript whose speaker recognition flips between the speakers every few words inside one person's speech has its speakers worked out again from the text, so it no longer shows a new speaker on every fragment (HRP-1108)
+- AI settings: the provider picked on the page is saved, and the effort tiers run its models instead of falling back to the platform's default provider (HRP-1242)
+- AI: YandexGPT models work on a workspace's own Yandex key without a full model address (HRP-1242)
+- Recruitment: the vacancy report workbook and the candidate comparison carry the manager's scores from Manager assessments rounds — the workbook on its Summary, Matrix and Detail sheets — the same scores and percentages as the assessment matrix (HRP-774)
+- Recruitment: a GDPR export shows Completed and its download link once it finishes, without reloading the page (HRP-989)
+- Analytics: the talent-market match hint speaks of your own match when the figures cover only your own data (HRP-822)
+- Analytics: Avg Assessment Score counts completed assessments only and Avg PDP Progress leaves out draft and cancelled plans, each with a hint naming the rule (HRP-1121)
+- Dashboard: the Assessed stage reads "N of M employees in 6 months", and its hint explains what the red chip counts (HRP-843)
+- Talent Market: a card created without a division shows the Division field in Details, with a dash, and it can be set or removed there until the card is completed or cancelled (HRP-470)
+- Talent Market: cards can no longer be filed under another workspace's division (HRP-470)
+- Assessments: Create in the Single employee dialog stays inactive until a title and an employee are set, with a hint naming what is missing; an empty or malformed ID in any request is reported as a missing value or an invalid ID rather than the parser's internals (HRP-1149)
+- Employees: the duration chip of a current employment record on the Experience tab is shown in the interface language instead of always in English (HRP-1132)
+- Demo: every learning material of the Sales competences and of the development plans in progress opens a real book, course, article or video in every language, instead of "no link attached" (HRP-767)
+- Assessments: with "Individual competences" the criteria can be saved only once every competence has its minimum level (HRP-1171)
+- Demo: every competence in the assessments' criteria shows its level, Advanced (HRP-1171)
+- Assessments: a skill level that does not exist or belongs to another workspace is refused in the evaluation criteria instead of failing with a server error or being taken over (HRP-1171)
+- Employee card: the Competences tab shows the same percent as the assessment it comes from and the employee's dashboard, instead of one point off or without the reviewer's calibration (HRP-1150)
+- Talent market: a candidate's percent on a competence required at the level it was assessed at is that assessment's own result, as on the assessment and the employee card (HRP-1150)
+- Demo: every vacancy's "Competences and indicators" block is filled — competences grouped by subject, critical, important and desirable, each with why it matters, how it shows, indicators and interview questions with good, acceptable and weak answers (HRP-1003)
+- Demo: each candidate's AI score adds up from their analysis and matches the AI % in the vacancy's table; competences the analysis did not cover carry no score and come with a question to ask (HRP-1003)
+- Demo: development plans show their "Progress dynamics", from "Sent" through review (HRP-1076)
+- Demo: there are no draft development plans (HRP-1076)
+- Demo: development plan titles name the plan, the quarter and the person, without a status (HRP-1076)
+- Demo: "Request a development plan" from the Senior Account Executive card under the employee reaches the division head instead of failing with "no manager in your division" (HRP-1131)
+- Demo: after Save access the visitor is told to confirm the email from the link first, as after the sign-up form, instead of waiting for a moderator (HRP-1161)
+- Sign-up: "24 hours" no longer breaks across two lines on the "Email confirmed" page (HRP-1161)
+- Coverage: a process or project page keeps the Goal and Description cards side by side when one of them is empty and shows a dash in it (HRP-1229)
+
 ## [2.6.5] - 2026-11-24
 
 ### Changed

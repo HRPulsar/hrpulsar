@@ -250,12 +250,35 @@ class TestAssessmentParticipantsAndWorkflow:
         created = await self._create_assessment(
             auth_client, employee, assessment_statuses, assessment_types
         )
-        # Use empty list to avoid FK constraint issues
-        resp = await auth_client.post(
-            f"/api/assessments/{created['id']}/competences",
-            json={"competence_ids": []},
+        group = await auth_client.post(
+            "/api/competence-groups", json={"title": f"G-{uuid.uuid4().hex[:6]}"}
         )
-        assert resp.status_code == 201
+        comp = await auth_client.post(
+            "/api/competences",
+            json={"title": f"C-{uuid.uuid4().hex[:6]}", "group_id": group.json()["id"]},
+        )
+        level = await auth_client.post(
+            "/api/skill-levels",
+            json={"title": f"L-{uuid.uuid4().hex[:6]}", "sort_index": 0},
+        )
+        url = f"/api/assessments/{created['id']}/competences"
+        # HRP-1171: an empty list adds nothing and is refused.
+        empty = await auth_client.post(url, json={"competences": []})
+        assert empty.status_code == 400
+        assert empty.json()["code"] == "assessment_competence_required"
+        resp = await auth_client.post(
+            url,
+            json={
+                "competences": [
+                    {
+                        "competence_id": comp.json()["id"],
+                        "skill_level_id": level.json()["id"],
+                    }
+                ]
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json() == [comp.json()["id"]]
 
     async def test_get_results(
         self, auth_client: AsyncClient, employee, assessment_statuses, assessment_types

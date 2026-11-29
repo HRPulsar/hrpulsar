@@ -229,9 +229,11 @@ CONVENTIONS: dict[str, Convention] = {
             "a drawing, a schema, a formula, a course, a configuration"
         ),
         not_when=(
-            "the result is a plan, a brief or a document - P5 for writing it, P2 "
-            "for checking it, P11 for scheduling it; the result is accepted by a "
-            "stakeholder's taste (P13); the step posts or files by known rules (P3)"
+            "the result is a plan, a brief or a document - requirements or a "
+            "specification included, whatever they list - P5 for writing it, "
+            "P2 for checking it, P11 for scheduling it; the result "
+            "is accepted by a stakeholder's taste (P13); the step posts or files "
+            "by known rules (P3)"
         ),
         examples=(
             "Implement the feature",
@@ -474,11 +476,15 @@ BOUNDARIES: tuple[tuple[tuple[str, ...], str], ...] = (
         "duty rota, a free slot - P3. Reminding or collecting answers against "
         "a list - P11.",
     ),
-    (  # carried over (decision 2026-09-09)
+    (  # carried over (decision 2026-09-09); requirements are P5 - HRP-913
         ("P9", "P5", "P13"),
         "P9 only for an artifact accepted by whether it works: code, a "
         "drawing, a schema, a formula, a course. A plan, a brief or a document "
-        "is P5, P2 or P11. P13 only for producing or selecting creative ideas "
+        "is P5, P2 or P11. Requirements and specifications - business or "
+        "system ones, whatever functions, interfaces or data they list for "
+        "those who build - are a document: P5. Design is P9, like building: "
+        "an engineer designing the architecture, an API or a data schema "
+        "produces what the build runs on. P13 only for producing or selecting creative ideas "
         "whose acceptance is a stakeholder's taste, the further rounds until "
         "the direction is accepted included; a correction of text or a layout "
         "after feedback is P5, adjusting after a measured test is P2.",

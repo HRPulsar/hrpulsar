@@ -31,6 +31,7 @@ type Person = {
   email: string | null;
   position_title: string | null;
   match_percent?: number | null;
+  expected?: boolean;
 };
 
 export function AssignPersonDialog({
@@ -93,10 +94,12 @@ export function AssignPersonDialog({
         id: p.employee_id,
         name: p.name || p.email || p.employee_id,
         subtitle: p.position_title ?? p.email,
+        // HRP-913: the percent counts what assessments confirm; what the
+        // position only expects is said, not counted.
         aside:
           p.match_percent === undefined || p.match_percent === null
             ? null
-            : t("matchPercent", { percent: p.match_percent }),
+            : t(p.expected ? "matchPercentExpected" : "matchPercent", { percent: p.match_percent }),
         disabled: saving,
       }));
   }, [people, search, saving, t]);

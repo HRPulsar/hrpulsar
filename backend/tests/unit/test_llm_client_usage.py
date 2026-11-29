@@ -258,3 +258,63 @@ async def test_an_unusable_anthropic_answer_keeps_its_tokens(monkeypatch, record
     with pytest.raises(ValueError):
         await llm_client.generate("hi", model="claude-sonnet-5")
     assert seen["usage"] == {"input_tokens": 50, "output_tokens": 900}
+
+
+async def test_the_caller_collects_the_records_of_its_calls(monkeypatch, records):
+    """HRP-950: the caller gets the tokens and the model of every call made
+    inside the block, a failed one too, while ``generate`` keeps returning
+    the text; the tally is gone once the block ends."""
+    usage = SimpleNamespace(prompt_tokens=120, completion_tokens=30, prompt_tokens_details=None)
+    monkeypatch.setattr(llm_client, "_get_openai", lambda *a, **k: _openai_client(usage=usage))
+
+    with llm_client.collect_usage() as calls:
+        assert await llm_client.generate("hi", model="gpt-4o") == '{"ok": true}'
+        monkeypatch.setattr(
+            llm_client, "_get_openai",
+            lambda *a, **k: _openai_client(raise_exc=RuntimeError("boom")),
+        )
+        with pytest.raises(RuntimeError):
+            await llm_client.generate("hi", model="gpt-4o")
+
+    assert [(c.model, c.status, c.input_tokens, c.output_tokens) for c in calls] == [
+        ("gpt-4o", "ok", 120, 30),
+        ("gpt-4o", "error", None, None),
+    ]
+    assert calls == records
+    assert llm_client.tokens_used(calls) == 150
+    assert llm_client._usage_tally.get() is None
+
+
+async def test_tokens_used_counts_anthropic_cache_apart_and_unknown_as_none():
+    def rec(provider, **tokens):
+        return ai_usage_hooks.CallRecord(
+            kind="generate", provider=provider, model="m", credential_source="platform",
+            latency_ms=1, status="ok", **tokens,
+        )
+
+    assert llm_client.tokens_used([]) is None
+    assert llm_client.tokens_used([rec("openai")]) is None
+    # OpenAI counts the cached prompt inside prompt_tokens, Anthropic apart.
+    assert llm_client.tokens_used(
+        [rec("openai", input_tokens=100, output_tokens=10, cache_read_tokens=90)]
+    ) == 110
+    assert llm_client.tokens_used(
+        [rec("anthropic", input_tokens=10, output_tokens=10,
+             cache_read_tokens=900, cache_write_tokens=80), rec("openai")]
+    ) == 1000
+
+
+async def test_a_nested_tally_hands_its_calls_to_the_outer_one(monkeypatch, records):
+    """Review (14): a phase's tally inside the run's - the run still sees
+    every call when the phase is over, so a crash can write them."""
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5, prompt_tokens_details=None)
+    monkeypatch.setattr(llm_client, "_get_openai", lambda *a, **k: _openai_client(usage=usage))
+
+    with llm_client.collect_usage() as run:
+        with llm_client.collect_usage() as phase:
+            await llm_client.generate("hi", model="gpt-4o")
+        assert len(phase) == 1 and run == phase
+        await llm_client.generate("hi", model="gpt-4o")
+    assert len(run) == 2
+    assert llm_client.answered_by(run) == "gpt-4o"
+    assert llm_client.answered_by([]) is None

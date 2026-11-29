@@ -32,6 +32,8 @@ gains a few extra entries.
 
 from __future__ import annotations
 
+from app.modules.demo.seed_data_profiles import PROFILE_COMPETENCES
+
 # ---------------------------------------------------------------------------
 # Extra vacancies
 # ---------------------------------------------------------------------------
@@ -66,12 +68,7 @@ EXTRA_VACANCIES: list[dict] = [
             {"competence_key": "c-mentoring", "skill_level_key": "sl-l2"},
         ],
         "profile": {
-            "competences": [
-                {"id": "react", "name": "React", "must_have": True},
-                {"id": "design-systems", "name": "Design Systems", "must_have": True},
-                {"id": "hiring", "name": "Hiring + interview craft", "must_have": True},
-                {"id": "mentoring", "name": "Mentoring", "must_have": True},
-            ],
+            "competences": PROFILE_COMPETENCES["em-frontend"],
             "soft_competences": [
                 "Written communication",
                 "Cross-functional partnership",
@@ -99,10 +96,7 @@ EXTRA_VACANCIES: list[dict] = [
             {"competence_key": "c-postgres", "skill_level_key": "sl-l1"},
         ],
         "profile": {
-            "competences": [
-                {"id": "python", "name": "Python", "must_have": True},
-                {"id": "sql-basics", "name": "SQL basics", "must_have": True},
-            ],
+            "competences": PROFILE_COMPETENCES["junior-backend"],
             "soft_competences": ["Curiosity", "Coachability"],
         },
     },
@@ -127,11 +121,7 @@ EXTRA_VACANCIES: list[dict] = [
             {"competence_key": "c-user-research", "skill_level_key": "sl-l2"},
         ],
         "profile": {
-            "competences": [
-                {"id": "ux-mobile", "name": "Mobile UX", "must_have": True},
-                {"id": "design-systems", "name": "Design Systems", "must_have": True},
-                {"id": "user-research", "name": "User Research", "must_have": True},
-            ],
+            "competences": PROFILE_COMPETENCES["designer-mobile"],
             "soft_competences": ["Cross-functional partnership"],
         },
     },
@@ -162,14 +152,7 @@ EXTRA_VACANCIES: list[dict] = [
             {"competence_key": "c-cross-fn", "skill_level_key": "sl-l2"},
         ],
         "profile": {
-            "competences": [
-                {"id": "hiring", "name": "Hiring", "must_have": True},
-                {
-                    "id": "people-ops",
-                    "name": "People ops fundamentals",
-                    "must_have": True,
-                },
-            ],
+            "competences": PROFILE_COMPETENCES["recruitment-lead"],
         },
     },
 ]
@@ -280,7 +263,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Engineering Manager @ N26",
         "years": 8,
         "status": "interview",
-        "ai_score": 0.84,
         "ai_verdict": "needs_check",
         "ai_summary": "Solid EM with 4 years at N26 leading frontend org.",
         "ai_strength": "Built out the recruiter onboarding programme single-handedly.",
@@ -340,7 +322,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Tech Lead @ Stripe",
         "years": 9,
         "status": "screen",
-        "ai_score": 0.79,
         "ai_verdict": "needs_check",
         "ai_summary": "Strong tech-lead profile; transitioning into pure people management.",
         "ai_strength": "Owned the Stripe Dashboard React migration end-to-end.",
@@ -369,14 +350,25 @@ EXTRA_CANDIDATES: list[dict] = [
             },
             {
                 "competence_id": "hiring",
-                "score": 0.4,
+                "score": None,
                 "status": "insufficient",
                 "reasoning": "Interviews regularly, but has never owned a hiring bar.",
                 "source_company": "Stripe",
                 "source_period": "2019",
             },
+            {
+                "competence_id": "mentoring",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "The resume names no one she mentored or grew into a role.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "mentoring",
+                "human_score": None,
+                "suggested_question": "Who on your team have you grown into a bigger role, and what did you do to get them there?",
+            },
             {
                 "competence_id": "hiring",
                 "human_score": None,
@@ -394,7 +386,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Senior Frontend Engineer @ Productboard",
         "years": 7,
         "status": "new",
-        "ai_score": 0.62,
         "ai_verdict": "needs_check",
         "ai_summary": "Strong IC, no formal management experience yet.",
         "ai_strength": "Owns the Productboard design system",
@@ -429,8 +420,19 @@ EXTRA_CANDIDATES: list[dict] = [
                 "status": "not_covered",
                 "reasoning": "No mentoring or lead work on the resume.",
             },
+            {
+                "competence_id": "hiring",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "No hiring or interviewing on the resume.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "hiring",
+                "human_score": None,
+                "suggested_question": "Have you interviewed candidates? How did you choose between the last two you saw?",
+            },
             {
                 "competence_id": "mentoring",
                 "human_score": None,
@@ -465,7 +467,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Frontend Engineer L3",
         "years": 6,
         "status": "interview",
-        "ai_score": 0.88,
         "ai_verdict": "recommended",
         "ai_summary": "Already deputy head of the division this role manages.",
         "ai_strength": "Runs the design system and the frontend on-call rotation.",
@@ -509,7 +510,7 @@ EXTRA_CANDIDATES: list[dict] = [
             },
             {
                 "competence_id": "hiring",
-                "score": 0.45,
+                "score": None,
                 "status": "insufficient",
                 "quotes": [
                     "With the People Partner in the room for the first two quarters.",
@@ -550,7 +551,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Bootcamp grad — Le Wagon Berlin",
         "years": 1,
         "status": "screen",
-        "ai_score": 0.55,
         "ai_verdict": "needs_check",
         "ai_summary": "Bootcamp grad with strong portfolio of personal projects.",
         "ai_strength": "Three completed end-to-end side projects in Python.",
@@ -577,8 +577,19 @@ EXTRA_CANDIDATES: list[dict] = [
                 "source_company": "Le Wagon Berlin",
                 "source_period": "2025 — 2026",
             },
+            {
+                "competence_id": "code-review",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "Bootcamp projects were built alone; the resume shows no code review.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "code-review",
+                "human_score": None,
+                "suggested_question": "When did someone else last review your code, and what did you change because of it?",
+            },
             {
                 "competence_id": "python",
                 "human_score": None,
@@ -596,7 +607,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Working student @ Zalando",
         "years": 1,
         "status": "new",
-        "ai_score": 0.61,
         "ai_verdict": "needs_check",
         "ai_summary": "Working student with consistent Zalando track record.",
         "ai_strength": "Built internal tooling end-to-end at Zalando.",
@@ -623,6 +633,14 @@ EXTRA_CANDIDATES: list[dict] = [
                 "source_company": "Zalando",
                 "source_period": "2024",
             },
+            {
+                "competence_id": "code-review",
+                "score": 0.6,
+                "status": "assessed",
+                "reasoning": "Ships through reviewed pull requests and takes a senior's review comments.",
+                "source_company": "Zalando",
+                "source_period": "2024",
+            },
         ],
         "blind_spots": [
             {
@@ -642,7 +660,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Self-taught — SaaS micro-projects",
         "years": 2,
         "status": "new",
-        "ai_score": 0.46,
         "ai_verdict": "not_recommended",
         "ai_summary": "Self-taught with two paying micro-SaaS projects.",
         "ai_strength": "Demonstrated ability to ship.",
@@ -668,8 +685,19 @@ EXTRA_CANDIDATES: list[dict] = [
                 "status": "not_covered",
                 "reasoning": "The resume never says what the data layer was.",
             },
+            {
+                "competence_id": "code-review",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "Builds and ships alone; no team code review on the resume.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "code-review",
+                "human_score": None,
+                "suggested_question": "How would you review a teammate's pull request if you disagreed with their approach?",
+            },
             {
                 "competence_id": "sql-basics",
                 "human_score": None,
@@ -687,7 +715,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Senior Designer @ Booking.com",
         "years": 6,
         "status": "interview",
-        "ai_score": 0.86,
         "ai_verdict": "recommended",
         "ai_summary": "Mobile-first designer with proven travel + booking flow craft.",
         "ai_strength": "Led the Booking.com flight-booking redesign.",
@@ -758,7 +785,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Senior Designer @ Klarna",
         "years": 7,
         "status": "screen",
-        "ai_score": 0.78,
         "ai_verdict": "needs_check",
         "ai_summary": "Strong UX background; lighter on mobile than Mei.",
         "ai_strength": "Strong systems-thinking and Figma library ownership.",
@@ -787,7 +813,7 @@ EXTRA_CANDIDATES: list[dict] = [
             },
             {
                 "competence_id": "ux-mobile",
-                "score": 0.45,
+                "score": None,
                 "status": "insufficient",
                 "reasoning": "Mobile work appears once, and only as a companion to the web product.",
                 "source_company": "Spotify",
@@ -812,7 +838,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Designer @ Satispay",
         "years": 4,
         "status": "new",
-        "ai_score": 0.59,
         "ai_verdict": "needs_check",
         "ai_summary": "Solid mid-level designer; might be slightly below senior bar.",
         "ai_strength": "Owns Satispay's new mobile onboarding flow.",
@@ -837,8 +862,19 @@ EXTRA_CANDIDATES: list[dict] = [
                 "status": "not_covered",
                 "reasoning": "Consumes a design system; the resume shows no ownership.",
             },
+            {
+                "competence_id": "user-research",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "No research work anywhere on the resume.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "design-systems",
+                "human_score": None,
+                "suggested_question": "When the design system lacks a component you need, what do you do?",
+            },
             {
                 "competence_id": "user-research",
                 "human_score": None,
@@ -856,7 +892,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Talent Lead @ HelloFresh",
         "years": 10,
         "status": "new",
-        "ai_score": 0.74,
         "ai_verdict": "recommended",
         "ai_summary": "Career recruiter with EU SaaS expansion experience.",
         "ai_strength": "Built recruiting team from 3 to 12 at HelloFresh.",
@@ -894,6 +929,15 @@ EXTRA_CANDIDATES: list[dict] = [
                 ],
                 "reasoning": "Named his own failure mode and proposed the calendar fix for it unprompted.",
             },
+            {
+                "competence_id": "team-leadership",
+                "score": 0.8,
+                "status": "assessed",
+                "reasoning": "Grew a recruiting team from three to twelve and plans the next hires around what one bad hire costs a small team.",
+                "quotes": [
+                    "Smaller and harder. At seven every hire is twelve percent of the team, so a bad one is visible for a year. I would go slower on the first two."
+                ],
+            },
         ],
         "blind_spots": [
             {
@@ -923,7 +967,6 @@ EXTRA_CANDIDATES: list[dict] = [
         "current_position": "Senior Designer @ Monzo",
         "years": 7,
         "status": "screen",
-        "ai_score": 0.81,
         "ai_verdict": "needs_check",
         "ai_summary": "Strong fintech-design background, can carry a domain.",
         "ai_strength": "Owned Monzo's business onboarding flow.",
@@ -958,8 +1001,19 @@ EXTRA_CANDIDATES: list[dict] = [
                 "source_company": "Monzo",
                 "source_period": "2021",
             },
+            {
+                "competence_id": "recruiting-workflows",
+                "score": None,
+                "status": "not_covered",
+                "reasoning": "The resume names no recruiting or HR product work.",
+            },
         ],
         "blind_spots": [
+            {
+                "competence_id": "recruiting-workflows",
+                "human_score": None,
+                "suggested_question": "What do you know about how recruiters and hiring managers work today, and where would you start learning?",
+            },
             {
                 "competence_id": "design-systems",
                 "human_score": None,

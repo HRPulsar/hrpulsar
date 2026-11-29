@@ -67,7 +67,11 @@ export interface StepPerson {
   name: string;
   email: string | null;
   position_title: string | null;
+  /** HRP-913: the share of the step's capabilities assessments confirm. */
   match_percent: number | null;
+  /** HRP-913: the position's grade matrix expects a capability no
+   * assessment confirmed - shown, not counted in the percent. */
+  expected?: boolean;
 }
 
 /** HRP-810: someone an editor of a process can name - owner, rule or
@@ -254,8 +258,9 @@ export interface CoverageGround {
 }
 
 export type CoverageHuman = CoveragePerson & {
-  /** `assigned` (HRP-809): named on the step by the company. */
-  label: "assessed" | "expected" | "assigned";
+  /** `assigned` (HRP-809): named on the step by the company. A match is
+   * always `assessed` (HRP-913): the grade alone names nobody. */
+  label: "assessed" | "assigned";
   /** The step's capabilities the person does not hold; only an assigned
    * executor can have any. */
   missing_codes: string[];
@@ -263,6 +268,12 @@ export type CoverageHuman = CoveragePerson & {
    * against; none for an assigned executor. */
   passing_score?: number | null;
   grounds?: CoverageGround[];
+  /** HRP-913, a candidate of the match: the mean assessed percent behind
+   * the step's capabilities; the steps assigned to the person in every
+   * process, and the steps of this one matched to them alone. */
+  score?: number | null;
+  load_assigned?: number | null;
+  load_matched?: number | null;
 };
 
 export interface CoverageStep {
@@ -289,9 +300,14 @@ export interface CoverageStep {
     agent_id: string | null;
     agent_name: string | null;
   } | null;
-  /** The first of `executors`, or the person the match found. */
+  /** The first of `executors`, or the person the match found when it found
+   * exactly one. */
   human: CoverageHuman | null;
   human_backup: boolean;
+  /** HRP-913: the first few the match found, in the executor picker's
+   * order, and how many it found; several are listed instead of one name. */
+  candidates?: CoverageHuman[];
+  candidates_count?: number;
   /** HRP-1197: everyone the company named to do the step, by name. Read
    * through `stepExecutors` (coverage-outcome.tsx). */
   executors: CoverageHuman[];
@@ -430,8 +446,11 @@ export interface Gap {
   skill_status: SkillStatus;
   hire_need: GapHireNeed | null;
   /** HRP-1198: on an `unassigned` row, the person the match found - null
-   * where nobody matched for this reader. Read through `stepMatches`. */
+   * where nobody matched for this reader, or where several did (HRP-913):
+   * they are `candidates`. Read through `stepMatches`. */
   human?: CoverageHuman | null;
+  candidates?: CoverageHuman[];
+  candidates_count?: number;
 }
 
 /** HRP-863: an agent pack visible to the tenant, as `GET /ai-workforce/packs`

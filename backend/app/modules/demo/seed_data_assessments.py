@@ -6,9 +6,11 @@ non-empty and surface every status in the kanban filters:
 - Assessments span draft / in_progress / on_review / done /
   cancelled (status codes come from the origin assessment_statuses
   table seeded by migration ``c3fc300775f8``).
-- PDPs span draft / in_progress / review / returned / done /
+- PDPs span sent / in_progress / review / returned / done /
   cancelled (string enum on PDP.status, see
-  ``pdp_service.PDP_STATUS_TRANSITIONS``).
+  ``pdp_service.PDP_STATUS_TRANSITIONS``). No drafts: the demo does not
+  show them (HRP-1076). Titles read ``{Development plan | Growth path}
+  {quarter} — {full name}``, no status and no call to action.
 
 Each assessment spec carries an explicit ``criteria_type`` (one of
 ``competences`` / ``target_position`` / ``current_positions``) — this
@@ -252,15 +254,21 @@ ASSESSMENTS: list[dict] = [
         "criteria_type": "competences",
         "specialization_key": "sales",
         "grade_key": "g-senior",
+        # HRP-913: written communication too - the one assessed P5 of the
+        # demo. Coverage names only people an assessment confirms, and
+        # without it the onboarding preset's training demo for the
+        # customer's staff (P5 + B4) read as a second hire gap.
         "competence_keys": [
             "c-product-knowledge",
             "c-objection-handling",
             "c-sales-discovery",
+            "c-written",
         ],
         "result_overrides": [
             ("c-product-knowledge", 3.5, 88),
             ("c-objection-handling", 3.4, 85),
             ("c-sales-discovery", 3.6, 90),
+            ("c-written", 3.4, 85),
         ],
     },
     # --- Done: dev-loop storyline C — a gap confirmed closed by
@@ -523,16 +531,20 @@ PDPS: list[dict] = [
     },
     # --- Under review ---
     {
-        "title": "Plan in review — Ethan Williams",
+        "title": "Development plan Q4 — Ethan Williams",
         "employee_index": 4,
         "status": "review",
         "specialization_key": "backend-dev",
         "grade_key": "g-middle",
         "items": [
+            # Submitted for review with one item reported done (HRP-1076
+            # review): the chart shows the work behind the review, and the
+            # open item keeps "Return" available — a plan with every item
+            # accepted cannot be returned (pdp_all_items_accepted).
             {
                 "competence_key": "c-python",
                 "title": "Reach L2 Practitioner on the Python rubric",
-                "is_passed": False,
+                "is_passed": True,
             },
             {
                 "competence_key": "c-postgres",
@@ -542,7 +554,7 @@ PDPS: list[dict] = [
         ],
     },
     {
-        "title": "Plan in review — Petra Nowak",
+        "title": "Development plan Q4 — Petra Nowak",
         "employee_index": 15,
         "status": "review",
         "specialization_key": "frontend-dev",
@@ -551,13 +563,13 @@ PDPS: list[dict] = [
             {
                 "competence_key": "c-react",
                 "title": "Lead a React server-components migration spike",
-                "is_passed": False,
+                "is_passed": True,
             },
         ],
     },
     # --- Returned ---
     {
-        "title": "Returned — please expand items",
+        "title": "Development plan Q4 — Ivan Petrov",
         "employee_index": 8,  # Ivan Petrov
         "status": "returned",
         # Dev-loop storyline: returned three weeks ago and untouched —
@@ -565,7 +577,20 @@ PDPS: list[dict] = [
         "stuck": True,
         "specialization_key": "backend-dev",
         "grade_key": "g-senior",
+        # Submitted with every item ticked; the reviewer reopened the vague
+        # one and returned the plan — the chart goes 0 -> 100 -> 67, the
+        # shape of QA's reference (HRP-1076 review).
         "items": [
+            {
+                "competence_key": "c-python",
+                "title": "Profile and fix the slowest settlement endpoint",
+                "is_passed": True,
+            },
+            {
+                "competence_key": "c-postgres",
+                "title": "Add the missing index on payouts and measure the gain",
+                "is_passed": True,
+            },
             {
                 "competence_key": "c-distributed",
                 "title": "TBD — needs concrete deliverable",
@@ -578,7 +603,7 @@ PDPS: list[dict] = [
     # days back), so the dashboard's 30 / 90 / 365 switch reports 1, 2 and
     # 3 rather than the same snapshot three times.
     {
-        "title": "Plan completed — Anna Rising (Q3)",
+        "title": "Development plan Q3 — Anna Rising",
         "employee_index": 2,
         "status": "done",
         "specialization_key": "backend-dev",
@@ -597,7 +622,7 @@ PDPS: list[dict] = [
         ],
     },
     {
-        "title": "Plan completed — Kate Highmore (H1)",
+        "title": "Development plan Q3 — Kate Highmore",
         "employee_index": 19,  # Kate Highmore, Senior PM
         "status": "done",
         "finished_days_ago": 55,
@@ -617,7 +642,7 @@ PDPS: list[dict] = [
         ],
     },
     {
-        "title": "Plan completed — Marcus Johnson (last year)",
+        "title": "Development plan Q1 — Marcus Johnson",
         "employee_index": 12,  # Marcus Johnson, Frontend L3
         "status": "done",
         "finished_days_ago": 250,
@@ -638,7 +663,7 @@ PDPS: list[dict] = [
     },
     # --- Cancelled ---
     {
-        "title": "Cancelled — superseded by Q1 plan",
+        "title": "Development plan Q3 — Nadia Hassan",
         "employee_index": 13,
         "status": "cancelled",
         "specialization_key": "frontend-dev",
@@ -651,16 +676,17 @@ PDPS: list[dict] = [
             },
         ],
     },
-    # --- Draft ---
+    # --- Sent ---
+    # HRP-1076: the demo shows no drafts. Nadia's plan is sent and not yet
+    # started: her web-perf score sits below the bar, and an open plan keeps
+    # her out of the admin "gaps without a plan" list so all four sellers
+    # of the GTM storyline fit the finding's 5-row display cap (review
+    # finding: Sean Best was truncated out of the very list he was seeded
+    # for).
     {
-        # Nadia's web-perf score sits below the bar; a draft plan keeps
-        # her out of the admin "gaps without a plan" list so all four
-        # sellers of the GTM storyline fit the finding's 5-row display
-        # cap (review finding: Sean Best was truncated out of the very
-        # list he was seeded for).
-        "title": "Draft — Nadia Hassan",
+        "title": "Development plan Q1 — Nadia Hassan",
         "employee_index": 13,  # Nadia Hassan, Frontend L3
-        "status": "draft",
+        "status": "sent",
         "specialization_key": "frontend-dev",
         "grade_key": "g-senior",
         "items": [
@@ -670,27 +696,5 @@ PDPS: list[dict] = [
                 "is_passed": False,
             },
         ],
-    },
-    {
-        "title": "Draft — Hannah Adler",
-        "employee_index": 33,  # Hannah Adler, AE
-        "status": "draft",
-        "specialization_key": "product-mgmt",
-        "grade_key": "g-senior",
-        "items": [
-            {
-                "competence_key": "c-customer-discovery",
-                "title": "Sketch out enterprise discovery script",
-                "is_passed": False,
-            },
-        ],
-    },
-    {
-        "title": "Draft — Zoe Caron",
-        "employee_index": 25,  # Zoe Caron, Senior Designer
-        "status": "draft",
-        "specialization_key": "product-design",
-        "grade_key": "g-senior",
-        "items": [],
     },
 ]

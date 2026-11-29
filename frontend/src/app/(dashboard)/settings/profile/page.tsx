@@ -280,6 +280,7 @@ export default function ProfilePage() {
             <Label>{t("currentPassword")}</Label>
             <Input
               type="password"
+              autoComplete="current-password"
               data-testid="settings-password-input-current"
               value={passwordForm.current_password}
               onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })}
@@ -290,6 +291,7 @@ export default function ProfilePage() {
               <Label>{t("newPassword")}</Label>
               <Input
                 type="password"
+                autoComplete="new-password"
                 data-testid="settings-password-input-new"
                 value={passwordForm.new_password}
                 onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })}
@@ -299,6 +301,7 @@ export default function ProfilePage() {
               <Label>{t("confirmNewPassword")}</Label>
               <Input
                 type="password"
+                autoComplete="new-password"
                 data-testid="settings-password-input-confirm"
                 value={passwordForm.confirm_password}
                 onChange={(e) => setPasswordForm({ ...passwordForm, confirm_password: e.target.value })}

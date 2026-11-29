@@ -147,13 +147,34 @@ from fastapi.exception_handlers import (  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
 
 
+def _uuid_error(err: dict, locale: str) -> dict:
+    """HRP-1149: pydantic fills a UUID error with its parser's internals
+    ("invalid length: expected length 32 for simple format, found 0") in
+    every locale, en included. The message is replaced - "no value given"
+    for a blank select's ``""``, "not a valid UUID" otherwise - and the
+    type stays ``uuid_parsing``: whether the field is required is not this
+    error's to say. The one rewrite the en path makes."""
+    key = "uuid_empty" if err.get("input") == "" else "uuid_parsing"
+    fixed = {k: v for k, v in err.items() if k != "ctx"}
+    fixed["msg"] = translate(f"errors.validation.{key}", locale)
+    return fixed
+
+
 async def _validation_error_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     locale = resolve_locale_from_request(request)
+    errors = [
+        _uuid_error(err, locale) if err.get("type") == "uuid_parsing" else err
+        for err in exc.errors()
+    ]
+    exc = RequestValidationError(errors, body=exc.body)
     if locale != "en":
         translated = []
         for err in exc.errors():
+            if err.get("type") == "uuid_parsing":  # worded by _uuid_error
+                translated.append(err)
+                continue
             key = f"errors.validation.{err.get('type', '')}"
             message = translate(key, locale, **(err.get("ctx") or {}))
             if message == key and err.get("type") == "value_error":

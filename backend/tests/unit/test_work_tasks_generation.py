@@ -65,8 +65,10 @@ _CLASSES = {
 }
 
 
-def _settings() -> SimpleNamespace:
-    return SimpleNamespace(content_language="en", effort_level="balanced")
+def _settings(company_context: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        content_language="en", effort_level="balanced", company_context=company_context
+    )
 
 
 def _answer(*_args, schema=None, **_kwargs):
@@ -134,6 +136,37 @@ class TestPromptLayout:
             <= llm_client._ANTHROPIC_STREAM_THRESHOLD_TOKENS
         )
 
+    async def test_the_company_context_follows_the_directive_on_all_three(self):
+        """HRP-952: the context of the AI settings reaches the split, the
+        classification and a reclassification - after the directive, outside
+        the cached prefix, worded as the skill generation gets it."""
+        seen: list[dict] = []
+
+        async def _capture(prompt, **kwargs):
+            seen.append(kwargs)
+            return _answer(prompt, **kwargs)
+
+        call = {
+            "primitives": PRIMITIVES,
+            "tenant_settings": _settings("We are a law firm of 40 lawyers."),
+            "credentials": None,
+            "model": "claude-sonnet-5",
+            "max_attempts": 1,
+        }
+        with patch.object(llm_client, "generate_json", side_effect=_capture):
+            steps = await tasks.split_steps(CONTAINER, **call)
+            await tasks.classify_steps(CONTAINER, steps, **call)
+            await tasks.classify_steps(CONTAINER, steps, **call, only=0, comment="x")
+        context = "Company context: We are a law firm of 40 lawyers."
+        assert [k["system"][-1] for k in seen] == [context] * 3
+        directive = tasks._language(_settings())
+        assert [k["system"][-2] for k in seen] == [
+            f"{directive} {prompts.LANGUAGE_RULE}",
+            directive,
+            directive,
+        ]
+        assert seen[0]["system"][0] == prompts.build_system_prompt(PRIMITIVES)
+
 
 @pytest.fixture
 async def seeded(db, monkeypatch):
@@ -186,6 +219,28 @@ def _key(tenant: str = "tenant-a", **container) -> str:
 
 
 class TestResultCache:
+    def test_the_company_context_is_part_of_the_key(self):
+        """HRP-952: an edited context is a miss; none at all keeps the key a
+        company without a context had before."""
+        plain = _key(description="Legal reviews every counterparty contract.")
+        base = {"type": "process", "title": "Contract review", "goal": None}
+
+        def keyed(context):
+            return tasks.breakdown_cache_key(
+                {**base, "description": "Legal reviews every counterparty contract."},
+                tenant_id="tenant-a",
+                language="English.",
+                model="claude-sonnet-5",
+                catalog="P1 Draft",
+                company_context=context,
+            )
+
+        assert keyed([]) == plain
+        assert keyed(["Company context: a law firm"]) != plain
+        assert keyed(["Company context: a law firm"]) != keyed(
+            ["Company context: a bank"]
+        )
+
     def test_key_ignores_spacing_and_compatibility_forms_but_not_case(self):
         """HRP-921 (b): NFKC, trimmed, whitespace collapsed; the case, the
         company, the model, the language and the catalog all tell keys apart."""
@@ -803,6 +858,10 @@ class TestContentLanguage:
     async def test_a_russian_workspace_gets_its_steps_in_russian(
         self, db, tenant, user, seeded, session_factory, monkeypatch
     ):
+        from app.config import settings
+
+        # HRP-1249: ru is offered only where AVAILABLE_LOCALES lists it.
+        monkeypatch.setattr(settings, "available_locales", "ru,en")
         db.add(TenantAISettings(tenant_id=tenant.id, content_language="ru"))
         await db.commit()
         sess, result, consumed, splits, _ = await self._run_retried(
@@ -878,3 +937,168 @@ class TestContentLanguage:
         assert sess.error_message == "The steps came back in the wrong language"
         # The container is free for the next attempt.
         await service.create_session(db, tenant.id, user.id, sess.container_id)
+
+
+def _provider(answers):
+    """HRP-950: stands in for the provider call itself, under ``generate``,
+    so llm_client records the reported usage as it does live. ``answers``
+    are (text or exception, input, output) in call order."""
+    queue = list(answers)
+
+    async def _call(*_args, **_kwargs):
+        answer, prompt_tokens, output_tokens = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return json.dumps(answer), llm_client._Usage(prompt_tokens, output_tokens)
+
+    return _call
+
+
+@asynccontextmanager
+async def _provider_answers(answers):
+    fake = _provider(answers)
+    with (
+        patch.object(llm_client, "_generate_anthropic", side_effect=fake),
+        patch.object(llm_client, "_generate_openai", side_effect=fake),
+    ):
+        yield
+
+
+class TestTokenUsage:
+    async def test_the_run_keeps_its_tokens_by_phase(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """HRP-950: the total in ``tokens_used``, each phase in
+        ``params["tokens"]`` - as the provider reported them."""
+        sess = await _session(db, tenant, user, _fresh_text())
+        async with _provider_answers([(_SPLIT, 1000, 200), (_CLASSES, 1500, 300)]):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert result["status"] == "ready"
+        await db.refresh(sess)
+        assert sess.tokens_used == 3000
+        assert sess.params["tokens"] == {"splitting": 1200, "classifying": 1800}
+
+    async def test_a_failed_phase_keeps_what_was_spent(
+        self, db, tenant, user, seeded, session_factory, monkeypatch
+    ):
+        """The split answered, the classification failed: the split's tokens
+        stay on the errored run, the failed call reported none."""
+        monkeypatch.setattr(tasks, "_max_attempts", lambda _settings: 1)
+        sess = await _session(db, tenant, user, _fresh_text())
+        async with _provider_answers(
+            [(_SPLIT, 1000, 200), (RuntimeError("provider outage"), 0, 0)]
+        ):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert result["status"] == "error"
+        await db.refresh(sess)
+        assert sess.tokens_used == 1200
+        assert sess.params["tokens"] == {"splitting": 1200, "classifying": None}
+
+    async def test_readers_of_the_run_do_not_see_its_tokens(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """Review (12): the tokens are the platform's bookkeeping, like the
+        pinned price - the run as an API reader gets it carries neither."""
+        from app.modules.work.schemas import SessionRead
+
+        sess = await _session(db, tenant, user, _fresh_text())
+        async with _provider_answers([(_SPLIT, 1000, 200), (_CLASSES, 1500, 300)]):
+            await tasks.execute_session(session_factory, sess.id)
+        await db.refresh(sess)
+        assert "tokens" in sess.params
+        assert "tokens" not in SessionRead.model_validate(sess).params
+
+    async def test_the_model_that_answered_is_written(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """Review (13): a processor substitute (HRP-1005) answered - the run
+        records it next to its tokens, not the model it asked for."""
+        from app.modules.ai import providers
+
+        async def _substitute(_db, _tenant_id, _model):
+            return providers.GenerationTarget(
+                provider="openai", model="gpt-4o-mini", forced_model=True
+            )
+
+        dispatched: list[str] = []
+        answers = iter([(_SPLIT, 1000, 200), (_CLASSES, 1500, 300)])
+
+        async def _call(_prompt, _system, model, *_a, **_k):
+            dispatched.append(model)
+            answer, tokens_in, tokens_out = next(answers)
+            return json.dumps(answer), llm_client._Usage(tokens_in, tokens_out)
+
+        sess = await _session(db, tenant, user, _fresh_text())
+        with (
+            patch.object(providers, "resolve_generation_target", _substitute),
+            patch.object(llm_client, "_generate_openai", side_effect=_call),
+        ):
+            assert (await tasks.execute_session(session_factory, sess.id))[
+                "status"
+            ] == "ready"
+        await db.refresh(sess)
+        assert dispatched == ["gpt-4o-mini"] * 2
+        assert sess.llm_model == "gpt-4o-mini"
+
+    async def test_a_split_refused_for_its_language_keeps_both_answers(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """Review (14): two paid answers in the wrong language end the run
+        unbilled - and what they cost stays on it."""
+        sess = await _session(db, tenant, user, _fresh_text())
+        async with _provider_answers([(_RU_SPLIT, 1000, 200), (_RU_SPLIT, 1100, 300)]):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert (result["status"], result["error_code"]) == ("error", "wrong_language")
+        await db.refresh(sess)
+        assert sess.tokens_used == 2600
+        assert sess.params["tokens"] == {"splitting": 2600, "classifying": None}
+
+    async def test_a_run_cancelled_under_its_call_keeps_the_tokens(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """Review (14): cancelled while the classification ran - the answer is
+        dropped unbilled, the tokens both calls spent are kept."""
+        from app.modules.work.models import WorkDecompositionSession
+        from sqlalchemy import update
+
+        sess = await _session(db, tenant, user, _fresh_text())
+        answers = iter([(_SPLIT, 1000, 200), (_CLASSES, 1500, 300)])
+
+        async def _call(*_a, **_k):
+            answer, tokens_in, tokens_out = next(answers)
+            if answer is _CLASSES:
+                async with session_factory() as other:
+                    await other.execute(
+                        update(WorkDecompositionSession)
+                        .where(WorkDecompositionSession.id == sess.id)
+                        .values(status="cancelled")
+                    )
+                    await other.commit()
+            return json.dumps(answer), llm_client._Usage(tokens_in, tokens_out)
+
+        with (
+            patch.object(llm_client, "_generate_anthropic", side_effect=_call),
+            patch.object(llm_client, "_generate_openai", side_effect=_call),
+        ):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert result["status"] == "cancelled"
+        await db.refresh(sess)
+        assert sess.tokens_used == 3000
+        assert sess.params["tokens"] == {"splitting": 1200, "classifying": 1800}
+
+    async def test_a_crashed_run_keeps_the_tokens(
+        self, db, tenant, user, seeded, session_factory, monkeypatch
+    ):
+        """Review (14): a crash after both answers - the run is flipped to
+        error by a fresh session, with what the calls spent."""
+
+        def _boom(*_a, **_k):
+            raise KeyError("unexpected")
+
+        monkeypatch.setattr(tasks, "_normalise", _boom)
+        sess = await _session(db, tenant, user, _fresh_text())
+        async with _provider_answers([(_SPLIT, 1000, 200), (_CLASSES, 1500, 300)]):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert result["status"] == "error"
+        await db.refresh(sess)
+        assert (sess.status, sess.tokens_used) == ("error", 3000)

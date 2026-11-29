@@ -141,6 +141,13 @@ async def _run(session_factory, db, tenant, user, competence, captured):
 
 
 class TestLanguageDirectiveReachesIndicators:
+    @pytest.fixture(autouse=True)
+    def _ru_offered(self, monkeypatch):
+        """HRP-1249: ru is offered only where AVAILABLE_LOCALES lists it."""
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "available_locales", "ru,en")
+
     @pytest.mark.parametrize(
         ("locale", "expected"),
         [("de", "German"), ("ru", "Russian"), ("en", "English")],

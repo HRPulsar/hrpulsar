@@ -49,6 +49,7 @@ import {
 } from "@/components/coverage/coverage-summary";
 import { CoverageOutcome, stepExecutors } from "@/components/coverage/coverage-outcome";
 import { HireFromStepDialog } from "@/components/coverage/hire-from-step-dialog";
+import { MatchCandidates } from "@/components/coverage/match-candidates";
 import { MatchGroundsDrawer } from "@/components/coverage/match-grounds-drawer";
 import { ModeHelp } from "@/components/coverage/mode-help";
 import {
@@ -84,6 +85,7 @@ import {
   type AgentPack,
   CANDIDATE_MODES,
   type Coverage,
+  type CoverageHuman,
   type CoveragePerson,
   type CoverageStep,
   type Primitive,
@@ -151,8 +153,9 @@ export function CoverageTab({
   const [skillStep, setSkillStep] = useState<CoverageStep | null>(null);
   const [hireStep, setHireStep] = useState<CoverageStep | null>(null);
   const [assign, setAssign] = useState<{ row: CoverageStep; field: AssigneeField } | null>(null);
-  // HRP-871: the matched person whose grounds are open.
-  const [groundsOf, setGroundsOf] = useState<NonNullable<CoverageStep["human"]> | null>(null);
+  // HRP-871: the matched people whose grounds are open - one, or the
+  // candidates of a step several hold (HRP-913).
+  const [groundsOf, setGroundsOf] = useState<{ people: CoverageHuman[]; count: number } | null>(null);
   const packLabel = useCallback(
     (code: string | null) => {
       if (!code) return "";
@@ -379,7 +382,11 @@ export function CoverageTab({
               packs={packs}
               onLoadPacks={loadPacks}
               onOverride={(patch) => void override(row.step_id, patch)}
-              onGrounds={() => setGroundsOf(row.human)}
+              onGrounds={(people, count) => setGroundsOf({ people, count })}
+              onAssigned={(step) => {
+                onStepsChanged((prev) => prev.map((s) => (s.id === step.id ? step : s)));
+                void load();
+              }}
             />
           ))}
         </ol>
@@ -416,7 +423,12 @@ export function CoverageTab({
       )}
 
       {groundsOf && (
-        <MatchGroundsDrawer human={groundsOf} capabilityLabel={capabilityLabel} onClose={() => setGroundsOf(null)} />
+        <MatchGroundsDrawer
+          people={groundsOf.people}
+          count={groundsOf.count}
+          capabilityLabel={capabilityLabel}
+          onClose={() => setGroundsOf(null)}
+        />
       )}
 
       {hireStep && (
@@ -512,6 +524,7 @@ function MatchRow({
   onLoadPacks,
   onOverride,
   onGrounds,
+  onAssigned,
 }: {
   row: CoverageStep;
   /** The backend's list of candidate steps: the ones a skill applies to. */
@@ -531,7 +544,9 @@ function MatchRow({
   onLoadPacks: () => void;
   onOverride: (patch: StepPatch) => void;
   /** HRP-871: open what the human match stands on. */
-  onGrounds: () => void;
+  onGrounds: (people: CoverageHuman[], count: number) => void;
+  /** HRP-913: a candidate was assigned with one tick. */
+  onAssigned: (step: WorkStep) => void;
 }) {
   const tc = useTranslations("common");
   const testId = `coverage-match-row-${row.step_id}`;
@@ -754,24 +769,29 @@ function MatchRow({
                 />
                 {/* After the position, not between it and the name (HRP-859 REDO). */}
                 {row.human_backup && <Hint text={t("backupPersonHint")} />}
-                {row.human.grounds?.length ? (
-                  // HRP-871 REDO: a chip that opens a drawer says so with a
-                  // chevron, the way a row that opens a detail does.
-                  <button
-                    type="button"
-                    className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    title={t("groundsOpenHint")}
-                    onClick={onGrounds}
-                    data-testid={`coverage-btn-grounds-${row.step_id}`}
-                  >
-                    <Badge variant="outline" className="cursor-pointer hover:bg-muted">
-                      {t(`humanLabel_${row.human.label}`)}
-                      <ChevronRight className="size-3" />
-                    </Badge>
-                  </button>
-                ) : (
-                  <Badge variant="outline">{t(`humanLabel_${row.human.label}`)}</Badge>
-                )}
+                <GroundsChip people={[row.human]} stepId={row.step_id} t={t} onOpen={onGrounds} />
+              </div>
+            )}
+            {/* HRP-913: several hold the step - listed, not one by the alphabet. */}
+            {!assigned && !row.human && (row.candidates_count ?? 0) > 1 && (
+              <div className="inline-flex flex-wrap items-center gap-1" data-testid={`coverage-human-${row.step_id}`}>
+                <UserRound className="size-4" />
+                <MatchCandidates
+                  stepId={row.step_id}
+                  candidates={row.candidates ?? []}
+                  count={row.candidates_count ?? 0}
+                  sentence={(name) => (row.human_backup ? t("backupPerson", { name }) : name)}
+                  testId={`coverage-candidates-${row.step_id}`}
+                  onAssigned={canEdit ? onAssigned : undefined}
+                />
+                {row.human_backup && <Hint text={t("backupPersonHint")} />}
+                <GroundsChip
+                  people={row.candidates ?? []}
+                  count={row.candidates_count ?? 0}
+                  stepId={row.step_id}
+                  t={t}
+                  onOpen={onGrounds}
+                />
               </div>
             )}
             {!row.agent && row.mode && CANDIDATE_MODES.includes(row.mode) && (
@@ -874,6 +894,41 @@ function MatchRow({
         )}
       </div>
     </li>
+  );
+}
+
+/** HRP-871: the match's label; with grounds to show, a chip that opens them -
+ * a chevron says so, the way a row that opens a detail does (REDO). One
+ * person or the candidates of the step (HRP-913), all of them assessed. */
+function GroundsChip({
+  people,
+  count = people.length,
+  stepId,
+  t,
+  onOpen,
+}: {
+  people: CoverageHuman[];
+  /** How many the match found; `people` may be the first of them. */
+  count?: number;
+  stepId: string;
+  t: Translate;
+  onOpen: (people: CoverageHuman[], count: number) => void;
+}) {
+  const label = t(`humanLabel_${people[0]?.label ?? "assessed"}`);
+  if (!people.some((p) => p.grounds?.length)) return <Badge variant="outline">{label}</Badge>;
+  return (
+    <button
+      type="button"
+      className="inline-flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      title={t("groundsOpenHint")}
+      onClick={() => onOpen(people, count)}
+      data-testid={`coverage-btn-grounds-${stepId}`}
+    >
+      <Badge variant="outline" className="cursor-pointer hover:bg-muted">
+        {label}
+        <ChevronRight className="size-3" />
+      </Badge>
+    </button>
   );
 }
 

@@ -211,6 +211,31 @@ it("shows the goal and the description side by side and folds a long one", async
   expect(toggle.textContent).toBe("Show less");
 });
 
+// HRP-1229 (QA 25.11): an empty field keeps its card and reads a dash, as on
+// a vacancy - for the goal and the description alike.
+// A text of line breaks alone is empty too, with nothing to unfold (review).
+it.each([
+  ["goal", { goal: null, description: "We onboard a client." }],
+  ["description", { goal: "Close in five days", description: "" }],
+  ["goal", { goal: "\n\n\n\n\n\n", description: "We onboard a client." }],
+])("keeps both cards when the %s is empty and shows a dash in it", async (empty, fields) => {
+  getContainer.mockResolvedValue({ ...CONTAINER, ...fields });
+  getCoverage.mockResolvedValue(coverageOf([]));
+  await render();
+
+  const goal = document.querySelector<HTMLElement>('[data-testid="coverage-detail-goal"]');
+  const description = document.querySelector<HTMLElement>(
+    '[data-testid="coverage-detail-description"]',
+  );
+  expect(goal).not.toBeNull();
+  expect(description).not.toBeNull();
+  expect(goal!.compareDocumentPosition(description!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(goal!.parentElement!.className).toContain("sm:grid-cols-2");
+  const card = empty === "goal" ? goal! : description!;
+  expect(card.querySelector("p")!.textContent).toBe("—");
+  expect(card.querySelector("button")).toBeNull();
+});
+
 it("folds a description that is short in characters and long in lines", async () => {
   const list = ["one", "two", "three", "four", "five", "six"].join("\n");
   getContainer.mockResolvedValue({ ...CONTAINER, description: list });

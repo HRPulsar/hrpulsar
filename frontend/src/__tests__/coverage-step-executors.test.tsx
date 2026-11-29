@@ -29,7 +29,8 @@ const { CoverageTab } = await import("@/components/coverage/coverage-tab");
 
 const RANKED = [
   { employee_id: "e-1", name: "Anna Petrova", email: null, position_title: "Controller", match_percent: 100 },
-  { employee_id: "e-2", name: "Ivan Roe", email: null, position_title: null, match_percent: 50 },
+  // HRP-913: half of it confirmed, the rest only expected by the position.
+  { employee_id: "e-2", name: "Ivan Roe", email: null, position_title: null, match_percent: 50, expected: true },
   // Outside the reader's HR scope: offered, the percent not shown.
   { employee_id: "e-3", name: "Olga Berg", email: null, position_title: null, match_percent: null },
 ];
@@ -87,6 +88,9 @@ it("ranks the people with their match and saves several together", async () => {
   );
   expect(names).toEqual(["Anna Petrova", "Ivan Roe", "Olga Berg"]);
   expect(byId("coverage-modal-assign-option-e-1-aside")!.textContent).toBe("100% match");
+  expect(byId("coverage-modal-assign-option-e-2-aside")!.textContent).toBe(
+    "50% match · expected by the position",
+  );
   expect(byId("coverage-modal-assign-option-e-3-aside")).toBeNull();
   expect(checked("e-2")).toBe(true);
 

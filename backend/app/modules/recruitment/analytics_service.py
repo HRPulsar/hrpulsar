@@ -448,30 +448,30 @@ async def comparison_radar(
 
     base = await service.compare_candidates(db, tenant_id, vacancy_id, candidate_ids)
     competences = base.get("competences", [])
-    candidates = []
-    for cand in base.get("candidates", []):
-        scores = []
-        for comp in competences:
-            cell = None
-            for c in cand.get("cells", []) or []:
-                if str(c.get("competence_id")) == str(comp.get("id")):
-                    cell = c
-                    break
-            scores.append(
+    # HRP-774 review: the scores live on the competences' cells (the
+    # comparison shape), keyed by candidate. This used to look for
+    # per-candidate "cells" / "candidate_id" keys the comparison never
+    # had, so every radar score was empty.
+    cell_score = {
+        (str(cell["candidate_id"]), comp["competence_id"]): cell["score"]
+        for comp in competences
+        for cell in comp["cells"]
+    }
+    candidates = [
+        {
+            "candidate_id": cand["id"],
+            "name": cand.get("name"),
+            "scores": [
                 {
-                    "competence_id": comp.get("id"),
+                    "competence_id": comp["competence_id"],
                     "competence_name": comp.get("name"),
-                    "score": (cell or {}).get("ai_score")
-                    or (cell or {}).get("human_avg"),
+                    "score": cell_score.get((str(cand["id"]), comp["competence_id"])),
                 }
-            )
-        candidates.append(
-            {
-                "candidate_id": cand.get("candidate_id"),
-                "name": cand.get("name"),
-                "scores": scores,
-            }
-        )
+                for comp in competences
+            ],
+        }
+        for cand in base.get("candidates", [])
+    ]
 
     return {
         "vacancy_id": vacancy_id,

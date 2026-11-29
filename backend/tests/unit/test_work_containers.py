@@ -637,3 +637,26 @@ class TestRouter:
         accepted = await client.post(f"/api/work/containers/{container_id}/accept")
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["status"] == "active"
+
+
+# HRP-1229 (review): the goal is trimmed like the description, and a blank
+# one is no goal - the page shows its card with a dash either way, but a
+# goal of spaces and line breaks would read as filled everywhere else.
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [("  \n\n ", None), ("", None), ("  Close in five days\n", "Close in five days")],
+)
+def test_the_goal_is_trimmed_and_a_blank_one_is_none(given, stored):
+    base = {"type": "process", "title": "T", "description": "D"}
+    assert ContainerCreate(**base, goal=given).goal == stored
+    assert ContainerUpdate(goal=given).goal == stored
+
+
+@pytest.mark.asyncio
+async def test_a_blank_goal_clears_a_stored_one(db, tenant, user):
+    container = await _container(db, tenant, user, goal="Close in five days")
+    assert container.goal == "Close in five days"
+    updated = await service.update_container(
+        db, tenant.id, container.id, ContainerUpdate(goal=" \n "), user_id=user.id
+    )
+    assert updated.goal is None

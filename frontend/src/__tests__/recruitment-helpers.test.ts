@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  analysisFailureText,
   buildManualPayload,
   buildStagesPayload,
   manualPayloadValidationError,
@@ -363,5 +364,23 @@ describe("updateParsedResumeSection", () => {
         { name: "English ", level: "C2" },
       ]).languages,
     ).toEqual([{ name: "English", level: "C2" }]);
+  });
+});
+
+describe("analysisFailureText (HRP-992)", () => {
+  const t = (key: string) => `t:${key}`;
+
+  it("words a pre-check code from the reader's catalog", () => {
+    expect(analysisFailureText(t, "analysis_precheck_not_resume")).toBe(
+      "t:aiPrecheckNotResume",
+    );
+    expect(analysisFailureText(t, "analysis_precheck_transcript_unusable")).toBe(
+      "t:aiPrecheckTranscriptUnusable",
+    );
+  });
+
+  it("shows any other failure as stored, and nothing for none", () => {
+    expect(analysisFailureText(t, "Transcript missing")).toBe("Transcript missing");
+    expect(analysisFailureText(t, null)).toBeUndefined();
   });
 });

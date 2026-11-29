@@ -84,3 +84,28 @@ it("shows nothing for a vacancy from no process, or when the read fails", async 
   await render({ vacancyId: "v-2" });
   expect(byId("hire-need-origin")).toBeNull();
 });
+
+// HRP-1243: the line is what tells the demo's hire-need card that the
+// visitor reached a vacancy based on a process - and that they left it.
+it("tells the demo card a vacancy based on a process is open, and when it goes", async () => {
+  const { HIRE_NEED_VACANCY_EVENT } = await import("@/components/dashboard/demo-feedback-popup");
+  const heard: unknown[] = [];
+  const hear = (e: Event) => heard.push((e as CustomEvent).detail);
+  window.addEventListener(HIRE_NEED_VACANCY_EVENT, hear);
+  try {
+    vacancyOrigin.mockResolvedValue(null);
+    await render({ vacancyId: "v-1" });
+    act(() => root.unmount());
+    expect(heard).toEqual([]);
+
+    root = createRoot(container);
+    talentCardOrigin.mockResolvedValue(ORIGIN);
+    await render({ talentCardId: "tc-1" });
+    expect(heard).toEqual([true]);
+    act(() => root.unmount());
+    expect(heard).toEqual([true, false]);
+  } finally {
+    root = createRoot(container);
+    window.removeEventListener(HIRE_NEED_VACANCY_EVENT, hear);
+  }
+});

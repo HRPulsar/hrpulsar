@@ -25,6 +25,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from app.modules.demo.seed_data_profiles import PROFILE_COMPETENCES
+
 logger = logging.getLogger(__name__)
 
 
@@ -176,36 +178,7 @@ VACANCIES: list[dict] = [
             # surfaces every dimension Elena's interview was scored on
             # (ownership / mentorship would otherwise be silently dropped
             # because the matrix iterates ``profile.competences`` only).
-            "competences": [
-                {
-                    "id": "python-advanced",
-                    "name": "Python (advanced)",
-                    "must_have": True,
-                },
-                {
-                    "id": "distributed-systems",
-                    "name": "Distributed systems",
-                    "must_have": True,
-                },
-                {
-                    "id": "postgres-advanced",
-                    "name": "PostgreSQL (advanced)",
-                    "must_have": True,
-                },
-                {"id": "system-design", "name": "System design", "must_have": True},
-                {
-                    "id": "streaming",
-                    "name": "Streaming (Kafka/Kinesis)",
-                    "must_have": False,
-                },
-                {
-                    "id": "payments-domain",
-                    "name": "Payments domain",
-                    "must_have": False,
-                },
-                {"id": "ownership", "name": "Ownership", "must_have": False},
-                {"id": "mentorship", "name": "Mentorship", "must_have": False},
-            ],
+            "competences": PROFILE_COMPETENCES["senior-backend"],
             "soft_competences": [
                 "Written communication (ADRs, post-mortems)",
             ],
@@ -239,11 +212,7 @@ VACANCIES: list[dict] = [
             {"competence_key": "c-user-research", "skill_level_key": "sl-l2"},
         ],
         "profile": {
-            "competences": [
-                {"id": "product-design", "name": "Product design", "must_have": True},
-                {"id": "design-systems", "name": "Design systems", "must_have": True},
-                {"id": "user-research", "name": "User research", "must_have": True},
-            ],
+            "competences": PROFILE_COMPETENCES["product-designer"],
         },
     },
     {
@@ -271,14 +240,7 @@ VACANCIES: list[dict] = [
             {"competence_key": "c-cross-fn", "skill_level_key": "sl-l2"},
         ],
         "profile": {
-            "competences": [
-                {"id": "saas-cs", "name": "SaaS customer success", "must_have": True},
-                {
-                    "id": "enterprise-accounts",
-                    "name": "Enterprise accounts",
-                    "must_have": True,
-                },
-            ],
+            "competences": PROFILE_COMPETENCES["customer-success"],
         },
     },
 ]
@@ -401,7 +363,6 @@ def candidates() -> list[dict]:
             "years": 9,
             "linkedin": "linkedin.com/in/elenavolkova",
             "status": "offer",
-            "ai_score": 0.92,
             "ai_verdict": "recommended",
             "ai_summary": (
                 "Nine years of payments-infra experience, owned a non-trivial "
@@ -436,7 +397,6 @@ def candidates() -> list[dict]:
             "years": 3,
             "linkedin": "linkedin.com/in/priyashah",
             "status": "new",
-            "ai_score": 0.34,
             "ai_verdict": "not_recommended",
             "ai_summary": (
                 "Three years of experience overall, mostly small-team work, no "
@@ -457,7 +417,6 @@ def candidates() -> list[dict]:
             "current_position": "Senior Backend Engineer @ Adyen",
             "years": 7,
             "status": "interview",
-            "ai_score": 0.83,
             "ai_verdict": "needs_check",
             "ai_summary": (
                 "Direct payments-domain experience at Adyen with strong "
@@ -495,7 +454,6 @@ def candidates() -> list[dict]:
             # stage with no Interview row, which made her card show
             # "resume only" while she sat in the Interview column.
             "status": "screen",
-            "ai_score": 0.87,
             "ai_verdict": "recommended",
             "ai_summary": "Strong consumer travel design background, owns systems-thinking and research.",
             "ai_strength": "Built the booking design system at FlixBus from scratch.",
@@ -554,6 +512,15 @@ def candidates() -> list[dict]:
                         "synthesis to a researcher."
                     ),
                 },
+                {
+                    "competence_id": "recruiting-workflows",
+                    "score": None,
+                    "status": "insufficient",
+                    "reasoning": "Knows little about recruiting work yet and plans to sit with recruiters before designing.",
+                    "quotes": [
+                        "Honestly, very little. I would want to sit with two recruiters for a week before drawing anything."
+                    ],
+                },
             ],
             "blind_spots": [
                 {
@@ -595,7 +562,6 @@ def candidates() -> list[dict]:
             "current_position": "Product Designer @ Revolut",
             "years": 5,
             "status": "new",
-            "ai_score": 0.72,
             "ai_verdict": "needs_check",
             "ai_summary": "Capable designer with relevant enterprise context.",
             "ai_strength": "Has shipped payments-facing enterprise workflows.",
@@ -622,7 +588,7 @@ def candidates() -> list[dict]:
                 },
                 {
                     "competence_id": "design-systems",
-                    "score": 0.4,
+                    "score": None,
                     "status": "not_covered",
                     "reasoning": (
                         "Works to an existing design system; the resume shows "
@@ -635,8 +601,24 @@ def candidates() -> list[dict]:
                     "status": "not_covered",
                     "reasoning": "No research work anywhere on the resume.",
                 },
+                {
+                    "competence_id": "recruiting-workflows",
+                    "score": None,
+                    "status": "not_covered",
+                    "reasoning": "Nothing on the resume touches recruiting or HR products.",
+                },
             ],
             "blind_spots": [
+                {
+                    "competence_id": "recruiting-workflows",
+                    "human_score": None,
+                    "suggested_question": "Which hiring tool have you used as a candidate or interviewer, and what would you fix in it first?",
+                },
+                {
+                    "competence_id": "design-systems",
+                    "human_score": None,
+                    "suggested_question": "Have you added a component to the shared library yourself? How did it get accepted?",
+                },
                 {
                     "competence_id": "user-research",
                     "human_score": None,
@@ -657,7 +639,6 @@ def candidates() -> list[dict]:
             "current_position": "Senior CSM @ Gong",
             "years": 7,
             "status": "interview",
-            "ai_score": 0.90,
             "ai_verdict": "recommended",
             "ai_summary": "Top-of-funnel CS leader with measurable NRR impact.",
             "ai_strength": "Grew NRR from 108% to 124% at Gong over two years.",
@@ -696,6 +677,15 @@ def candidates() -> list[dict]:
                         "Carried eighteen enterprise accounts and the "
                         "retention number attached to them."
                     ),
+                },
+                {
+                    "competence_id": "cs-playbooks",
+                    "score": 0.75,
+                    "status": "assessed",
+                    "reasoning": "Would write the first playbook from the accounts already here rather than copy her last company's.",
+                    "quotes": [
+                        "That is the part I want. I would spend the first month on the twenty-five accounts we already have and write the playbook out of what I find, not out of what I did at Gong."
+                    ],
                 },
             ],
             "blind_spots": [
@@ -962,6 +952,13 @@ TOMAS_INTERVIEW_ANALYSIS: dict = {
         },
         {
             "competence_id": "mentorship",
+            "score": None,
+            "status": "not_covered",
+            "citations": [],
+            "reasoning": "Not assessed in this round.",
+        },
+        {
+            "competence_id": "streaming",
             "score": None,
             "status": "not_covered",
             "citations": [],
@@ -1575,6 +1572,29 @@ PRIYA_RESUME_ANALYSIS: dict = {
 # ---------------------------------------------------------------------------
 # Analysis payloads for the supporting funnels (HRP-726)
 # ---------------------------------------------------------------------------
+
+
+# HRP-1003 review: the candidates whose analysis is a payload of its own
+# rather than spec-authored ``competence_notes``.
+HEADLINE_ANALYSES: dict[str, dict] = {
+    "elena.volkova@example.com": ELENA_INTERVIEW_ANALYSIS,
+    "tomas.becker@example.com": TOMAS_INTERVIEW_ANALYSIS,
+    "priya.shah@example.com": PRIYA_RESUME_ANALYSIS,
+}
+
+
+def analysis_scores(spec: dict) -> list[float]:
+    """The per-competence scores a seeded analysis carries — what the
+    product aggregates into the candidate's AI score
+    (``aggregate_ai_score_sync``). The seed derives ``ai_score`` from these
+    instead of a number typed beside them, which drifted from the rows."""
+    payload = HEADLINE_ANALYSES.get(spec.get("email", ""))
+    rows = (
+        payload["competence_assessments"]
+        if payload is not None
+        else spec.get("competence_notes") or []
+    )
+    return [row["score"] for row in rows if row.get("score") is not None]
 
 
 def build_candidate_analysis(spec: dict) -> dict:

@@ -55,6 +55,9 @@ class TenantAISettings(BaseModel):
     )
 
     llm_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # HRP-1242: the provider the presets run on; null = the platform default.
+    # A stored llm_model still wins and carries its own provider.
+    llm_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     temperature: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.3, server_default="0.3"

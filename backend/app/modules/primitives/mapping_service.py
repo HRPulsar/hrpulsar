@@ -67,7 +67,9 @@ logger = logging.getLogger(__name__)
 # v7 (2026-09-29, HRP-961): the shared block carries the P6 answers - a
 # check whose point is the go or no-go, a negotiation that chooses the
 # concession.
-PROMPT_VERSION = "v2map.v7"
+# v8 (2026-11-27, HRP-913): the shared block reads requirements and
+# specifications as a document (P5), not the artifact built from them (P9).
+PROMPT_VERSION = "v2map.v8"
 TOP_LEVEL_TAG = "top level"
 BATCH_SIZE = 20
 MAX_INDICATORS = 10

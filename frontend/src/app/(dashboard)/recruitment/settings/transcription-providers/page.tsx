@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SecretInput } from "@/components/ui/secret-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -193,9 +194,8 @@ export default function STTProvidersPage() {
             </div>
             <div className="space-y-1">
               <Label htmlFor="stt-key">{t("llmApiKeyLabel")}</Label>
-              <Input
+              <SecretInput
                 id="stt-key"
-                type="password"
                 value={draft.api_key}
                 onChange={(e) =>
                   setDraft((d) => ({ ...d, api_key: e.target.value }))

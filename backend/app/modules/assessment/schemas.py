@@ -206,7 +206,9 @@ class CriteriaUpdate(BaseModel):
     criteria_type:
       - 'current_positions': resolved per employee at evaluation time, no extra params
       - 'target_position': specialization_id required; grade_id None means "all grades"
-      - 'competences': competences list with optional skill_level_id per item
+      - 'competences': competences list, each item with its minimum
+        skill_level_id (required since HRP-1171; ``None`` answers 400
+        ``assessment_competence_level_required``)
 
     passing_score: optional 0..100 threshold. For target_position+specific grade
     the default is pulled from grade_specializations.passing_score; otherwise

@@ -37,6 +37,7 @@ from app.modules.recruitment.models import Candidate, CandidateFile
 __all__ = [
     "candidate_ids_with_resume",
     "candidate_ids_with_resume_sync",
+    "latest_resume_text_sync",
     "load_parsed_resume",
     "load_parsed_resume_sync",
 ]
@@ -132,6 +133,20 @@ def _latest_resume_stmt(
         .order_by(CandidateFile.created_at.desc(), CandidateFile.id.desc())
         .limit(1)
     )
+
+
+def latest_resume_text_sync(
+    db: Session,
+    tenant_id: uuid.UUID | str,
+    candidate_id: uuid.UUID,
+) -> str | None:
+    """Extracted text of the resume ``load_parsed_resume_sync`` reads; None
+    for a resume entered by hand (HRP-992 pre-check)."""
+    return db.execute(
+        _latest_resume_stmt(tenant_id, candidate_id).with_only_columns(
+            CandidateFile.raw_text
+        )
+    ).scalar_one_or_none()
 
 
 def _mirror_stmt(

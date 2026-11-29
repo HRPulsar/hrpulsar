@@ -5,7 +5,9 @@ import { CircleHelp } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { useAuth } from "@/context/auth-context";
 import { submitFeedback, type FeedbackRating } from "@/lib/api/feedback";
+import { OPEN_DEMO_FEEDBACK_EVENT } from "@/components/dashboard/demo-feedback-popup";
 import { FeedbackRatingButtons } from "@/components/feedback-rating";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -19,9 +21,13 @@ import {
 
 /** "?" button in the app header: rate the product and leave a comment
  * (HRP-586). The submission reaches the team's chat channel; nothing is
- * stored in the workspace. */
+ * stored in the workspace. Inside a demo sandbox it opens the demo card
+ * instead (HRP-1130): a demo visitor is anonymous, and that card asks for
+ * the email this dialog has no field for. */
 export function FeedbackDialog() {
   const t = useTranslations("feedback");
+  const { user } = useAuth();
+  const isDemo = !!user?.tenant_is_demo;
   const [open, setOpen] = useState(false);
   const [rating, setRating] = useState<FeedbackRating | null>(null);
   const [message, setMessage] = useState("");
@@ -48,7 +54,11 @@ export function FeedbackDialog() {
         variant="ghost"
         size="icon-sm"
         aria-label={t("open")}
-        onClick={() => setOpen(true)}
+        onClick={() =>
+          isDemo
+            ? window.dispatchEvent(new Event(OPEN_DEMO_FEEDBACK_EVENT))
+            : setOpen(true)
+        }
         data-testid="header-btn-feedback"
       >
         <CircleHelp className="h-4 w-4" />

@@ -664,3 +664,66 @@ async def test_populate_tenant_secondary_stops_after_competences(
     assert await _count(db, PDP, PDP.tenant_id == T) == 0
     assert await _count(db, MassExam, MassExam.tenant_id == T) == 0
     assert await _count(db, TalentCard, TalentCard.tenant_id == T) == 0
+
+
+@pytest.mark.asyncio
+async def test_fetch_ref_data_takes_the_live_origin_default_scale(
+    db: AsyncSession,
+    system_roles,
+    default_answer_scale,
+    assessment_statuses,
+    assessment_types,
+):
+    """``fetch_ref_data`` reads the row the partial unique index guards —
+    the live origin default — not every row flagged ``is_default``: a
+    soft-deleted flagged row beside it made ``scalar_one_or_none()`` raise
+    MultipleResultsFound (HRP-1171 gate review)."""
+    from app.core.seed import fetch_ref_data
+    from app.modules.assessment.models import AnswerScale
+
+    retired = AnswerScale(
+        title=f"Retired default {uuid.uuid4().hex[:6]}",
+        tenant_id=None,
+        is_default=True,
+        deleted_at=datetime.now(UTC),
+    )
+    db.add(retired)
+    await db.commit()
+    try:
+        ref = await fetch_ref_data(db)
+        assert ref["default_scale"].id == default_answer_scale.id
+    finally:
+        # No flagged leftover for later files in the process.
+        retired.is_default = False
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_fetch_ref_data_takes_origin_skill_levels_only(
+    db: AsyncSession,
+    tenant,
+    system_roles,
+    skill_levels,
+    default_answer_scale,
+    assessment_statuses,
+    assessment_types,
+):
+    """A tenant's own level titled like an origin one must not stand in for
+    it: the map is keyed by title, and populate_tenant binds the new
+    tenant's competences and talent cards to ``Basic`` / ``Intermediate`` /
+    ``Advanced`` from it (HRP-1171 gate review)."""
+    from app.core.seed import fetch_ref_data
+    from app.modules.competence.models import SkillLevel
+
+    foreign = SkillLevel(tenant_id=tenant.id, title="Advanced", sort_index=99)
+    db.add(foreign)
+    await db.commit()
+    try:
+        ref = await fetch_ref_data(db)
+        for title in ("Basic", "Intermediate", "Advanced"):
+            assert ref["skill_levels"][title].tenant_id is None, title
+        assert all(sl.tenant_id is None for sl in ref["skill_levels"].values())
+    finally:
+        # Tests that pick "any level with this sort index" must not meet it.
+        await db.delete(foreign)
+        await db.commit()

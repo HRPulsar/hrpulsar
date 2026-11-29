@@ -2,7 +2,7 @@
 
 One async function per provider, each returning ``[{model_id, label}]``.
 Called by the daily ``refresh_model_catalog_task`` for every provider with
-a configured platform key (``providers.global_key``). Failures propagate to
+platform credentials (``providers.has_platform_credentials``). Failures propagate to
 the task, which try/excepts per provider so one provider outage never
 touches the others' catalog rows.
 
@@ -134,11 +134,12 @@ DISCOVERERS: dict[str, Callable[[str], Awaitable[list[dict[str, str]]]]] = {
 
 
 def discoverable_providers() -> list[tuple[str, str]]:
-    """(provider, api_key) pairs for providers with a configured global key.
+    """(provider, api_key) pairs for providers with platform credentials.
 
     Iterates the provider registry (single source of truth) — providers
     without a discovery adapter (local OpenAI-compatible servers) or
-    without a configured global key are skipped.
+    without platform credentials are skipped. Anthropic on Claude Platform
+    on AWS has no key: its "" makes ``_get_anthropic`` sign with AWS.
     """
     from app.modules.ai import providers
 
@@ -146,9 +147,8 @@ def discoverable_providers() -> list[tuple[str, str]]:
     for name in providers.PROVIDERS:
         if name not in DISCOVERERS:
             continue
-        key = providers.global_key(name)
-        if key:
-            out.append((name, key))
+        if providers.has_platform_credentials(name):
+            out.append((name, providers.global_key(name) or ""))
     return out
 
 

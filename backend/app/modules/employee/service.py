@@ -1500,7 +1500,7 @@ def _we_to_read(we: WorkExperience) -> dict:
     d["competences"] = _competence_refs(we.competence_links)
     d["division_name"] = we.division.name if we.division else None
     d["position_title"] = we.position.title if we.position else d.get("title")
-    d["duration"] = compute_duration(we.start_date, we.end_date)
+    d["duration_parts"] = compute_duration(we.start_date, we.end_date)
     return d
 
 

@@ -9,8 +9,9 @@
 // doesn't treat the icon as a re-select. We can't easily mount the full
 // page under vitest (no jsdom), so we pin the rule by source-grep.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createTranslator } from "next-intl";
 import { describe, expect, it } from "vitest";
 
 const SOURCE = readFileSync(
@@ -44,5 +45,40 @@ describe("Change status modal — Manual forbidden hint (HRP-192 REDO)", () => {
     expect(SOURCE).toMatch(/TooltipContent>\{tooltip\}<\/TooltipContent/);
     expect(SOURCE).toMatch(/onPointerDown=\{\(e\) => e\.stopPropagation\(\)\}/);
     expect(SOURCE).toMatch(/onClick=\{\(e\) => e\.stopPropagation\(\)\}/);
+  });
+});
+
+// HRP-1149: Single employee's Create stays inactive until both a title and an
+// employee are set, and the inactive button says which one is missing.
+describe("Create assessment - Single employee needs a title and an employee (HRP-1149)", () => {
+  it("derives the missing part from the trimmed title and the picked employee", () => {
+    expect(SOURCE).toContain(
+      'const createSingleMissing = !form.title.trim()\n    ? form.employee_id ? "title" : "both"\n    : form.employee_id ? null : "employee";',
+    );
+  });
+
+  it("renders a disabled Create with the reason while something is missing", () => {
+    const blocked = SOURCE.slice(SOURCE.indexOf("{createSingleMissing ? ("));
+    const enabled = blocked.indexOf(") : (");
+    const branch = blocked.slice(0, enabled);
+    expect(branch).toMatch(/<Button\s+disabled\s/);
+    expect(branch).toContain('data-testid="assessments-modal-create-btn-submit"');
+    expect(branch).toContain('data-testid="assessments-modal-create-btn-submit-hint"');
+    expect(branch).toContain('t("createSingleMissing", { missing: createSingleMissing })');
+    expect(branch).not.toContain("onClick={handleCreateSingle}");
+    expect(blocked.slice(enabled, enabled + 300)).toContain("onClick={handleCreateSingle}");
+  });
+
+  it("words every missing part in every catalog", () => {
+    const dir = resolve(__dirname, "../../messages");
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const messages = JSON.parse(readFileSync(resolve(dir, file), "utf8"));
+      const t = createTranslator({ locale: file.replace(".json", ""), messages, namespace: "assessments" }) as unknown as (
+        key: string,
+        values: { missing: string },
+      ) => string;
+      const texts = ["title", "employee", "both"].map((missing) => t("createSingleMissing", { missing }));
+      expect(new Set(texts).size, file).toBe(3);
+    }
   });
 });

@@ -16,6 +16,6 @@ export const EE_LOCALE_LABELS: Record<string, string> = {};
 export const EE_CATALOGS: Record<string, () => Promise<{ default: unknown }>> =
   {};
 
-/** AI content languages enterprise deployments offer on top of the core
- * set, merged into CONTENT_LANGUAGES in src/lib/api/ai-settings.ts. */
+/** AI content languages an enterprise deployment may offer on top of the
+ * core set, merged by getContentLanguages() in src/lib/api/ai-settings.ts. */
 export const EE_CONTENT_LANGUAGES: readonly string[] = [];

@@ -28,9 +28,15 @@ async def fetch_ref_data(db):
     types_q = (await db.execute(select(AssessmentType))).scalars().all()
     type_map = {t.code: t for t in types_q}
 
+    # The live origin default — the row the partial unique index guards, so
+    # at most one; a soft-deleted or tenant row flagged is_default is not it.
     default_scale = (
         await db.execute(
-            select(AnswerScale).where(AnswerScale.is_default == True)  # noqa: E712
+            select(AnswerScale).where(
+                AnswerScale.is_default.is_(True),
+                AnswerScale.tenant_id.is_(None),
+                AnswerScale.deleted_at.is_(None),
+            )
         )
     ).scalar_one_or_none()
 
@@ -76,8 +82,17 @@ async def fetch_ref_data(db):
     specializations = {d.title: d for d in dict_items_q if d.type == "specialization"}
     comp_types = {d.title: d for d in dict_items_q if d.type == "competence_type"}
 
+    # Origin levels only: keyed by title, a tenant's own "Advanced" would
+    # otherwise win and the new tenant's competences and talent cards would
+    # point at another tenant's level.
     skill_levels_q = (
-        (await db.execute(select(SkillLevel).order_by(SkillLevel.sort_index)))
+        (
+            await db.execute(
+                select(SkillLevel)
+                .where(SkillLevel.tenant_id.is_(None))
+                .order_by(SkillLevel.sort_index)
+            )
+        )
         .scalars()
         .all()
     )

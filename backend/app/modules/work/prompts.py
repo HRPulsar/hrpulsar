@@ -52,7 +52,9 @@ from app.modules.work._examples import EXAMPLES
 from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
 
 # Bumped on every change of this text; stamped on each session row.
-PROMPT_VERSION = "v2work.v11"
+# v12 (HRP-913): requirements and specifications are a document (P5), not
+# the artifact built from them (P9) - the shared conventions block.
+PROMPT_VERSION = "v2work.v12"
 
 # HRP-1239: follows the tenant's language directive on the first call - the
 # one that writes prose - so "the language named above" is the directive's.

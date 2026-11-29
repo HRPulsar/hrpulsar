@@ -69,7 +69,18 @@ Description = Annotated[
 ]
 
 
+def _blank_to_none(value: Any) -> Any:
+    """HRP-1229: the goal is trimmed like the description, and an empty or
+    blank one is no goal - stored as null, so every reader sees "no goal"
+    rather than a goal of spaces and line breaks."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
 class ContainerCreate(BaseModel):
+    _goal = field_validator("goal", mode="before")(_blank_to_none)
+
     type: ContainerType
     title: Title
     description: Description
@@ -91,6 +102,8 @@ class ContainerUpdate(BaseModel):
     _reject_null = field_validator(
         "title", "description", "status", "gap_default_label", mode="before"
     )(_not_null)
+    # A blank goal clears it, as an explicit null does.
+    _goal = field_validator("goal", mode="before")(_blank_to_none)
 
     title: Title | None = None
     description: Description | None = None
@@ -185,15 +198,18 @@ class ContainerAccessRead(BaseModel):
 
 class StepPersonRead(BaseModel):
     """HRP-1197: an active employee as a candidate executor of one step.
-    ``match_percent`` - the share of the step's capabilities the person
-    holds, by the coverage match's own data; None for a person outside the
-    reader's HR scope, since it is read off their assessments."""
+    ``match_percent`` - the share of the step's capabilities the person's
+    completed assessments confirm, the coverage match's own rule (HRP-913);
+    ``expected`` - the grade matrix of their position expects a capability
+    no assessment confirmed. None / False for a person outside the reader's
+    HR scope, since both are read off their assessments and grade."""
 
     employee_id: uuid.UUID
     name: str
     email: str | None
     position_title: str | None
     match_percent: int | None
+    expected: bool = False
 
 
 class ProcessPersonRead(BaseModel):
@@ -400,11 +416,12 @@ class SessionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     # ``params`` is the run's own bookkeeping; the price pinned for the
-    # charge is ours, not something a reader of a breakdown is shown.
+    # charge and the tokens the run spent (HRP-950) are ours, not something
+    # a reader of a breakdown is shown.
     @field_validator("params", mode="after")
     @classmethod
     def _without_cost(cls, params: dict) -> dict:
-        return {k: v for k, v in params.items() if k != "cost"}
+        return {k: v for k, v in params.items() if k not in ("cost", "tokens")}
 
     id: uuid.UUID
     tenant_id: uuid.UUID
@@ -439,8 +456,9 @@ class ApplyResult(BaseModel):
 
 Verdict = Literal["agent", "human", "gap", "out_of_scope", "unclassified"]
 # ``assigned`` (HRP-809): named on the step by the company, whatever the
-# match says.
-HumanLabel = Literal["assessed", "expected", "assigned"]
+# match says. HRP-913: a match is always ``assessed`` - a code only expected
+# by the grade of the position matches nobody.
+HumanLabel = Literal["assessed", "assigned"]
 # W6 (§5.3): how well an agent does the step - the weakest capability's
 # verdict. Same four values as ``Primitive.ai_verdict``.
 Quality = Literal["no", "draft", "strong", "better_than_human"]
@@ -499,6 +517,13 @@ class CoverageHuman(BaseModel):
     # Empty for an assigned executor: the company named them, nothing matched.
     passing_score: int | None = None
     grounds: list[CoverageGround] = []
+    # HRP-913, a candidate of the match only: the mean assessed percent
+    # behind the step's capabilities; the steps assigned to the person in
+    # every process not archived, and the steps of this one matched to them
+    # alone.
+    score: int | None = None
+    load_assigned: int | None = None
+    load_matched: int | None = None
 
 
 class CoveragePerson(BaseModel):
@@ -535,9 +560,15 @@ class CoverageStep(BaseModel):
     verdict: Verdict
     agent: CoverageAgent | None
     # The assigned executor first among ``executors``, or the person the
-    # match found; ``human_backup`` - the match behind an agent.
+    # match found when it found one; ``human_backup`` - the match behind an
+    # agent.
     human: CoverageHuman | None
     human_backup: bool
+    # HRP-913: the first CANDIDATES_SHOWN the match found, in the executor
+    # picker's order, and how many it found; empty on a step people are
+    # assigned to.
+    candidates: list[CoverageHuman] = []
+    candidates_count: int = 0
     # HRP-1197: everyone the company named to do the step, by name.
     executors: list[CoverageHuman] = []
     # HRP-809: who checks and signs the step, and whether the step asks for
@@ -653,8 +684,11 @@ class GapRead(BaseModel):
     # The newest hire need that still points at a vacancy or a card, if any.
     hire_need: GapHireNeed | None
     # HRP-1198: on an ``unassigned`` row, the person the match found - None
-    # where nobody matched for this reader (HR scope, as on the coverage).
+    # where nobody matched for this reader (HR scope, as on the coverage),
+    # or where several did (HRP-913): they are ``candidates``.
     human: CoverageHuman | None = None
+    candidates: list[CoverageHuman] = []
+    candidates_count: int = 0
 
 
 # --- Hire needs (HRP-759) ----------------------------------------------------

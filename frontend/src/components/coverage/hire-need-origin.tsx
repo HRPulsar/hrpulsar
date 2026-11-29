@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { HIRE_NEED_VACANCY_EVENT } from "@/components/dashboard/demo-feedback-popup";
 import { type HireNeedOrigin, workApi } from "@/lib/api/work";
 
 export function HireNeedOriginLine({
@@ -26,6 +27,11 @@ export function HireNeedOriginLine({
 
   useEffect(() => {
     let live = true;
+    // HRP-1243: the demo's hire-need card asks here, on the vacancy, and
+    // hears when the vacancy is left again.
+    let told = false;
+    const tell = (here: boolean) =>
+      window.dispatchEvent(new CustomEvent(HIRE_NEED_VACANCY_EVENT, { detail: here }));
     const ask = vacancyId
       ? workApi.vacancyOrigin(vacancyId)
       : talentCardId
@@ -33,9 +39,19 @@ export function HireNeedOriginLine({
         : Promise.resolve(null);
     // A line that fails to load is a line not shown: the page is the
     // vacancy's or the card's, not this one's.
-    ask.then((found) => live && setOrigin(found)).catch(() => {});
+    ask
+      .then((found) => {
+        if (!live) return;
+        setOrigin(found);
+        if (found) {
+          told = true;
+          tell(true);
+        }
+      })
+      .catch(() => {});
     return () => {
       live = false;
+      if (told) tell(false);
     };
   }, [vacancyId, talentCardId]);
 

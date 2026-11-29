@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import {
   aiSettingsApi,
-  CONTENT_LANGUAGES,
+  getContentLanguages,
   type ContentLanguage,
 } from "@/lib/api/ai-settings";
 import { getBrandName } from "@/lib/brand";
@@ -82,13 +82,14 @@ export default function OnboardingPage() {
   // Step 0: Language — two independent settings (see I18N plan): the
   // interface locale (tenant default) and the AI content language.
   const availableLocales = getAvailableLocales();
+  const contentLanguages = getContentLanguages();
   const initialUiLocale = user?.tenant_default_locale || getDefaultLocale();
   const [uiLocale, setUiLocale] = useState(initialUiLocale);
   const [contentLanguage, setContentLanguage] = useState<ContentLanguage>(
     // Pre-select the workspace language when the AI can generate in it —
     // a German-first deployment should not default AI output to English.
     // The save handler PATCHes only a non-"en" (= non-default) choice.
-    CONTENT_LANGUAGES.includes(initialUiLocale as ContentLanguage)
+    contentLanguages.includes(initialUiLocale as ContentLanguage)
       ? (initialUiLocale as ContentLanguage)
       : "en",
   );
@@ -383,7 +384,7 @@ export default function OnboardingPage() {
                     <SelectValue>{localeLabel(contentLanguage)}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {CONTENT_LANGUAGES.map((lang) => (
+                    {contentLanguages.map((lang) => (
                       <SelectItem key={lang} value={lang}>
                         {localeLabel(lang)}
                       </SelectItem>

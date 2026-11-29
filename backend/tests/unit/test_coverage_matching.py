@@ -521,9 +521,17 @@ class TestHumanLayer:
                     "codes": ["P1"],
                 }
             ],
+            # HRP-913: a backup behind an agent is not a step on the person.
+            "score": 90,
+            "load_assigned": 0,
+            "load_matched": 0,
         }
+        assert row["candidates"] == [row["human"]]
 
-    async def test_assessed_beats_expected_beats_gap(self, db, tenant, user, seeded):
+    async def test_only_an_assessment_matches(self, db, tenant, user, seeded):
+        """HRP-913 (decision 27.11): a capability only expected by the grade
+        matrix of the position names nobody - the step is a gap, as if no
+        one held it; a passed assessment names the person."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P6"])
         comp = await _competence(db, tenant.id, ["P6"])
@@ -531,17 +539,129 @@ class TestHumanLayer:
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["verdict"] == "gap"
         assert row["human"] is None
-        # The matrix expects it of the position: expected.
+        # The matrix expects it of the position: still a gap.
         pos = await _position_expecting(db, tenant, comp)
         emp = await _employee(db, tenant, position=pos)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["verdict"] == "human"
-        assert row["human"]["label"] == "expected"
-        assert row["human"]["employee_id"] == emp.id
+        assert row["verdict"] == "gap"
+        assert row["human"] is None
+        assert row["candidates"] == []
         # A passed assessment: assessed.
         await _done(db, tenant, emp, comp, 80)
         row, _ = await _row(db, tenant, c, step["id"])
+        assert row["verdict"] == "human"
         assert row["human"]["label"] == "assessed"
+        assert row["human"]["employee_id"] == emp.id
+
+    async def test_several_equals_are_listed_not_one_by_name(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-913: two people confirmed on the step - none is named, both
+        are candidates in the executor picker's order, each with the mean
+        assessed score behind the step's codes and their load: the steps
+        assigned to them in every process not archived, and the steps of
+        this one matched to them alone."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P6", "P7"])
+        judge = await _competence(db, tenant.id, ["P6"])
+        talk = await _competence(db, tenant.id, ["P7"])
+        alpha = await _employee(db, tenant, last_name="Alpha")
+        beta = await _employee(db, tenant, last_name="Beta")
+        for emp, scores in ((alpha, (80, 90)), (beta, (95, 96))):
+            await _done(db, tenant, emp, judge, scores[0])
+            await _done(db, tenant, emp, talk, scores[1])
+        # Beta's load: assigned to one step, the only match on another; the
+        # backup behind an agent on a third is not on her.
+        assigned = await _step(db, tenant, c, ["P6"])
+        await _assign(db, tenant, assigned, executor_employee_ids=[beta.id])
+        meet = await _competence(db, tenant.id, ["P8"])
+        await _done(db, tenant, beta, meet, 90)
+        alone = await _step(db, tenant, c, ["P8"])
+        draft = await _competence(db, tenant.id, ["P1"])
+        await _done(db, tenant, beta, draft, 90)
+        backup = await _step(db, tenant, c, ["P1"])
+        # Review 27.11: assignments count in every process, an archived one
+        # aside.
+        other = await _container(db, tenant, user)
+        await _assign(
+            db,
+            tenant,
+            await _step(db, tenant, other, ["P6"]),
+            executor_employee_ids=[beta.id],
+        )
+        archived = await _container(db, tenant, user)
+        await _assign(
+            db,
+            tenant,
+            await _step(db, tenant, archived, ["P6"]),
+            executor_employee_ids=[alpha.id],
+        )
+        archived.status = "archived"
+        await db.commit()
+        row, result = await _row(db, tenant, c, step["id"])
+        assert row["verdict"] == "human"
+        assert row["human"] is None
+        assert row["candidates_count"] == 2
+        assert [p["employee_id"] for p in row["candidates"]] == [alpha.id, beta.id]
+        assert [p["score"] for p in row["candidates"]] == [85, 96]
+        assert [(p["load_assigned"], p["load_matched"]) for p in row["candidates"]] == [
+            (0, 0),
+            (2, 1),
+        ]
+        by_id = {r["step_id"]: r for r in result["steps"]}
+        assert by_id[alone["id"]]["human"]["employee_id"] == beta.id
+        assert by_id[backup["id"]]["verdict"] == "agent"
+        assert by_id[backup["id"]]["human_backup"] is True
+        # One candidate is named, as before.
+        await _done(db, tenant, alpha, talk, 40, days_ago=0)
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["human"]["employee_id"] == beta.id
+        assert [p["employee_id"] for p in row["candidates"]] == [beta.id]
+
+    async def test_load_counts_the_processes_the_reader_may_open(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-913 (review 27.11, N3): assigned steps in a process closed to
+        the reader are not theirs to count - two in an open process and
+        three in a closed one read as 2 without access and 5 with it."""
+        from app.modules.work.access import Actor, visible
+
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P6"])
+        sub = await _employee(db, tenant, last_name="Sub")
+        await _done(db, tenant, sub, await _competence(db, tenant.id, ["P6"]), 90)
+        open_ = await _container(db, tenant, user)
+        open_.visibility = "company"
+        closed = await _container(db, tenant, user)  # restricted by default
+        for container, n in ((open_, 2), (closed, 3)):
+            for _ in range(n):
+                await _assign(
+                    db,
+                    tenant,
+                    await _step(db, tenant, container, ["P6"]),
+                    executor_employee_ids=[sub.id],
+                )
+        await db.commit()
+        # A reader who is an employee: ``visible`` then asks about the steps
+        # they do, and that subquery must correlate to the container only.
+        reader_emp = await _employee(db, tenant, last_name="Reader")
+
+        def reader(manage: bool) -> Actor:
+            return Actor(
+                user_id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                manage=manage,
+                role_codes=("employee",),
+                employee_id=reader_emp.id,
+                position_id=None,
+            )
+
+        for manage, steps in ((False, 2), (True, 5)):
+            result = await coverage.compute(
+                db, tenant.id, c.id, readable=visible(reader(manage))
+            )
+            row = next(r for r in result["steps"] if r["step_id"] == step["id"])
+            assert row["candidates"][0]["load_assigned"] == steps, manage
 
     async def test_origin_competences_count_for_the_tenant(
         self, db, tenant, user, seeded, origin_competence
@@ -566,9 +686,11 @@ class TestHumanLayer:
         comp = await _competence(db, tenant.id, ["P6"])
         strict = await _position_expecting(db, tenant, comp, passing_score=90)
         emp = await _employee(db, tenant, position=strict)
+        await _done(db, tenant, emp, comp, 90, days_ago=30)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["human"]["label"] == "expected"
-        await _done(db, tenant, emp, comp, 80)
+        assert row["human"]["label"] == "assessed"
+        assert row["human"]["passing_score"] == 90
+        await _done(db, tenant, emp, comp, 80, days_ago=1)
         row, _ = await _row(db, tenant, c, step["id"])
         # 80 < 90: the assessment does not confirm the competence, and a
         # measured failure withdraws what the grade matrix expected.
@@ -639,9 +761,10 @@ class TestHumanLayer:
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["human"]["name"] == "Jane Two"
 
-    async def test_mixed_labels_report_expected(self, db, tenant, user, seeded):
-        """One code assessed, the other only expected: the person covers the
-        step, but the weaker label is what the COO sees."""
+    async def test_a_half_confirmed_step_is_no_match(self, db, tenant, user, seeded):
+        """HRP-913: one code assessed, the other only expected by the
+        position - the step is not confirmed as a whole, so nobody is named
+        and the step is a gap, as for a person matched by the grade alone."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P6", "P7"])
         judge = await _competence(db, tenant.id, ["P6"])
@@ -650,8 +773,8 @@ class TestHumanLayer:
         emp = await _employee(db, tenant, position=pos)
         await _done(db, tenant, emp, judge, 90)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["verdict"] == "human"
-        assert row["human"]["label"] == "expected"
+        assert row["verdict"] == "gap"
+        assert row["candidates"] == []
 
     async def test_terminated_employee_and_agent_only_competence_are_ignored(
         self, db, tenant, user, seeded
@@ -1227,3 +1350,52 @@ class TestRoutes:
         res = await auth_client.get(f"/api/work/containers/{uuid.uuid4()}/coverage")
         assert res.status_code == 404
 
+
+def test_redaction_keeps_the_candidates_the_reader_may_see():
+    """HRP-913: a reader's HR scope cuts the candidates like the named
+    match - the one left visible is named, none left means no backup."""
+    a, b = uuid.uuid4(), uuid.uuid4()
+
+    def rows():
+        people = [{"employee_id": e, "label": "assessed"} for e in (a, b)]
+        return {
+            "steps": [
+                {
+                    "executors": [],
+                    "candidates": people,
+                    "human": None,
+                    "human_backup": True,
+                }
+            ]
+        }
+
+    [row] = coverage.redact_people(rows(), visible={a})["steps"]
+    assert [p["employee_id"] for p in row["candidates"]] == [a]
+    assert row["candidates_count"] == 1
+    assert row["human"]["employee_id"] == a
+    assert row["human_backup"] is True
+    [row] = coverage.redact_people(rows(), visible=set())["steps"]
+    assert row["candidates"] == [] and row["human"] is None
+    assert row["candidates_count"] == 0
+    assert row["human_backup"] is False
+
+
+def test_a_long_candidate_list_is_counted_and_cut():
+    """HRP-913 (review): the response carries the count and the first
+    CANDIDATES_SHOWN in full, for a reader without a scope limit too."""
+    people = [
+        {"employee_id": uuid.uuid4()} for _ in range(coverage.CANDIDATES_SHOWN + 3)
+    ]
+    result = {
+        "steps": [
+            {
+                "executors": [],
+                "candidates": list(people),
+                "human": None,
+                "human_backup": False,
+            }
+        ]
+    }
+    [row] = coverage.redact_people(result, visible=None)["steps"]
+    assert row["candidates_count"] == coverage.CANDIDATES_SHOWN + 3
+    assert row["candidates"] == people[: coverage.CANDIDATES_SHOWN]

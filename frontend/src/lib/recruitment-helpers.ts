@@ -417,3 +417,22 @@ export function joinLocalDateTime(
  * as a real ``#`` anchor target.
  */
 export const CANDIDATE_INTERVIEWS_ANCHOR_ID = "candidate-interviews";
+
+/** HRP-992: the code a pre-check gate stopped an analysis with (stored on
+ * the run and the interview) → key in the `recruitment` catalog, so the
+ * reason reads in the viewer's language. Any other failure text is shown
+ * as stored. */
+const PRECHECK_REASON_KEYS: Record<string, string> = {
+  analysis_precheck_not_resume: "aiPrecheckNotResume",
+  analysis_precheck_transcript_unusable: "aiPrecheckTranscriptUnusable",
+  analysis_precheck_wrong_language: "aiPrecheckWrongLanguage",
+};
+
+export function analysisFailureText(
+  t: (key: string) => string,
+  error: string | null | undefined,
+): string | undefined {
+  if (!error) return undefined;
+  const key = PRECHECK_REASON_KEYS[error];
+  return key ? t(key) : error;
+}

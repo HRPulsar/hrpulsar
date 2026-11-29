@@ -237,6 +237,32 @@ describe("credit warning threshold cache (M22d)", () => {
     expect(await mod.fetchThreshold()).toBe(25);
   });
 
+  // HRP-1187: a read in flight when the balance is dropped must not write
+  // its older number over the newer one.
+  it("keeps a read started before an invalidation out of the cache", async () => {
+    const answers: Array<(threshold: number) => void> = [];
+    const fetchMock = vi.fn(
+      (url: string) =>
+        new Promise((resolve) =>
+          answers.push((threshold) =>
+            resolve({ ok: true, url, json: async () => ({ credit_warning_threshold: threshold }) }),
+          ),
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mod = await import("../hooks/use-cost-confirmation");
+    const early = mod.fetchCreditBalance();
+    mod.invalidateCreditBalanceCache();
+    const late = mod.fetchCreditBalance();
+    answers[1](25);
+    await late;
+    answers[0](10);
+    await early;
+    expect(await mod.fetchThreshold()).toBe(25);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("reports 0 (billing disabled) when /billing/credits is not mounted", async () => {
     vi.stubGlobal(
       "fetch",

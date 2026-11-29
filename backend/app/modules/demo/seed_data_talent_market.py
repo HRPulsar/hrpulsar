@@ -88,8 +88,8 @@ TALENT_CARDS: list[dict] = [
             {"description": "Comfortable owning the on-call rotation playbook", "min_years": None},
         ],
         "candidates": [
-            {"employee_index": 1, "status": "matched", "match_score": 84},  # Bella Martins
-            {"employee_index": 2, "status": "matched", "match_score": 78},  # Anna Rising
+            {"employee_index": 1, "status": "matched", "match_score": 83},  # Bella Martins
+            {"employee_index": 2, "status": "matched", "match_score": 77},  # Anna Rising
             {"employee_index": 8, "status": "not_matched", "match_score": 73},  # Ivan Petrov
         ],
     },
@@ -137,10 +137,19 @@ TALENT_CARDS: list[dict] = [
         # nothing in ``_auto_populate_candidates`` excludes a division head
         # from a card in their own division. Dropping her from the fixture
         # would only make the seed disagree with the product (HRP-664).
+        # She has not reacted, though (HRP-1131): she heads the division, so
+        # Will Gapp's plan request goes to her, and a head who competes on
+        # the card is fenced off its rivals' letters (HRP-971) — the request
+        # would find no manager at all.
         "candidates": [
             {"employee_index": 35, "status": "matched", "match_score": 90},  # Sean Best
-            {"employee_index": 33, "status": "matched", "match_score": 88},  # Hannah Adler
-            {"employee_index": 38, "status": "not_matched", "match_score": 64},  # Will Gapp
+            {  # Hannah Adler
+                "employee_index": 33,
+                "status": "matched",
+                "match_score": 88,
+                "reacted": False,
+            },
+            {"employee_index": 38, "status": "not_matched", "match_score": 65},  # Will Gapp
             {"employee_index": 19, "status": "not_matched", "match_score": 42},  # Kate Highmore
         ],
     },

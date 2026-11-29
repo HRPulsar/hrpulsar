@@ -304,3 +304,65 @@ class TestCompareDivergenceAndFallback:
         # AI fallback is suppressed for hiring_manager: cell stays missing.
         assert python_row["cells"][0]["score"] is None
         assert python_row["cells"][0]["source"] == "missing"
+
+
+class TestManagerRoundScores:
+    async def test_round_scores_reach_the_comparison_and_the_radar(
+        self, db: AsyncSession, tenant, user
+    ) -> None:
+        """HRP-774 review: a candidate the manager scored in a Manager
+        assessments round (not in Canvas) showed no manager score on the
+        comparison and the radar, while the matrix showed it."""
+        from app.modules.recruitment import analytics_service
+        from app.modules.recruitment import manager_assessment_service as mas
+        from app.modules.recruitment.manager_assessment_schemas import (
+            CompetenceScoreIn,
+            RoundCreate,
+        )
+
+        ctx = await _setup_vacancy_with_candidates(db, tenant, user, 1)
+        vacancy_id = uuid.UUID(str(ctx["vacancy"]["id"]))
+        cv_id = uuid.UUID(str(ctx["cv_links"][0]["id"]))
+        cand_id = uuid.UUID(str(ctx["candidates"][0]["id"]))
+        python_id = normalize_competence_id("python-skills")
+        rnd = await mas.create_round(
+            db, tenant.id, user.id, cv_id, RoundCreate(type="interview")
+        )
+        round_id = uuid.UUID(str(rnd["id"]))
+        sheet = await mas.get_or_create_assessment(
+            db, tenant.id, round_id, evaluator_user_id=user.id
+        )
+        await mas.set_competence_score(
+            db,
+            tenant.id,
+            user.id,
+            sheet.id,
+            python_id,
+            CompetenceScoreIn(score_value=3),
+        )
+        await mas.apply_round_action(db, tenant.id, user.id, round_id, "complete")
+
+        result = await service.compare_candidates(db, tenant.id, vacancy_id, [cand_id])
+        python_row = next(
+            row
+            for row in result["competences"]
+            if row["competence_id"] == str(python_id)
+        )
+        assert python_row["cells"][0]["score"] == 3.0
+        assert python_row["cells"][0]["source"] == "human"
+        matrix = await service.get_assessment_matrix(db, tenant.id, vacancy_id)
+        matrix_cell = next(
+            c
+            for c in matrix["candidates"][0]["cells"]
+            if str(c["competence_id"]) == str(python_id)
+        )
+        assert matrix_cell["manager_score"] == 3.0
+
+        radar = await analytics_service.comparison_radar(
+            db, tenant.id, vacancy_id, [cand_id]
+        )
+        assert radar["candidates"][0]["candidate_id"] == cand_id
+        scores = {
+            s["competence_id"]: s["score"] for s in radar["candidates"][0]["scores"]
+        }
+        assert scores[str(python_id)] == 3.0

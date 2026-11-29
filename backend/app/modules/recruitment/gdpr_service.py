@@ -340,6 +340,13 @@ def _resume_dict(r: CandidateFile) -> dict:
         "mime_type": r.mime_type,
         "file_size": r.file_size,
         "parsed_data": r.parsed_data,
+        # HRP-1025: the model's own parse, kept once someone corrected it -
+        # data we hold about the subject, so it goes out with the rest.
+        **(
+            {"parsed_data_original": r.parsed_data_original}
+            if r.parsed_data_original is not None
+            else {}
+        ),
         "raw_text": r.raw_text,
         "parse_status": r.parse_status,
         "created_at": r.created_at.isoformat(),
@@ -774,6 +781,8 @@ def _erase_files(files: list[CandidateFile], file_ids: set[uuid.UUID]) -> int:
     for f in files:
         f.raw_text = None
         f.parsed_data = dict(REDACTED_MARK)
+        # HRP-1025: the model's parse kept on the first edit is the same data.
+        f.parsed_data_original = None
         f.original_filename = "redacted.pdf"
         if f.file_id:
             file_ids.add(f.file_id)

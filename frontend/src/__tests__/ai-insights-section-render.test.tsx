@@ -617,3 +617,52 @@ describe("AI Insights — localized verdict and next step (HRP-550)", () => {
     expect(nextStep.textContent).toBe("Second interview");
   });
 });
+
+describe("AI Insights — pre-check rejection (HRP-992)", () => {
+  const CODE = "analysis_precheck_not_resume";
+  const REASON =
+    "The document does not look like a résumé, so the analysis was not run.";
+
+  it("says why the newest run stopped, in the reader's language, above the analysis still on screen", async () => {
+    runs.push(
+      mkRun({
+        id: "run-2",
+        status: "failed",
+        verdict: null,
+        current_stage: "pre_check",
+        rejection_code: CODE,
+      }),
+      mkRun(),
+    );
+    eligibility = mkEligibility();
+    await render(true);
+
+    expect(byTestId("ai-analysis-precheck-rejected")?.textContent).toBe(REASON);
+    expect(container.textContent).toContain("Solid on paper.");
+  });
+
+  it("shows nothing for a failure of another kind or an older rejection", async () => {
+    runs.push(
+      mkRun({ id: "run-3", status: "failed", rejection_code: null }),
+      mkRun({ id: "run-2", status: "failed", rejection_code: CODE }),
+    );
+    eligibility = mkEligibility();
+    await render(true);
+
+    expect(byTestId("ai-analysis-precheck-rejected")).toBeNull();
+  });
+
+  it("warns that a full run went on without the resume the gate rejected", async () => {
+    runs.push(mkRun({ mode: "full", resume_skipped: true }));
+    eligibility = mkEligibility();
+    await render(true);
+
+    expect(
+      byTestId("ai-analysis-precheck-resume-skipped")?.textContent,
+    ).toBe(
+      "The résumé was not used in this analysis: the document does not look like a résumé.",
+    );
+    expect(byTestId("ai-analysis-precheck-rejected")).toBeNull();
+    expect(container.textContent).toContain("Solid on paper.");
+  });
+});

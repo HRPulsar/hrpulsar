@@ -19,6 +19,7 @@ import { Hint } from "@/components/ui/hint";
 import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { api, ApiError } from "@/lib/api";
+import type { HrScope } from "@/lib/hr-metric-hints";
 import { cn } from "@/lib/utils";
 import { dictionaryItemLabel } from "@/lib/reference-labels";
 import type { GroupedAssessmentList, Tenant } from "@/lib/types";
@@ -94,6 +95,8 @@ interface DevLoop {
   findings: DevLoopFinding[];
   dynamics: LoopDynamics;
   data_version: string;
+  /** HRP-1150: whose loop this is - the read scope it was computed over. */
+  scope?: HrScope;
 }
 
 interface AiSummary {
@@ -1296,18 +1299,26 @@ export default function DashboardPage() {
         // A matrix-closed `analytics` section lands here too - it is the
         // locally built `ApiError(403, "section closed")` above, not a
         // real response, so a reader of `loop.reason` is not misled (HRP-820).
+        // HRP-1150: a company loop whose scope is the reader alone is
+        // the personal one in a team's layout - an employee whose role the
+        // tenant handed "Analytics", a manager of no division. Same view
+        // as with the section closed; the Analytics page stays theirs.
+        // The team loop goes only once the personal one has loaded: no
+        // employee profile (404) or a failed read keeps the view it had.
+        const ownOnly = loop.status === "fulfilled" && loop.value.scope === "own";
         let myLoop: MyLoop | null = null;
         if (
-          loop.status === "rejected" &&
-          loop.reason instanceof ApiError &&
-          loop.reason.status === 403
+          ownOnly ||
+          (loop.status === "rejected" &&
+            loop.reason instanceof ApiError &&
+            loop.reason.status === 403)
         ) {
           myLoop = await api.get<MyLoop>("/analytics/my-loop").catch(() => null);
         }
         setData({
           tenant: t.status === "fulfilled" ? t.value : null,
           cycleCounts: asmts.status === "fulfilled" ? asmts.value : null,
-          loop: loop.status === "fulfilled" ? loop.value : null,
+          loop: loop.status === "fulfilled" && !(ownOnly && myLoop) ? loop.value : null,
           myLoop,
         });
         // Everything down (backend unreachable, expired session mid-race)

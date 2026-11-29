@@ -526,7 +526,8 @@ class TestAppErrorHandler:
 class TestValidationErrorHandler:
     """Framework validation errors localize by pydantic error ``type``;
     custom validator ``ValueError`` messages reverse-map to their
-    ``errors.validation.*`` key. The en path never rewrites anything."""
+    ``errors.validation.*`` key. The en path rewrites nothing but UUID
+    parse errors (HRP-1149, ``TestUuidValidationMessage``)."""
 
     @pytest.fixture
     def catalogs(self, monkeypatch, tmp_path):
@@ -650,6 +651,78 @@ class TestValidationErrorHandler:
         )
         assert body["detail"][0]["msg"] == "Field required"
         assert body["detail"][1]["msg"] == "Value error, At least one field must be set"
+
+
+class TestUuidValidationMessage:
+    """HRP-1149: pydantic writes its UUID parser's internals into the
+    message ("invalid length: expected length 32 for simple format, found
+    0"), in every locale. The message is replaced - "no value given" for a
+    blank select's ``""``, "not a valid UUID" otherwise - and the type stays
+    ``uuid_parsing``: a blank optional field or list item is not "required".
+    Real catalogs, en included."""
+
+    async def _invoke(self, accept_language, **body):
+        import json
+
+        from app.main import _validation_error_handler
+        from fastapi.exceptions import RequestValidationError
+        from pydantic import BaseModel
+
+        class _Body(BaseModel):
+            employee_id: uuid.UUID = uuid.uuid4()
+            division_id: uuid.UUID | None = None
+            employee_ids: list[uuid.UUID] = []
+
+        try:
+            _Body(**body)
+        except Exception as exc:  # pydantic.ValidationError
+            errors = [{**e, "loc": ("body", *e["loc"])} for e in exc.errors()]
+        response = await _validation_error_handler(
+            _make_request(accept_language), RequestValidationError(errors, body=None)
+        )
+        return json.loads(bytes(response.body))["detail"]
+
+    async def test_blank_reads_as_no_value(self, locales_de_en):
+        for locale, expected in (
+            ("en", "No value given"),
+            ("de", "Kein Wert angegeben"),
+        ):
+            (err,) = await self._invoke(locale, employee_id="")
+            assert err["type"] == "uuid_parsing"
+            assert err["msg"] == expected
+            assert "ctx" not in err
+
+    async def test_blank_optional_field_and_list_item_are_not_required(
+        self, locales_de_en
+    ):
+        errs = await self._invoke("en", division_id="", employee_ids=[""])
+        assert [(e["loc"], e["type"], e["msg"]) for e in errs] == [
+            (["body", "division_id"], "uuid_parsing", "No value given"),
+            (["body", "employee_ids", 0], "uuid_parsing", "No value given"),
+        ]
+
+    async def test_invalid_drops_parser_internals(self, locales_de_en):
+        for locale, expected in (
+            ("en", "Input should be a valid UUID"),
+            ("de", "Eingabe muss eine gültige UUID sein"),
+        ):
+            (err,) = await self._invoke(locale, employee_id="not-a-uuid")
+            assert err["type"] == "uuid_parsing"
+            assert err["msg"] == expected
+            assert "ctx" not in err
+
+
+async def test_create_assessment_without_employee_says_no_value(auth_client):
+    """HRP-1149: the Single employee dialog posted ``employee_id: ""`` and
+    the toast read the parser's "invalid length: expected length 32..."."""
+    resp = await auth_client.post(
+        "/api/assessments",
+        json={"title": "No one", "employee_id": "", "type_code": "self"},
+    )
+    assert resp.status_code == 422
+    (err,) = [e for e in resp.json()["detail"] if e["loc"][-1] == "employee_id"]
+    assert err["msg"] == "No value given"
+    assert "invalid length" not in resp.text
 
 
 class TestSignedOutFunnelEmailLocale:

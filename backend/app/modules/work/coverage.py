@@ -11,7 +11,8 @@ Pure arithmetic over the annotation, no LLM. Three queries and sets:
   latest completed assessment reached the passing score of the person's
   grade specialization, or 75 without one) over ``expected`` (the grade
   matrix of the position requires the competence). One person must hold
-  the whole set;
+  the whole set, and only an assessed code matches (HRP-913): ``expected``
+  ranks the executor picker and names what an assignee lacks;
 * the automation mode - a function of the step's own annotation, in which
   accountability overrides capability: a boundary code blocks physically,
   a judgement code (``ai_verdict='no'``) blocks by judgement, a formal or
@@ -32,14 +33,16 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, true, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.errors import AppError
 from app.modules.ai_workforce import service as agents_service
@@ -65,12 +68,18 @@ from app.modules.work.models import (
     WorkContainer,
     WorkHireNeed,
     WorkStep,
+    WorkStepExecutor,
     WorkStepPrimitive,
     WorkStepSkill,
 )
 from app.modules.work.service import get_container
 
 logger = logging.getLogger(__name__)
+
+# HRP-913 (review): how many candidates a row carries in full - score, load
+# and grounds; ``candidates_count`` says how many there are. The rest are in
+# the executor picker, which lists everyone.
+CANDIDATES_SHOWN = 10
 
 # Delta 4 (2026-08-31): the threshold is the passing score of the person's
 # grade specialization; this is the fallback for a person without one.
@@ -702,37 +711,53 @@ def _match_agent(
     return None
 
 
-def _match_human(codes: set[str], people) -> dict[str, Any] | None:
-    best = None
+def _match_human(codes: set[str], people) -> list[dict[str, Any]]:
+    """HRP-913: everyone who can take the step - every one of its codes
+    confirmed by a completed assessment - in the order of ``people``, by
+    name, which is the executor picker's order among full matches. A code
+    only expected by the grade of the position matches nobody (decision
+    27.11): such a step is a gap, as if no one held it. Each candidate
+    carries ``score``, the mean of the assessed percents behind the step's
+    codes; ``compute`` adds the load, ``redact_people`` cuts the list to
+    ``CANDIDATES_SHOWN``."""
+    out = []
     for person in people:
-        if not codes <= person["codes"].keys():
+        if any(person["codes"].get(c) != "assessed" for c in codes):
             continue
-        assessed = sum(person["codes"][c] == "assessed" for c in codes)
-        # Most confirmed codes first; the list is already in name order.
-        if best is None or assessed > best[0]:
-            best = (assessed, person)
-    if best is None:
-        return None
-    assessed, person = best
-    # HRP-871: the competences behind this step's codes, confirmed ones
-    # first; a set is unordered, so the order is made here.
-    grounds = sorted(
-        (
-            {**g, "codes": [c for c in g["codes"] if c in codes]}
-            for g in person["grounds"]
-            if codes.intersection(g["codes"])
-        ),
-        key=lambda g: (g["state"] != "assessed", g["title"], str(g["competence_id"])),
-    )
-    return {
-        "employee_id": person["id"],
-        "name": person["name"],
-        "position": person["position"],
-        "label": "assessed" if assessed == len(codes) else "expected",
-        "missing_codes": [],
-        "passing_score": person["passing_score"],
-        "grounds": grounds,
-    }
+        # HRP-871: the competences behind this step's codes, confirmed ones
+        # first; a set is unordered, so the order is made here.
+        grounds = sorted(
+            (
+                {**g, "codes": [c for c in g["codes"] if c in codes]}
+                for g in person["grounds"]
+                if codes.intersection(g["codes"])
+            ),
+            key=lambda g: (
+                g["state"] != "assessed",
+                g["title"],
+                str(g["competence_id"]),
+            ),
+        )
+        scores = [g["percent"] for g in grounds if g["state"] == "assessed"]
+        out.append(
+            {
+                "employee_id": person["id"],
+                "name": person["name"],
+                "position": person["position"],
+                "label": "assessed",
+                "missing_codes": [],
+                "passing_score": person["passing_score"],
+                "grounds": grounds,
+                "score": round(sum(scores) / len(scores)),
+            }
+        )
+    return out
+
+
+def _sole(candidates: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The person a row names: the only candidate. Several are a choice
+    the company makes, not one the match makes for it by the alphabet."""
+    return candidates[0] if len(candidates) == 1 else None
 
 
 async def step_people(
@@ -744,11 +769,15 @@ async def step_people(
 ) -> list[dict[str, Any]]:
     """HRP-1197: everyone who can take the step - the active employees of
     ``service.list_people`` - each with ``match_percent``, the share of the
-    step's capabilities they hold by the very data ``_match_human`` reads
-    (assessed or expected by the grade), cognitive codes only. Most matching
-    first, then by name. The percent comes from assessments, so it stays
-    None for a person outside the reader's HR scope (``visible``, as in
-    ``redact_people``), as on a step with no capability to measure."""
+    step's cognitive capabilities their completed assessments confirm: the
+    rule of the match itself (HRP-913), so the row and this list say the
+    same. ``expected`` marks a person whose position's grade matrix expects
+    a capability no assessment confirmed - shown, never counted. Most
+    matching first, the expected ones first among equals, then by name.
+    Both come from assessments and grades, so they stay None / False for a
+    person outside the reader's HR scope
+    (``visible``, as in ``redact_people``); the percent is None on a step
+    with no capability to measure as well."""
     step = await db.get(WorkStep, step_id)
     if step is None or step.tenant_id != tenant_id:
         raise AppError("work_step_not_found", 404)
@@ -758,25 +787,73 @@ async def step_people(
         .where(WorkStepPrimitive.step_id == step_id)
     )
     cognitive = {p.code for p in rows.scalars() if count_toward_coverage(p)}
-    held: dict[uuid.UUID, int] = {}
+    held: dict[uuid.UUID, dict[str, str]] = {}
     if cognitive:
         layer, _ = await _human_layer(db, tenant_id, cognitive)
-        held = {p["id"]: len(cognitive & p["codes"].keys()) for p in layer}
-    out = [
-        {
-            **{k: p[k] for k in ("employee_id", "name", "email", "position_title")},
-            "match_percent": (
-                round(100 * held.get(p["employee_id"], 0) / len(cognitive))
-                if cognitive and (visible is None or p["employee_id"] in visible)
-                else None
-            ),
-        }
-        for p in await service.list_people(db, tenant_id)
-        if p["assignable"]
-    ]
-    # Stable: ``list_people`` is already in name order.
-    out.sort(key=lambda p: (p["match_percent"] is None, -(p["match_percent"] or 0)))
+        held = {p["id"]: p["codes"] for p in layer}
+
+    def seen(employee_id: uuid.UUID) -> bool:
+        return visible is None or employee_id in visible
+
+    out = []
+    for p in await service.list_people(db, tenant_id):
+        if not p["assignable"]:
+            continue
+        states = [held.get(p["employee_id"], {}).get(c) for c in cognitive]
+        out.append(
+            {
+                **{k: p[k] for k in ("employee_id", "name", "email", "position_title")},
+                "match_percent": (
+                    round(100 * states.count("assessed") / len(cognitive))
+                    if cognitive and seen(p["employee_id"])
+                    else None
+                ),
+                "expected": "expected" in states and seen(p["employee_id"]),
+            }
+        )
+    # Stable: ``list_people`` is already in name order. HRP-913 (review):
+    # among equal percents the people a position expects it of come first,
+    # so with few assessments they are not lost among the zeros.
+    out.sort(
+        key=lambda p: (
+            p["match_percent"] is None,
+            -(p["match_percent"] or 0),
+            not p["expected"],
+        )
+    )
     return out
+
+
+async def _assigned_steps(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    employee_ids: set[uuid.UUID],
+    readable: ColumnElement[bool] | None,
+) -> dict[uuid.UUID, int]:
+    """HRP-913: employee -> steps the company named them to do, in every
+    process or project of the tenant that is not archived and that the
+    reader may open (``readable``, ``work.access.visible``; None counts
+    them all - for a caller that shows nobody the load)."""
+    if not employee_ids:
+        return {}
+    # Aliases: ``readable`` holds EXISTS subqueries over the steps and their
+    # executors, and they must correlate to the container alone, as they do
+    # in the process list - not to this query's own step rows.
+    executor = aliased(WorkStepExecutor)
+    step = aliased(WorkStep)
+    rows = await db.execute(
+        select(executor.employee_id, func.count(executor.step_id))
+        .join(step, step.id == executor.step_id)
+        .join(WorkContainer, WorkContainer.id == step.container_id)
+        .where(
+            executor.tenant_id == tenant_id,
+            executor.employee_id.in_(list(employee_ids)),
+            WorkContainer.status != "archived",
+            readable if readable is not None else true(),
+        )
+        .group_by(executor.employee_id)
+    )
+    return dict(rows.tuples().all())
 
 
 async def compute(
@@ -787,6 +864,7 @@ async def compute(
     user_id: uuid.UUID | None = None,
     schedule_mapping: bool = True,
     people: bool = True,
+    readable: ColumnElement[bool] | None = None,
 ) -> dict[str, Any]:
     """Coverage of every step of the container, on any step state.
     ``schedule_mapping`` is the caller's right to start a model run over the
@@ -795,7 +873,12 @@ async def compute(
 
     ``people=False`` skips the tenant-wide human layer, for a caller that
     reads only ``summary_of``: the hours and the shares follow the modes and
-    the agents, and without people an unmatched step reads as a gap."""
+    the agents, and without people an unmatched step reads as a gap.
+
+    ``readable`` (HRP-913) is the reader's condition on the containers
+    (``work.access.visible``): a candidate's assigned steps are counted in
+    the processes the reader may open only. None counts every one - for a
+    caller that shows no load to anybody."""
     started = time.perf_counter()
     container = await get_container(db, tenant_id, container_id)
     steps = await _steps(db, container.id)
@@ -861,14 +944,18 @@ async def compute(
         # HRP-809: the company's word outranks the match, an agent's
         # included; the agent stays on the row as what could take it.
         # HRP-1197: several people may do the step, each with what they
-        # lack; ``human`` is the first of them by name.
+        # lack; ``human`` is the first of them by name. Without them it is
+        # the only candidate of the match, if there is one (HRP-913).
         executors = sorted(
             (
                 {
                     **assignees[e],
                     "label": "assigned",
+                    # HRP-913: what no assessment confirms, as in the match.
                     "missing_codes": [
-                        c for c in cognitive if c not in codes_of_person.get(e, {})
+                        c
+                        for c in cognitive
+                        if codes_of_person.get(e, {}).get(c) != "assessed"
                     ],
                 }
                 for e in executor_ids[step.id]
@@ -878,6 +965,7 @@ async def compute(
         )
         agent = None
         human = executors[0] if executors else None
+        matches: list[dict[str, Any]] = []
         if cognitive:
             # The named pack only counts in a mode where an agent produces
             # the work: on a blocked step it would take the row out of To do
@@ -894,8 +982,10 @@ async def compute(
                 # Cognitive codes only, like ``required_codes`` and an
                 # assignee's ``missing_codes``: a boundary code is why the
                 # step stays with people, not something an assessment holds.
-                human = _match_human(set(cognitive), matchable)
-                verdict = "agent" if agent else "human" if human else "gap"
+                # HRP-913: one candidate is named, several are listed.
+                matches = _match_human(set(cognitive), matchable)
+                human = _sole(matches)
+                verdict = "agent" if agent else "human" if matches else "gap"
         elif not codes and step.classified_at is None:
             # HRP-944: typed in with no codes and never classified - not a
             # step that needs no capability.
@@ -930,7 +1020,9 @@ async def compute(
                 "verdict": verdict,
                 "agent": agent,
                 "human": human,
-                "human_backup": verdict == "agent" and human is not None,
+                "human_backup": verdict == "agent" and bool(matches),
+                "candidates": matches,
+                "candidates_count": len(matches),
                 "executors": executors,
                 "accountable": accountable,
                 "needs_accountable": (
@@ -954,6 +1046,23 @@ async def compute(
     # so a mode the company set by hand (HRP-863) is already in it.
     for r, (step, _primitives) in zip(result_rows, steps, strict=True):
         r["review_human_share"] = review_share(step, r["mode"])
+
+    # HRP-913: a candidate's load, in two parts - the steps the company
+    # assigned to them in every process not archived, and the steps of this
+    # one matched to them alone (a backup behind an agent is not on them).
+    # ponytail: matched in this container only - across processes it needs
+    # every container's coverage computed; add it if a cached match lands.
+    wanted = {c["employee_id"] for r in result_rows for c in r["candidates"]}
+    assigned = await _assigned_steps(db, tenant_id, wanted, readable)
+    matched = Counter(
+        r["human"]["employee_id"]
+        for r in result_rows
+        if r["verdict"] == "human" and not r["executors"] and r["human"] is not None
+    )
+    for r in result_rows:
+        for candidate in r["candidates"]:
+            candidate["load_assigned"] = assigned.get(candidate["employee_id"], 0)
+            candidate["load_matched"] = matched[candidate["employee_id"]]
 
     in_scope = [r for r in result_rows if r["in_scope"]]
     candidates = [r for r in in_scope if r["mode"] in CANDIDATE_MODES]
@@ -1224,22 +1333,27 @@ def redact_people(
 
     A person's status is not redacted: leave shows to every reader of the
     section, ``view`` as ``manage`` (HRP-1020 REDO, QA 30.10) - the gate keeps
-    ``none`` out of Coverage altogether."""
-    if visible is None:
-        return result
+    ``none`` out of Coverage altogether.
+
+    HRP-913: the candidates are cut to the reader's scope, then counted and
+    cut to ``CANDIDATES_SHOWN`` - for every reader, ``visible`` None too:
+    the response carries the count and the first few in full."""
     for row in result["steps"]:
-        row["executors"] = [
-            e if e["employee_id"] in visible else {**e, "missing_codes": []}
-            for e in row["executors"]
-        ]
-        human = row["human"]
-        if human is None or human["employee_id"] in visible:
-            continue
-        if human["label"] == "assigned":
-            row["human"] = row["executors"][0]
-        else:
-            row["human"] = None
-            row["human_backup"] = False
+        if visible is not None:
+            row["executors"] = [
+                e if e["employee_id"] in visible else {**e, "missing_codes": []}
+                for e in row["executors"]
+            ]
+            if row["executors"]:
+                row["human"] = row["executors"][0]
+            else:
+                row["candidates"] = [
+                    c for c in row["candidates"] if c["employee_id"] in visible
+                ]
+                row["human"] = _sole(row["candidates"])
+                row["human_backup"] = row["human_backup"] and bool(row["candidates"])
+        row["candidates_count"] = len(row["candidates"])
+        row["candidates"] = row["candidates"][:CANDIDATES_SHOWN]
     return result
 
 
@@ -1278,6 +1392,7 @@ async def gaps(
     user_id: uuid.UUID | None = None,
     schedule_mapping: bool = True,
     visible: set[uuid.UUID] | None = None,
+    readable: ColumnElement[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Everything unclosed, in breakdown order: the steps nobody covers
     (``no_owner``, each with the hire need it was already handed to,
@@ -1286,7 +1401,8 @@ async def gaps(
     (``unassigned``, HRP-1198, with the person the match found). One list
     with a ``kind`` - the row's ``todo`` - so the filter lives in one place
     and the hire guard can read it. ``visible`` is the reader's HR scope,
-    as for the coverage itself; None names everyone."""
+    as for the coverage itself; None names everyone. ``readable`` is the
+    reader's container condition, as for ``compute``."""
     result = redact_people(
         await compute(
             db,
@@ -1294,6 +1410,7 @@ async def gaps(
             container_id,
             user_id=user_id,
             schedule_mapping=schedule_mapping,
+            readable=readable,
         ),
         visible=visible,
     )
@@ -1316,6 +1433,8 @@ async def gaps(
                 "skill_status": r["skill_status"],
                 "hire_need": r["hire_need"],
                 "human": r["human"],
+                "candidates": r["candidates"],
+                "candidates_count": r["candidates_count"],
             }
         )
     return rows

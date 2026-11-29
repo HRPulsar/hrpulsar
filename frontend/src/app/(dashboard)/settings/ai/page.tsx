@@ -12,7 +12,7 @@ import { invalidateCostConfirmationCache } from "@/hooks/use-cost-confirmation";
 import { api } from "@/lib/api";
 import {
   aiSettingsApi,
-  CONTENT_LANGUAGES,
+  getContentLanguages,
   type AISettings,
   type AllowedModel,
   type ContentLanguage,
@@ -34,7 +34,9 @@ import {
   roundUpTenth,
   selectableProviders,
   settingsToForm,
+  shownProvider,
   withPreset,
+  withProvider,
   type AISettingsFormState as FormState,
 } from "@/lib/ai-settings-form";
 import { Button } from "@/components/ui/button";
@@ -105,7 +107,10 @@ function AISettingsPageContent() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [providerFilter, setProviderFilter] = useState<string>("anthropic");
+  // HRP-1242: the dropdown follows the form (shownProvider); this holds a
+  // pick until the next save, discard or reset — for a local server, the
+  // only trace of it, as such a pick just filters the model list.
+  const [pickedProvider, setPickedProvider] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   // HRP-543: providers whose stored BYOK key no longer decrypts. They are
   // tracked separately because such a provider is often `configured:false`
@@ -134,7 +139,6 @@ function AISettingsPageContent() {
         }
         setProcessors(procs);
         setForm(settingsToForm(s));
-        setProviderFilter(s.effective_provider);
         if (Array.isArray(costs)) {
           const flat: Record<string, number> = {};
           for (const cat of costs as Array<{
@@ -198,13 +202,21 @@ function AISettingsPageContent() {
   }
 
   // Multiplier of the run the *form* state (not yet saved) would make.
-  const previewMultiplier = formMultiplier(form, settings, models);
+  const previewMultiplier = formMultiplier(form, settings, models, presets);
   // HRP-1241: models that set their own sampling ignore the slider.
-  const temperatureApplies = formTemperatureApplies(form, settings, models);
+  const temperatureApplies = formTemperatureApplies(
+    form,
+    settings,
+    models,
+    presets,
+  );
 
   function selectPreset(name: EffortLevel) {
     if (!form) return;
     setForm(withPreset(form, name));
+    // A preset runs the workspace's provider: a local server picked to
+    // browse its models has none, so the dropdown goes back (HRP-1242).
+    setPickedProvider(null);
   }
 
   function setCustomField<K extends keyof FormState>(
@@ -221,6 +233,8 @@ function AISettingsPageContent() {
         ? { effort_level: "custom" as EffortLevel }
         : {}),
     });
+    // "Use preset default" runs the workspace's provider, as a preset does.
+    if (key === "llm_model" && value === null) setPickedProvider(null);
   }
 
   async function handleSave() {
@@ -230,7 +244,7 @@ function AISettingsPageContent() {
       const updated = await aiSettingsApi.update(diff);
       setSettings(updated);
       setForm(settingsToForm(updated));
-      setProviderFilter(updated.effective_provider);
+      setPickedProvider(null);
       // HRP-509 / review #3: the model drives the credit multiplier, so
       // every quoted price just changed. Without this the confirm dialog
       // keeps showing the old workspace's numbers until a full reload.
@@ -248,6 +262,13 @@ function AISettingsPageContent() {
   function handleDiscard() {
     if (!baseForm) return;
     setForm(baseForm);
+    setPickedProvider(null);
+  }
+
+  function selectProvider(provider: string) {
+    if (!form || !settings) return;
+    setPickedProvider(provider);
+    setForm(withProvider(form, provider, models, presets, settings));
   }
 
   async function handleReset() {
@@ -256,7 +277,7 @@ function AISettingsPageContent() {
       const updated = await aiSettingsApi.reset();
       setSettings(updated);
       setForm(settingsToForm(updated));
-      setProviderFilter(updated.effective_provider);
+      setPickedProvider(null);
       invalidateCostConfirmationCache();
       toast.success(t("aiResetDone"));
     } catch (err) {
@@ -268,6 +289,8 @@ function AISettingsPageContent() {
     }
   }
 
+  const providerFilter =
+    pickedProvider ?? shownProvider(form, settings, providers, models);
   const presetsByName = new Map(presets.map((p) => [p.name, p]));
   const modelsForProvider = models.filter(
     (m) => m.provider === providerFilter,
@@ -406,7 +429,7 @@ function AISettingsPageContent() {
               <Label>{t("aiProvider")}</Label>
               <Select
                 value={providerFilter}
-                onValueChange={(v) => setProviderFilter(v)}
+                onValueChange={selectProvider}
               >
                 <SelectTrigger
                   data-testid="settings-ai-select-provider"
@@ -627,7 +650,7 @@ function AISettingsPageContent() {
               <SelectValue>{localeLabel(form.content_language)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              {CONTENT_LANGUAGES.map((lang) => (
+              {getContentLanguages().map((lang) => (
                 <SelectItem key={lang} value={lang}>
                   {localeLabel(lang)}
                 </SelectItem>

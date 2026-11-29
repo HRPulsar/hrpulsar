@@ -116,6 +116,13 @@ class Settings(BaseSettings):
     # AI (optional)
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+    # HRP-1244: the platform's Claude calls through Claude Platform on AWS
+    # (IAM sign-in, AWS Marketplace billing) instead of ANTHROPIC_API_KEY.
+    # AWS credentials come from the standard chain: AWS_ACCESS_KEY_ID /
+    # AWS_SECRET_ACCESS_KEY, a profile, or the instance role. A workspace's
+    # own Anthropic key (BYOK) still goes to the direct API.
+    anthropic_aws_workspace_id: str = ""
+    anthropic_aws_region: str = ""
     gemini_api_key: str = ""
     yandex_api_key: str = ""
     # Yandex Cloud folder id — completes short model names into full
@@ -134,8 +141,9 @@ class Settings(BaseSettings):
     # Operator-only; never exposed to tenants.
     ai_base_url_allowed_hosts: str = ""
     # HRP-1005: processors every tenant may use on platform keys, comma-separated
-    # names from AI_PROCESSOR_NAMES. Empty = all of them, the behaviour before
-    # the list existed; the platform admin adjusts it per tenant.
+    # names from AI_PROCESSOR_NAMES. Empty = all of them but jev (opt-in, a
+    # US-hosted API: name it here or allow it per tenant); the platform admin
+    # adjusts it per tenant.
     ai_processors_default: str = ""
     # HRP-71 phase 4: per-item delay for the synthetic indicator-stream so the
     # UI counter animates 1/N → N/N. Set to 0 to disable for matrices that
@@ -467,6 +475,36 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DEMO_ENABLED=true requires DEPLOYMENT_MODE=saas — the "
                 "public demo sandbox is an enterprise-only feature."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _anthropic_aws_route(self) -> Settings:
+        """HRP-1244: one platform route to Claude, fully specified.
+
+        An AWS workspace is bound to one region, so it needs one; and with
+        an API key set as well, which route the platform's calls take would
+        be a guess. Both fail at startup, not on the first AI call, and so
+        does a region left without its workspace.
+        """
+        self.anthropic_aws_workspace_id = self.anthropic_aws_workspace_id.strip()
+        self.anthropic_aws_region = self.anthropic_aws_region.strip()
+        if not self.anthropic_aws_workspace_id:
+            if self.anthropic_aws_region:
+                raise ValueError(
+                    "ANTHROPIC_AWS_REGION is set without ANTHROPIC_AWS_WORKSPACE_ID; "
+                    "set both for Claude Platform on AWS, or neither."
+                )
+            return self
+        if not self.anthropic_aws_region:
+            raise ValueError(
+                "ANTHROPIC_AWS_WORKSPACE_ID requires ANTHROPIC_AWS_REGION, "
+                "the AWS region the workspace was created in."
+            )
+        if self.anthropic_api_key:
+            raise ValueError(
+                "Set either ANTHROPIC_API_KEY (direct API) or "
+                "ANTHROPIC_AWS_WORKSPACE_ID (Claude Platform on AWS), not both."
             )
         return self
 

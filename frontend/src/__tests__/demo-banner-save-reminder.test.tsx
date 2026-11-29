@@ -174,4 +174,13 @@ it("the modal keeps the data by default and needs no name", async () => {
     keep_demo_data: true,
   });
   expect(storage.get("demo_saved:t-demo")).toBe("1");
+  // HRP-1161 (3): the landing signup's "check your email" screen — the
+  // address is confirmed first, the moderator comes after.
+  const done = byId("demo-save-access-check-email")!;
+  expect(byId("demo-save-access-modal")!.textContent).toContain(
+    enMessages.auth.checkYourEmail,
+  );
+  expect(done.textContent).toContain(enMessages.auth.sentVerificationLinkTo);
+  expect(done.textContent).toContain("jane@example.com");
+  expect(done.textContent).toContain(enMessages.auth.checkEmailSignup);
 });

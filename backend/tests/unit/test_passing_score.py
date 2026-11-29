@@ -492,6 +492,7 @@ class TestSetCriteriaPassingScore:
         the request includes a passing_score — the field has no UI and
         produces no chart."""
         comp = await _make_competence(db, tenant, "ICComp")
+        level = await _make_skill_level(db, "Advanced", 3)
         created = await service.create_assessment(
             db,
             tenant.id,
@@ -508,7 +509,11 @@ class TestSetCriteriaPassingScore:
             created["id"],
             CriteriaUpdate(
                 criteria_type="competences",
-                competences=[CompetenceCriteriaItem(competence_id=comp.id)],
+                competences=[
+                    CompetenceCriteriaItem(
+                        competence_id=comp.id, skill_level_id=level.id
+                    )
+                ],
                 passing_score=80,
             ),
         )
@@ -565,6 +570,7 @@ class TestSetCriteriaPassingScore:
         explicit value. The propagation still happens, just to NULL.
         """
         comp = await _make_competence(db, tenant, "GroupComp")
+        level = await _make_skill_level(db, "Advanced", 3)
 
         mass = await service.create_mass_assessment(
             db,
@@ -583,7 +589,11 @@ class TestSetCriteriaPassingScore:
             mass["id"],
             CriteriaUpdate(
                 criteria_type="competences",
-                competences=[CompetenceCriteriaItem(competence_id=comp.id)],
+                competences=[
+                    CompetenceCriteriaItem(
+                        competence_id=comp.id, skill_level_id=level.id
+                    )
+                ],
                 passing_score=66,
             ),
         )

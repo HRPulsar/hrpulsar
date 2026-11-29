@@ -183,6 +183,9 @@ AUDIT_EXEMPT: set[str] = {
     "app.modules.recruitment.resume_analysis_service:list_runs_for_cv",
     "app.modules.recruitment.resume_analysis_service:apply_resume_only_verdict_guard",
     "app.modules.recruitment.resume_analysis_service:finalize_topup_after_full_analysis",
+    # HRP-992: cancel (audited ``ai.analyze_cancelled``) and the worker's
+    # pre-check rejection share it; the rejection is the system's act.
+    "app.modules.recruitment.resume_analysis_service:settle_unfinished_run",
     # HRP-181 REDO: tenant-create seed for the recruitment funnel.
     # Idempotent infrastructural insert invoked from auth.register;
     # there's no per-user mutation to audit and the row already exists

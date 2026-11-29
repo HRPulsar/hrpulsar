@@ -29,7 +29,6 @@ from app.modules.recruitment.models import (
     Candidate,
     CandidateVacancy,
     ConsolidatedReport,
-    HumanAssessment,
     Interview,
     Vacancy,
     VacancyProfile,
@@ -493,7 +492,7 @@ async def compare_candidates(
             max_candidates=_MAX_COMPARISON_CANDIDATES,
         )
 
-    await _get_vacancy(db, tenant_id, vacancy_id)
+    vacancy = await _get_vacancy(db, tenant_id, vacancy_id)
 
     profile = (
         await db.execute(
@@ -537,19 +536,6 @@ async def compare_candidates(
 
     cv_ids = [cv.id for cv in cvs]
 
-    human_rows = (
-        (
-            await db.execute(
-                select(HumanAssessment).where(
-                    HumanAssessment.candidate_vacancy_id.in_(cv_ids),
-                    HumanAssessment.tenant_id == tenant_id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-
     interviews = (
         (
             await db.execute(
@@ -583,19 +569,30 @@ async def compare_candidates(
         cv.candidate_id: cv for cv in cvs
     }
 
-    # Average scores per candidate per competence (averaging across
-    # evaluators on the human side).
-    human_scores: dict[uuid.UUID, dict[str, list[float]]] = {}
-    for hs in human_rows:
-        if hs.score is None:
-            continue
-        target = next((cv for cv in cvs if cv.id == hs.candidate_vacancy_id), None)
-        if target is None:
-            continue
-        cand_id = target.candidate_id
-        comp_id = str(hs.competence_id)
-        bucket = human_scores.setdefault(cand_id, {}).setdefault(comp_id, [])
-        bucket.append(float(hs.score))
+    # HRP-774 review: manager scores through the matrix's own loader -
+    # Manager assessments round sheets plus Canvas cells, the same round
+    # choice, the newest score per evaluator, Canvas cells rebased onto the
+    # vacancy scale. Reading Canvas cells alone left a candidate scored in a
+    # round without manager scores here while the matrix showed them.
+    from app.modules.recruitment.assessment_service import (
+        _load_manager_cell_scores,
+        _matrix_scale,
+    )
+
+    matrix_scale = await _matrix_scale(db, tenant_id, vacancy)
+    manager_index = await db.run_sync(
+        _load_manager_cell_scores,
+        tenant_id,
+        cv_ids,
+        legacy_ratio=matrix_scale.legacy_ratio,
+    )
+    human_scores: dict[uuid.UUID, dict[str, list[float]]] = {
+        cv.candidate_id: {
+            comp_id: [entry["score"] for entry in entries]
+            for comp_id, entries in manager_index.get(cv.id, {}).items()
+        }
+        for cv in cvs
+    }
 
     ai_scores: dict[uuid.UUID, dict[str, list[float]]] = {}
     for ai in ai_rows:

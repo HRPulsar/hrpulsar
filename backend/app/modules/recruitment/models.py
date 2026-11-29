@@ -559,6 +559,12 @@ class CandidateFile(BaseModel, TenantMixin):
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     parsed_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # HRP-1025: the model's parse as it came, copied on the first inline edit
+    # of ``parsed_data``; null while nobody corrected it - SQL null, not a
+    # JSON one: the analytics read "no copy" off ``IS NULL``.
+    parsed_data_original: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     parse_status: Mapped[str] = mapped_column(
         String(50), nullable=False, default="pending", server_default="pending"
@@ -1741,6 +1747,11 @@ class Question(BaseModel, TenantMixin):
     )
     # manual | auto_from_transcript
     covered_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # HRP-1024: the last change of what the question asks (text, goal,
+    # priority, expected answers, follow-ups); null if never changed.
+    edited_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
     )

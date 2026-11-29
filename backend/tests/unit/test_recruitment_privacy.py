@@ -984,6 +984,8 @@ class TestRetention:
             file_size=1,
             raw_text="resume text",
             parsed_data={"summary": "x"},
+            # HRP-1025: the model's parse kept on a correction is erased too.
+            parsed_data_original={"summary": "model's own"},
             parse_status="completed",
             created_at=created_at,
         )
@@ -1042,6 +1044,7 @@ class TestRetention:
         assert iv.audio_file_id is None
         resume = await db.get(CandidateFile, seeded["resume"], populate_existing=True)
         assert resume.raw_text is None and resume.file_id is None
+        assert resume.parsed_data_original is None
         assert (
             await db.get(Candidate, seeded["candidate"], populate_existing=True)
         ).parsed_resume_jsonb is None
@@ -1061,9 +1064,9 @@ class TestRetention:
         assert (
             await db.get(Interview, seeded["interview"], populate_existing=True)
         ).transcript == "old transcript"
-        assert (
-            await db.get(CandidateFile, seeded["resume"], populate_existing=True)
-        ).raw_text == "resume text"
+        kept = await db.get(CandidateFile, seeded["resume"], populate_existing=True)
+        assert kept.raw_text == "resume text"
+        assert kept.parsed_data_original == {"summary": "model's own"}
         assert (
             await db.get(ConsentRequest, seeded["consent"], populate_existing=True)
         ).signed_ip

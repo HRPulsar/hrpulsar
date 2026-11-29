@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING, Any
 from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
 from app.config import settings as app_settings
 from app.core.errors import AppError
 from app.modules.ai import model_registry, providers
 from app.modules.ai_settings.models import TenantAISettings
-from app.modules.ai_settings.schemas import AISettingsUpdate
+from app.modules.ai_settings.schemas import AISettingsUpdate, offered_content_language
 
 if TYPE_CHECKING:
     pass
@@ -249,12 +250,19 @@ async def get_or_default(db: AsyncSession, tenant_id: uuid.UUID) -> TenantAISett
     ``id`` and the timestamps are filled in here because the read
     projection returns them; a row that is never saved simply discards
     them.
+
+    HRP-1249: a stored content language this installation no longer offers
+    (ru saved on HRPulsar) reads as the default every caller gets without a
+    row. ``set_committed_value`` changes what the row says, not the
+    database: nothing is flushed, so the saved value survives.
     """
     result = await db.execute(
         select(TenantAISettings).where(TenantAISettings.tenant_id == tenant_id)
     )
     row = result.scalar_one_or_none()
     if row is not None:
+        if offered_content_language(row.content_language) is None:
+            set_committed_value(row, "content_language", DEFAULT_LANGUAGE)
         return row
 
     now = datetime.now(UTC)
@@ -311,6 +319,19 @@ async def update(
                 model=pinned,
             )
 
+    if data.get("llm_provider"):
+        # HRP-1242: only a provider a call can go out on — the tenant's own
+        # dispatchable key or base_url, or a platform key on the processor
+        # list. The same test the presets fall back by.
+        from app.modules.ai import processors
+
+        if not await processors.provider_usable(db, tenant_id, data["llm_provider"]):
+            raise AppError(
+                "ai_provider_not_available",
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                provider=providers.PROVIDERS[data["llm_provider"]].label,
+            )
+
     custom_overrides = {"temperature", "max_retries", "llm_model"}
     explicit_override = any(
         field in data and data[field] is not None for field in custom_overrides
@@ -318,10 +339,16 @@ async def update(
 
     if "content_language" in data and data["content_language"] is not None:
         row.content_language = data["content_language"]
+        # HRP-1249: get_or_default may have masked a stored unoffered value
+        # as the default; an explicit choice of that same default must still
+        # reach the database, so the write is flagged, not diffed.
+        flag_modified(row, "content_language")
     if "company_context" in data:
         row.company_context = data["company_context"]
     if "llm_model" in data:
         row.llm_model = data["llm_model"]
+    if "llm_provider" in data:
+        row.llm_provider = data["llm_provider"]
     if "temperature" in data and data["temperature"] is not None:
         row.temperature = data["temperature"]
     if "max_retries" in data and data["max_retries"] is not None:
@@ -334,6 +361,12 @@ async def update(
     elif explicit_override:
         row.effort_level = "custom"
 
+    if data.get("llm_provider"):
+        # A tier model the catalog disabled with no replacement would fail
+        # every call after the save: ai_model_unavailable now, and the
+        # request's session rolls the row back.
+        await get_effective_model_async(db, row)
+
     await db.commit()
     await db.refresh(row)
     return row
@@ -344,8 +377,11 @@ async def reset(db: AsyncSession, tenant_id: uuid.UUID) -> TenantAISettings:
     row = await get_or_default(db, tenant_id)
     db.add(row)
     row.content_language = DEFAULT_LANGUAGE
+    # HRP-1249: see update() - a masked stored value must be overwritten.
+    flag_modified(row, "content_language")
     row.effort_level = DEFAULT_EFFORT
     row.llm_model = None
+    row.llm_provider = None
     row.temperature = EFFORT_PRESETS[DEFAULT_EFFORT]["temperature"]
     row.max_retries = EFFORT_PRESETS[DEFAULT_EFFORT]["max_retries"]
     row.company_context = None
@@ -379,8 +415,14 @@ def _platform_provider() -> str:
     return providers.resolve_provider_name(app_settings.llm_provider) or "anthropic"
 
 
+def _preset_provider(row: TenantAISettings) -> str:
+    """The provider the presets run on: the workspace's pick (HRP-1242),
+    else the platform default."""
+    return row.llm_provider or _platform_provider()
+
+
 def get_effective_provider(row: TenantAISettings) -> str:
-    """Provider derived from override model, otherwise from platform default.
+    """Provider derived from override model, otherwise the preset provider.
 
     Model-name classification lives in the provider registry (HRP-465);
     unclassifiable names (local/OpenAI-compatible models) fall back to
@@ -388,7 +430,7 @@ def get_effective_provider(row: TenantAISettings) -> str:
     """
     if row.llm_model:
         return providers.classify_model(row.llm_model) or "openai"
-    return _platform_provider()
+    return _preset_provider(row)
 
 
 def get_effective_model(row: TenantAISettings) -> str:
@@ -401,7 +443,7 @@ def get_effective_model(row: TenantAISettings) -> str:
     if row.llm_model:
         return row.llm_model
 
-    provider = _platform_provider()
+    provider = _preset_provider(row)
     preset = EFFORT_PRESETS.get(row.effort_level) or EFFORT_PRESETS[DEFAULT_EFFORT]
     return preset["models"].get(provider, preset["models"]["anthropic"])
 
@@ -421,6 +463,16 @@ async def get_effective_model_async(
     settings page, the price list): they show the model as it stands.
     """
     from app.modules.ai import processors
+
+    if (
+        row.llm_provider
+        and not row.llm_model
+        and not await processors.provider_usable(db, row.tenant_id, row.llm_provider)
+    ):
+        # HRP-1242: the picked provider lost its key or left the processor
+        # list — the presets run the platform default again, as before the
+        # pick, instead of failing every call. The pick stays stored.
+        row = TenantAISettings(tenant_id=row.tenant_id, effort_level=row.effort_level)
 
     model = await _catalog_checked_model(db, row)
     if model is not None:
@@ -626,7 +678,9 @@ async def to_read_dict_async(db: AsyncSession, row: TenantAISettings) -> dict[st
         # HRP-1241: what each preset card would run for this workspace — an
         # unpinned row of that tier, through the same catalog and processor
         # checks as the effective model.
-        unpinned = TenantAISettings(tenant_id=row.tenant_id, effort_level=tier)
+        unpinned = TenantAISettings(
+            tenant_id=row.tenant_id, effort_level=tier, llm_provider=row.llm_provider
+        )
         model = await get_effective_model_async(db, unpinned, dispatch=False)
         preset_runs[tier] = {
             "model": model,
@@ -680,7 +734,11 @@ def to_read_dict(
         preset_runs = {}
         for tier in EFFORT_PRESETS:
             model = get_effective_model(
-                TenantAISettings(tenant_id=row.tenant_id, effort_level=tier)
+                TenantAISettings(
+                    tenant_id=row.tenant_id,
+                    effort_level=tier,
+                    llm_provider=row.llm_provider,
+                )
             )
             preset_runs[tier] = {
                 "model": model,
@@ -689,16 +747,16 @@ def to_read_dict(
     return {
         "id": row.id,
         "tenant_id": row.tenant_id,
-        # The DB no longer CHECKs the column (HRP-480); normalize a code
-        # the API contract does not know so reads keep working instead of
-        # failing response_model validation with a 500.
+        # The DB no longer CHECKs the column (HRP-480); a code the API
+        # contract does not know, or one this installation does not offer
+        # (HRP-1249), reads as the default instead of failing
+        # response_model validation with a 500.
         "content_language": (
-            row.content_language
-            if row.content_language in _LANGUAGE_NAMES
-            else DEFAULT_LANGUAGE
+            offered_content_language(row.content_language) or DEFAULT_LANGUAGE
         ),
         "effort_level": row.effort_level,
         "llm_model": row.llm_model,
+        "llm_provider": row.llm_provider,
         "temperature": row.temperature,
         "max_retries": row.max_retries,
         "company_context": row.company_context,

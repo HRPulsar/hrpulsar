@@ -619,3 +619,47 @@ class TestWorkerBilling:
         # The code travels with the message, so a reader in another locale
         # gets "credit limit reached" in their own words (HRP-854).
         assert row.error_code == "credits_limit_reached"
+
+
+class TestTokenUsage:
+    async def test_the_skill_keeps_its_tokens(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """HRP-950: the provider's reported usage of the answer lands on the
+        row - the call itself is faked under ``generate``, not above it."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1", "P2"], responsibility="formal")
+
+        async def _provider(*_a, **_k):
+            return _ANSWER.model_dump_json(), llm_client._Usage(900, 450)
+
+        with (
+            patch.object(llm_client, "_generate_anthropic", side_effect=_provider),
+            patch.object(llm_client, "_generate_openai", side_effect=_provider),
+        ):
+            row = await _generate(
+                db, tenant, step["id"], user_id=user.id, session_factory=session_factory
+            )
+        assert row.status == "ready"
+        assert row.tokens_used == 1350
+
+    async def test_a_failed_answer_keeps_its_tokens(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        """Review (14): an answer that fails the schema was still paid for -
+        the failed row keeps what it cost, and the last file stays."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1", "P2"], responsibility="formal")
+
+        async def _provider(*_a, **_k):
+            return "not json at all", llm_client._Usage(800, 40)
+
+        with (
+            patch.object(llm_client, "_generate_anthropic", side_effect=_provider),
+            patch.object(llm_client, "_generate_openai", side_effect=_provider),
+        ):
+            row = await _generate(
+                db, tenant, step["id"], user_id=user.id, session_factory=session_factory
+            )
+        assert row.status == "failed"
+        assert row.tokens_used == 840

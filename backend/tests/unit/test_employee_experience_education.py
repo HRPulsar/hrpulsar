@@ -14,6 +14,7 @@ from app.modules.employee.schemas import (
     PreviousEmploymentCreate,
     PreviousEmploymentUpdate,
     WorkExperienceCreate,
+    WorkExperienceRead,
     WorkExperienceUpdate,
 )
 from fastapi import HTTPException
@@ -197,7 +198,9 @@ class TestWorkExperience:
             ),
             user,
         )
-        assert created["duration"] == "1 year 6 months"
+        assert created["duration_parts"] == {"years": 1, "months": 6, "days": 0}
+        # HRP-1132: the old string field is gone, not reshaped.
+        assert "duration" not in WorkExperienceRead.model_fields
 
 
 # ---------------------------------------------------------------------------

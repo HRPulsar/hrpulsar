@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 from fastapi import Request, status
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import AppError
 from app.modules.auth.models import User
@@ -1625,8 +1625,8 @@ def _legacy_matrix_scale(active_scale: ScaleConfig | None) -> _MatrixScale:
     )
 
 
-async def _load_manager_cell_scores(
-    db: AsyncSession,
+def _load_manager_cell_scores(
+    db: Session,
     tenant_id: uuid.UUID,
     cv_ids: list[uuid.UUID],
     *,
@@ -1655,6 +1655,11 @@ async def _load_manager_cell_scores(
     the cells and the Manager column in the same table can never disagree
     about which round they describe. Only "counted" sheets contribute
     (internal evaluators, plus submitted external ones).
+
+    HRP-774 REDO: sync on purpose - the vacancy report task (a sync Celery
+    session) reads its manager scores through this very function, so the
+    workbook and the matrix cannot pick different sources or rounds again.
+    Async callers go through ``AsyncSession.run_sync``.
     """
 
     # Local imports: manager_assessment_service imports back into this
@@ -1677,19 +1682,17 @@ async def _load_manager_cell_scores(
         legacy_query = legacy_query.where(
             HumanAssessment.competence_id == competence_id
         )
-    legacy_rows = (await db.execute(legacy_query)).scalars().all()
+    legacy_rows = db.execute(legacy_query).scalars().all()
 
     rounds = (
-        (
-            await db.execute(
-                select(AssessmentRound)
-                .where(
-                    AssessmentRound.candidate_vacancy_id.in_(cv_ids),
-                    AssessmentRound.tenant_id == tenant_id,
-                    AssessmentRound.archived_at.is_(None),
-                )
-                .order_by(AssessmentRound.created_at)
+        db.execute(
+            select(AssessmentRound)
+            .where(
+                AssessmentRound.candidate_vacancy_id.in_(cv_ids),
+                AssessmentRound.tenant_id == tenant_id,
+                AssessmentRound.archived_at.is_(None),
             )
+            .order_by(AssessmentRound.created_at)
         )
         .scalars()
         .all()
@@ -1714,7 +1717,7 @@ async def _load_manager_cell_scores(
         score_query = score_query.where(
             AssessmentCompetenceScore.competence_id == competence_id
         )
-    score_rows = (await db.execute(score_query)).all() if rounds else []
+    score_rows = db.execute(score_query).all() if rounds else []
 
     # Which round each candidate's cells describe — the very same choice
     # ``recompute_manager_score`` makes, or the cells and the Manager
@@ -1746,9 +1749,7 @@ async def _load_manager_cell_scores(
     evaluator_names: dict[uuid.UUID, str] = {}
     if user_ids:
         user_rows = (
-            (await db.execute(select(User).where(User.id.in_(user_ids))))
-            .scalars()
-            .all()
+            db.execute(select(User).where(User.id.in_(user_ids))).scalars().all()
         )
         for u in user_rows:
             full = f"{u.first_name or ''} {u.last_name or ''}".strip()
@@ -2167,8 +2168,8 @@ async def get_assessment_matrix(
         }
 
     # HRP-507: both manager surfaces (round sheets + legacy Canvas cells).
-    human_index = await _load_manager_cell_scores(
-        db,
+    human_index = await db.run_sync(
+        _load_manager_cell_scores,
         tenant_id,
         cv_ids,
         legacy_ratio=legacy_ratio,
@@ -2508,8 +2509,8 @@ async def get_assessment_matrix_cell_detail(
 
     # HRP-507: same two manager surfaces the matrix reads, so the
     # drill-down can never contradict the cell it was opened from.
-    manager_index = await _load_manager_cell_scores(
-        db,
+    manager_index = await db.run_sync(
+        _load_manager_cell_scores,
         tenant_id,
         [cv.id],
         competence_id=competence_id,

@@ -105,6 +105,14 @@ def test_roles_jev_predictions_strict_and_decided(review):
     assert s["accuracy"] == pytest.approx(2 / 4) and s["accuracy_decided"] == pytest.approx(3 / 4)
 
 
+def test_a_turn_without_a_question_is_decided_as_the_candidate(review):
+    """Production asks nothing of a turn left empty by redact_pii, and
+    label_speakers_sync makes it the candidate's: so does the scorer."""
+    item = {"id": "a", "answers": [_jev_answer(0.9, 0.1), review.UNANSWERED]}
+    assert review.roles_predictions(item) == ["interviewer", None]
+    assert review.roles_decided(item) == ["interviewer", "candidate"]
+
+
 def test_roles_threshold_sends_unsure_turns_to_the_llm(review):
     jev = [
         {"id": "a", "failed": False, "answers": [_jev_answer(0.99, 0.01), _jev_answer(0.01, 0.99), _jev_answer(0.45, 0.55), _jev_answer(0.55, 0.45)]},
@@ -223,7 +231,7 @@ def test_every_event_loop_gets_its_own_anthropic_client_closed_with_it(review, m
         return client
 
     first = asyncio.run(borrow())
-    # label_speakers_sync: its own asyncio.run inside a worker thread of a running loop.
+    # The speaker_roles LLM pass: its own asyncio.run inside a worker thread of a running loop.
     second = asyncio.run(asyncio.to_thread(asyncio.run, borrow()))
     assert first is not second
     assert first.is_closed() and second.is_closed()

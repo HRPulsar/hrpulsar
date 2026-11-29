@@ -1713,6 +1713,24 @@ async def _ensure_question_unlocked(
     await ensure_vacancy_unlocked(db, tenant_id, "questions", cv_id=cv_id)
 
 
+# HRP-1024: what a question asks. A change of one of these stamps
+# ``edited_at``; marking it asked, moving it or re-anchoring it does not.
+CONTENT_FIELDS = frozenset(
+    {"text", "goal", "priority", "expected_answer_indicators", "follow_ups"}
+)
+
+
+def _content(value: Any) -> Any:
+    """A content field as it reads: the editor sends every field back on any
+    save, trimmed and split into lines, so spacing, blank lines and an
+    empty list against none are no change."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, list):
+        return [v.strip() for v in value if isinstance(v, str) and v.strip()] or None
+    return value or None
+
+
 async def update_question_v2(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1728,12 +1746,16 @@ async def update_question_v2(
     move_to = payload.pop("move_to_set_id", None)
     covered = payload.pop("covered", None)
 
+    if any(
+        _content(getattr(q, field)) != _content(value)
+        for field, value in payload.items()
+        if field in CONTENT_FIELDS
+    ):
+        q.edited_at = datetime.now(UTC)
     for field, value in payload.items():
         setattr(q, field, value)
 
     if covered is True:
-        from datetime import UTC, datetime
-
         q.covered_at = datetime.now(UTC)
         q.covered_method = "manual"
         q.covered_by = current_user_id

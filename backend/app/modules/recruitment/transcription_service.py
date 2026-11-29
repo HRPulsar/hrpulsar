@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import itertools
 import json
 import logging
 import mimetypes
@@ -1063,6 +1064,117 @@ def merge_chunk_results(
     )
 
 
+# HRP-1108: a provider's segment is not a turn. Whisper and the servers
+# that speak its API cut every few seconds, mid-sentence; a diarizer cuts a
+# long answer at each pause. The interview task joins them back - for
+# every provider, after the chain and the role pass.
+# ponytail: thresholds set on the synthetic demo interview; retune on real
+# recordings if turns come out split or glued.
+TURN_GAP_S = 2.0  # a longer silence in one voice starts a new segment
+TURN_MAX_S = 60.0  # a citation plays from its segment's start: keep it near
+# A sentence unit is short: a recogniser that leaves a sentence open must
+# not glue two voices into one unit the role pass then gives one speaker.
+SENTENCE_MAX_S = 20.0
+_SENTENCE_END = (".", "?", "!", "…")
+_CLOSERS = "\"'”’»)]"
+
+
+def _ends_sentence(text: str) -> bool:
+    return text.rstrip().rstrip(_CLOSERS).endswith(_SENTENCE_END)
+
+
+def join_segments(
+    segments: list[TranscriptSegment], *, by_sentence: bool = False
+) -> list[TranscriptSegment]:
+    """Join each segment into the one before while the same voice goes on.
+
+    Same speaker, a pause of at most ``TURN_GAP_S``, the joint segment at
+    most ``TURN_MAX_S`` long. ``by_sentence`` is for a single-voiced
+    transcript, where every segment has the same speaker: there only a
+    segment that leaves its sentence unfinished takes the next one in, up
+    to ``SENTENCE_MAX_S`` - the speaker may change at any sentence end, and
+    the role pass needs whole sentences to tell who said them. A transcript
+    whose segments mostly end without punctuation has no sentences to find
+    and is left as it came.
+    """
+    limit = TURN_MAX_S
+    if by_sentence:
+        ended = sum(_ends_sentence(seg.text) for seg in segments)
+        if ended * 2 <= len(segments):
+            return list(segments)
+        limit = SENTENCE_MAX_S
+    joined: list[TranscriptSegment] = []
+    for seg in segments:
+        prev = joined[-1] if joined else None
+        if (
+            prev is not None
+            and prev.speaker == seg.speaker
+            and seg.start - prev.end <= TURN_GAP_S
+            and seg.end - prev.start <= limit
+            and not (by_sentence and _ends_sentence(prev.text))
+        ):
+            joined[-1] = TranscriptSegment(
+                speaker=prev.speaker,
+                start=prev.start,
+                end=max(prev.end, seg.end),
+                text=f"{prev.text} {seg.text}".strip(),
+                confidence=(
+                    min(prev.confidence, seg.confidence)
+                    if prev.confidence is not None and seg.confidence is not None
+                    else None
+                ),
+            )
+        else:
+            joined.append(seg)
+    return joined
+
+
+# HRP-1108: a diarizer can flicker - hand one person's continuous speech
+# to two speakers in turn, a fragment each, the pieces back to back. What
+# is counted: a speaker switch between two segments of at most
+# FLICKER_SHORT_S (seconds, so any language) with at most FLICKER_GAP_S
+# between them. The pause alone is a weak filter: honest switches leave
+# less than 0.3 s too - a third of AssemblyAI's on the QA interview, a
+# quarter in SpeechKit's clean part, half of the short pairs. The protection
+# is the density: FLICKER_SWITCHES of them within FLICKER_WINDOW_S.
+# Measured on the QA interview (56 min): SpeechKit up to 32 within 5
+# minutes in its dense stretch - flagged; AssemblyAI at most 2, Deepgram
+# none - no 5 to 30-minute stretch of either reaches 20. In production
+# the same interview came back as 1009 segments of 2.71 s, the speaker
+# changing at 87 % of them (~78 changes in 5 minutes).
+# The limits, both ways: an honest conversation with 20 or more quick
+# short switches within 5 minutes (rapid yes/no questions, a panel
+# talking over each other) is taken for a flicker and goes through the
+# role pass; a moderate flicker - SpeechKit's ~7 within 5 minutes outside
+# its dense stretch - is not caught on its own. Ending sentences tells
+# nothing: SpeechKit closes every piece with a period of its own.
+FLICKER_SHORT_S = 2.0
+FLICKER_GAP_S = 0.3
+FLICKER_WINDOW_S = 300.0
+FLICKER_SWITCHES = 20
+
+
+def diarization_flickers(segments: list[TranscriptSegment]) -> bool:
+    """Whether some few minutes of the transcript switch speakers between
+    short, unpaused segments too often to be people taking turns."""
+
+    def short(seg: TranscriptSegment) -> bool:
+        return seg.end - seg.start <= FLICKER_SHORT_S
+
+    switches = [
+        seg.start
+        for prev, seg in itertools.pairwise(segments)
+        if prev.speaker != seg.speaker
+        and short(prev)
+        and short(seg)
+        and seg.start - prev.end <= FLICKER_GAP_S
+    ]
+    return any(
+        switches[i + FLICKER_SWITCHES - 1] - switches[i] <= FLICKER_WINDOW_S
+        for i in range(len(switches) - FLICKER_SWITCHES + 1)
+    )
+
+
 async def _transcribe_chunks(
     provider: TranscriptionProvider,
     chunks: list[tuple[str, float]],
@@ -1246,6 +1358,7 @@ __all__ = [
     "DeepgramProvider",
     "AssemblyAIProvider",
     "get_transcription_chain_sync",
+    "join_segments",
     "merge_chunk_results",
     "transcribe_with_chain",
 ]

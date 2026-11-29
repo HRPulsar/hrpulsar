@@ -723,6 +723,31 @@ class TestYandexDispatch:
             )
         get_openai.assert_called_once_with("ya-byok", llm_client.YANDEX_BASE_URL)
 
+    async def test_tier_name_on_the_tenant_key_runs_in_the_tenant_folder(
+        self, monkeypatch, fake_openai_factory
+    ) -> None:
+        # HRP-1242 review: a workspace on YandexGPT through its own key runs
+        # the tier's short name. The key is folder-scoped, so the name must
+        # expand into the folder of the workspace's row, never the
+        # operator's (the HRP-599 pairing).
+        from app.modules.ai import llm_client
+
+        captured: dict = {}
+        monkeypatch.setattr(llm_client.settings, "yandex_api_key", "")
+        monkeypatch.setattr(llm_client.settings, "yandex_folder_id", "b1goperator")
+        target = providers.GenerationTarget(
+            provider="yandex",
+            api_key="ya-tenant",
+            source="byok",
+            model="gpt://b1gtenant/yandexgpt-lite/latest",
+        )
+        with patch.object(
+            llm_client, "_get_openai", return_value=fake_openai_factory(captured)
+        ) as get_openai:
+            await llm_client.generate("hi", model="yandexgpt", credentials=target)
+        get_openai.assert_called_once_with("ya-tenant", llm_client.YANDEX_BASE_URL)
+        assert captured["model"] == "gpt://b1gtenant/yandexgpt/latest"
+
     async def test_tenant_endpoint_never_gets_the_platform_key(
         self, monkeypatch, fake_openai_factory
     ) -> None:

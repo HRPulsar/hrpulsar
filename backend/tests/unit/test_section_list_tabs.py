@@ -165,6 +165,62 @@ async def test_assessment_tabs_answer_for_ones_own_questionnaire(
     assert own_draft.id  # listed nowhere above
 
 
+async def test_assessment_todo_count_matches_the_tab(
+    client, db, tenant, team, assessment_statuses, assessment_types, monkeypatch
+):
+    """HRP-1126: one COUNT over the tab's own predicate - equal to the
+    tab's ``total`` for a participant with a 360 that holds them twice, a
+    mass group, single assessments and cancelled ones."""
+    head, member = team.head, team.member
+    group = AssessmentGroup(tenant_id=tenant.id, title="Mass 360", initiator_id=head.user.id)
+    db.add(group)
+    await db.commit()
+
+    def assessment(emp, type_code, status, *participants, group_id=None):
+        db.add(
+            Assessment(
+                tenant_id=tenant.id,
+                employee_id=emp.emp.id,
+                type_id=assessment_types[type_code].id,
+                status_id=assessment_statuses[status].id,
+                initiator_id=head.user.id,
+                group_id=group_id,
+                participants=[
+                    AssessmentParticipant(user_id=p.user.id, role=role, is_completed=done)
+                    for p, role, done in participants
+                ],
+            )
+        )
+
+    # Counted: a 360 holding the head twice (one row), two mass children,
+    # a single on review with the head's sheet still open.
+    assessment(member, "360", "in_progress", (member, "self", False), (head, "manager", False), (head, "peer", False))
+    assessment(head, "360", "sent", (head, "self", False), group_id=group.id)
+    assessment(member, "360", "sent", (head, "manager", False), group_id=group.id)
+    assessment(head, "self", "on_review", (head, "self", False))
+    # Not counted: cancelled, done, draft, a completed sheet, someone else's.
+    assessment(head, "self", "cancelled", (head, "self", False))
+    assessment(member, "360", "cancelled", (head, "manager", False), group_id=group.id)
+    assessment(head, "self", "done", (head, "self", False))
+    assessment(head, "self", "draft", (head, "self", False))
+    assessment(member, "360", "in_progress", (head, "manager", True))
+    assessment(member, "self", "sent", (member, "self", False))
+    await db.commit()
+
+    listed = await client.get("/api/assessments-grouped?tab=todo&limit=100", headers=head.h)
+    assert listed.status_code == 200, listed.text
+    # The count must not build the list to take its length (the old way).
+    from app.modules.assessment import service as assessment_service
+
+    def _no_list(*_a, **_k):
+        raise AssertionError("todo-count built the whole list")
+
+    monkeypatch.setattr(assessment_service, "list_assessments_grouped", _no_list)
+    count = await client.get("/api/assessments-grouped/todo-count", headers=head.h)
+    assert count.status_code == 200, count.text
+    assert count.json() == {"count": listed.json()["total"]} == {"count": 4}
+
+
 async def test_plan_tabs_answer_for_ones_own_plans(client, db, tenant, team):
     head, member = team.head, team.member
 

@@ -94,7 +94,9 @@ const LIST: Record<Route, string> = {
 
 /** HRP-1159: three five-minute routes, each ending on a create — the
  * moment the demo card asks about (HRP-1158), so the strip only says
- * "Done" and the card does the rest. */
+ * "Done" and the card does the rest: right away for a plan or an
+ * assessment, for a hire need once the visitor opens its vacancy through
+ * "Go to vacancy" (HRP-1243). */
 const ROUTES: Record<Route, Step[]> = {
   coverage: [
     {

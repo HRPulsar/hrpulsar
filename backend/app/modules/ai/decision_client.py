@@ -34,6 +34,7 @@ from app.modules.ai.providers import base_url_from_settings, decrypt_row_key
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +297,33 @@ def _prior(q: Noul | Choice | Score) -> dict[str, Any]:
     }
 
 
+def _byok_query(tenant_id: uuid.UUID) -> Any:
+    from app.modules.recruitment.models import LLMProviderConfig
+
+    return (
+        select(LLMProviderConfig)
+        .where(
+            LLMProviderConfig.tenant_id == tenant_id,
+            LLMProviderConfig.provider == "jev",
+            LLMProviderConfig.is_active.is_(True),
+        )
+        .order_by(LLMProviderConfig.updated_at.desc())
+        .limit(1)
+    )
+
+
+def _byok_provider(row: Any) -> DecisionProvider | None:
+    key = decrypt_row_key(row) if row is not None else None
+    if row is None or not key:
+        return None
+    base_url = base_url_from_settings(row.settings)
+    return JevProvider(
+        key,
+        base_url or settings.jev_base_url,
+        tenant_endpoint=base_url is not None,
+    )
+
+
 async def resolve_provider(
     db: AsyncSession | None, tenant_id: uuid.UUID
 ) -> DecisionProvider | None:
@@ -306,34 +334,32 @@ async def resolve_provider(
     key: the platform key is never sent to a tenant-chosen endpoint.
     """
     if db is not None:
-        from app.modules.recruitment.models import LLMProviderConfig
-
-        row = (
-            await db.execute(
-                select(LLMProviderConfig)
-                .where(
-                    LLMProviderConfig.tenant_id == tenant_id,
-                    LLMProviderConfig.provider == "jev",
-                    LLMProviderConfig.is_active.is_(True),
-                )
-                .order_by(LLMProviderConfig.updated_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        key = decrypt_row_key(row) if row is not None else None
-        if row is not None and key:
-            base_url = base_url_from_settings(row.settings)
-            return JevProvider(
-                key,
-                base_url or settings.jev_base_url,
-                tenant_endpoint=base_url is not None,
-            )
+        row = (await db.execute(_byok_query(tenant_id))).scalar_one_or_none()
+        if (byok := _byok_provider(row)) is not None:
+            return byok
     # HRP-1005: the platform key reaches only tenants with jev on their
     # processor list — without a session the list cannot be read.
     if settings.jev_api_key and db is not None:
         from app.modules.ai import processors
 
         if "jev" in await processors.allowed_processors(db, tenant_id):
+            return JevProvider(settings.jev_api_key, settings.jev_base_url)
+    return None
+
+
+def resolve_provider_sync(db: Session, tenant_id: uuid.UUID) -> DecisionProvider | None:
+    """Sync twin of :func:`resolve_provider` for Celery workers (HRP-991).
+
+    Workers hold a sync ``Session``; without this twin a tenant's BYOK row
+    is never read there and the call would go out on the platform key.
+    """
+    row = db.execute(_byok_query(tenant_id)).scalar_one_or_none()
+    if (byok := _byok_provider(row)) is not None:
+        return byok
+    if settings.jev_api_key:
+        from app.modules.ai import processors
+
+        if "jev" in processors.allowed_processors_sync(db, tenant_id):
             return JevProvider(settings.jev_api_key, settings.jev_base_url)
     return None
 
@@ -358,15 +384,7 @@ async def decide(
         try:
             provider = await resolve_provider(db, tenant)
         except Exception as exc:  # noqa: BLE001 - a failed key lookup means the old path
-            DECISION_CALLS.labels("none", "resolve_error").inc()
-            logger.warning(
-                "decision.fallback",
-                extra={
-                    "tenant_id": str(tenant),
-                    "reason": "resolve_error",
-                    "error": type(exc).__name__,
-                },
-            )
+            _resolve_failed(tenant, exc)
             return None
     if provider is None:
         DECISION_CALLS.labels("none", "not_configured").inc()
@@ -425,6 +443,50 @@ async def decide(
         },
     )
     return result
+
+
+def decide_sync(
+    state: Any,
+    questions: dict[str, Question],
+    *,
+    tenant: uuid.UUID,
+    db: Session,
+) -> DecisionAnswers | None:
+    """:func:`decide` for Celery workers, which hold a sync ``Session``.
+
+    Runs its own event loop, so call it where none is running — the same
+    place the worker runs its LLM calls with ``asyncio.run``. The decision
+    metrics count in the worker process, which ``/metrics`` does not serve:
+    callers log what they need (HRP-991).
+    """
+    try:
+        # A savepoint: a failed lookup must not leave the worker's own
+        # transaction aborted for its next query.
+        with db.begin_nested():
+            provider = resolve_provider_sync(db, tenant)
+    except Exception as exc:  # noqa: BLE001 - a failed key lookup means the old path
+        _resolve_failed(tenant, exc)
+        return None
+    if provider is None:
+        DECISION_CALLS.labels("none", "not_configured").inc()
+        return None
+    try:
+        return asyncio.run(decide(state, questions, tenant=tenant, provider=provider))
+    except RuntimeError as exc:  # called inside a running loop: still the old path
+        _fallback(provider, tenant, "error", exc)
+        return None
+
+
+def _resolve_failed(tenant: uuid.UUID, exc: Exception) -> None:
+    DECISION_CALLS.labels("none", "resolve_error").inc()
+    logger.warning(
+        "decision.fallback",
+        extra={
+            "tenant_id": str(tenant),
+            "reason": "resolve_error",
+            "error": type(exc).__name__,
+        },
+    )
 
 
 def _parse(

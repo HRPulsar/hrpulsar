@@ -19,6 +19,7 @@ import { FeedbackRatingButtons } from "@/components/feedback-rating";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /** HRP-1158: the timer card is for visitors who only browse, so it comes
  * after a minute (it was five, HRP-587). Overridable per deployment via
@@ -40,10 +41,11 @@ const STORAGE_PREFIX = "demo_feedback_done:";
  * navigate) never reached it. */
 const START_PREFIX = "demo_feedback_start:";
 
-/** Contacts from the last call-back request, so the next one opens with
- * them filled in. Per tab (sessionStorage): the visitor's own details
- * need not outlive the browsing session. They never fill the save block:
- * a call-back request must not turn into an account request on Send. */
+/** Contacts the visitor left last, so the next card opens with them
+ * filled in — the email on every card (HRP-1130), name and phone on the
+ * call-back request. Per tab (sessionStorage): the visitor's own details
+ * need not outlive the browsing session. They never tick the save
+ * checkbox: a call-back request must not turn into an account request. */
 const CONTACT_PREFIX = "demo_feedback_contact:";
 
 /** Save access requested from a card or the banner's modal (HRP-1160):
@@ -57,6 +59,14 @@ export const DEMO_SAVE_STATE_EVENT = "hrpulsar:demo-save-state";
 /** Fired by the demo banner's "Talk to us" button: opens the card right
  * away, whether or not the timer ran or the card was dismissed before. */
 export const OPEN_DEMO_FEEDBACK_EVENT = "hrpulsar:demo-feedback-open";
+
+/** HRP-1243: the hire need's card waits for the vacancy. On the process
+ * page it covered the "Go to vacancy" link it asks about, so the create
+ * only marks it due; the vacancy's "Based on {process}" line
+ * (HireNeedOriginLine) fires this event with `true` once it loads and
+ * `false` when it goes, and a due card shows while it is there. */
+export const HIRE_NEED_VACANCY_EVENT = "hrpulsar:hire-need-vacancy";
+const ON_VACANCY: MomentContext = "hire_need_created";
 
 // Storage can be off (private mode): a flag that cannot be read is unset,
 // one that cannot be written is simply asked about again.
@@ -89,6 +99,17 @@ export function setDemoFlag(prefix: string, tenantId: string) {
 
 type MomentContext = Exclude<FeedbackContext, "timer">;
 type Moment = { context: MomentContext; title: string | null };
+const HIRE_NEED_MOMENT: Moment = { context: ON_VACANCY, title: null };
+
+/** The hire need's card is due (here or in storage), not yet asked, and
+ * its vacancy is on screen. */
+function hireNeedDue(state: { due: boolean; onVacancy: boolean }, doneKey: string): boolean {
+  return (
+    state.onVacancy &&
+    (state.due || !!stored(`${doneKey}:${ON_VACANCY}:due`)) &&
+    !stored(`${doneKey}:${ON_VACANCY}`)
+  );
+}
 
 /** Value moments (HRP-1158): a successful POST to `path` opens the card
  * for `context`, once per sandbox. `:id` stands for any one segment;
@@ -165,6 +186,9 @@ const ANSWERS = [
 ] as const;
 
 type Answer = (typeof ANSWERS)[number][0];
+
+/** Shape check before Send — the server's EmailStr has the last word. */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 type Contacts = { name: string; email: string; phone: string };
 type Card = "contact" | "moment" | "survey";
 
@@ -191,10 +215,12 @@ function phoneEnabled(): boolean {
  * - "Talk to us" from the banner: a call-back request (HRP-587);
  * - a value moment — the visitor just made a plan, an assessment, a
  *   process breakdown or a hire need: one question about that object,
- *   once per kind (HRP-1158);
+ *   once per kind (HRP-1158); the hire need's on its vacancy (HRP-1243);
  * - the timer, for visitors who only browse: a short survey.
- * The last two carry the save-access block (HRP-1160) until an email was
- * left. Renders nothing outside a demo session — `tenant_is_demo` is
+ * Every card needs an email to send (HRP-1130): a demo visitor is
+ * anonymous otherwise. The last two carry the save-access block
+ * (HRP-1160), a checkbox that uses the same email, until access was
+ * requested. Renders nothing outside a demo session — `tenant_is_demo` is
  * never set on a community build, so the component is inert there. */
 export function DemoFeedbackPopup() {
   const { user } = useAuth();
@@ -207,6 +233,11 @@ export function DemoFeedbackPopup() {
   // Remounts the card per opening and per kind: answers belong to their
   // card, also when a moment replaces an open timer card.
   const [opened, setOpened] = useState(0);
+  // HRP-1243: the due mark in memory too - storage that keeps nothing must
+  // not lose the card (a flag that cannot be written is asked again) - and
+  // whether the vacancy is on screen, so a card of another kind closed
+  // there hands the slot over.
+  const hireNeed = useRef({ due: false, onVacancy: false });
 
   const isDemo = !!user?.tenant_is_demo;
   const tenantId = user?.tenant_id ?? "";
@@ -245,24 +276,36 @@ export function DemoFeedbackPopup() {
   useEffect(() => {
     if (!isDemo || !tenantId) return;
     const pending: ReturnType<typeof setTimeout>[] = [];
+    function show(hit: Moment) {
+      // The moment replaces an open timer card. A moment card already
+      // open keeps the slot; this one is not marked, so the next
+      // action of its kind asks again.
+      setSurveyDue(false);
+      setMoment((open) => open ?? hit);
+    }
     function onMutation(e: Event) {
       const hit = matchMoment((e as CustomEvent<MutationEventDetail>).detail);
       if (!hit) return;
       store(doneKey);
       if (stored(`${doneKey}:${hit.context}`)) return;
-      pending.push(
-        setTimeout(() => {
-          // The moment replaces an open timer card. A moment card already
-          // open keeps the slot; this one is not marked, so the next
-          // action of its kind asks again.
-          setSurveyDue(false);
-          setMoment((open) => open ?? hit);
-        }, MOMENT_DELAY_MS),
-      );
+      if (hit.context === ON_VACANCY) {
+        // An open timer card would cover the link just the same.
+        setSurveyDue(false);
+        hireNeed.current.due = true;
+        store(`${doneKey}:${ON_VACANCY}:due`);
+        return;
+      }
+      pending.push(setTimeout(() => show(hit), MOMENT_DELAY_MS));
+    }
+    function onVacancy(e: Event) {
+      hireNeed.current.onVacancy = (e as CustomEvent<boolean>).detail === true;
+      if (hireNeedDue(hireNeed.current, doneKey)) show(HIRE_NEED_MOMENT);
     }
     window.addEventListener(MUTATION_EVENT, onMutation);
+    window.addEventListener(HIRE_NEED_VACANCY_EVENT, onVacancy);
     return () => {
       window.removeEventListener(MUTATION_EVENT, onMutation);
+      window.removeEventListener(HIRE_NEED_VACANCY_EVENT, onVacancy);
       pending.forEach(clearTimeout);
     };
   }, [isDemo, tenantId, doneKey]);
@@ -278,7 +321,16 @@ export function DemoFeedbackPopup() {
     if (which === "contact") setContactOpen(false);
     if (which === "moment" && moment) {
       store(`${doneKey}:${moment.context}`);
-      setMoment(null);
+      // Asked: without storage the done mark above is lost, and a due mark
+      // left in memory would ask again on every vacancy.
+      if (moment.context === ON_VACANCY) hireNeed.current.due = false;
+      // HRP-1243: a card of another kind held the slot on the hire need's
+      // vacancy - the hire need's card takes it over, still on that page.
+      setMoment(
+        moment.context !== ON_VACANCY && hireNeedDue(hireNeed.current, doneKey)
+          ? HIRE_NEED_MOMENT
+          : null,
+      );
     }
     if (which === "survey") {
       store(doneKey);
@@ -337,8 +389,11 @@ function DemoCard({
       return { name: "", email: "", phone: "" };
     }
   });
-  const [saveEmail, setSaveEmail] = useState("");
+  const [cardEmail, setCardEmail] = useState(contacts.email);
+  const [keepData, setKeepData] = useState(false);
   const [saveName, setSaveName] = useState("");
+  // The email error waits for a first blur or Send (checklist item 9).
+  const [emailTouched, setEmailTouched] = useState(false);
   const [sending, setSending] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   // A Send that half-failed is retried without the half that went through.
@@ -347,17 +402,20 @@ function DemoCard({
 
   const contact = card === "contact";
   const showSave = !contact && !saved;
-  const email = saveEmail.trim();
+  const email = (contact ? contacts.email : cardEmail).trim();
+  const emailInvalid = !EMAIL_RE.test(email);
   const hasFeedback =
     card === "moment"
       ? !!(answer || message.trim())
       : !!(rating || clarity || message.trim());
-  const wantsSave = showSave && !!email;
+  // Leaving an email no longer asks for an account by itself: the email
+  // is required now, so saving is the checkbox's explicit choice.
+  const wantsSave = showSave && keepData;
   const verifying = wantsSave && !turnstile.isReady;
-  // The call-back card needs an email or a phone: `required` makes the
-  // browser say so on Send, instead of a disabled button with no reason.
-  const reachable = !!(contacts.email.trim() || contacts.phone.trim());
   const canSend = contact || ((hasFeedback || wantsSave) && !verifying);
+  // Nothing to send yet on a moment or timer card: say what is missing.
+  const needsContent = !contact && !hasFeedback && !wantsSave;
+  const sendHint = showSave ? "demoSendNeedsContentOrSave" : "demoSendNeedsContent";
 
   function setContact(field: keyof Contacts, value: string) {
     setContacts((prev) => ({ ...prev, [field]: value }));
@@ -368,7 +426,7 @@ function DemoCard({
       source: "demo",
       message: message.trim(),
       contact_name: contacts.name.trim() || null,
-      contact_email: contacts.email.trim() || null,
+      contact_email: email,
       contact_phone: contacts.phone.trim() || null,
     });
     store(contactKey, JSON.stringify(contacts), "session");
@@ -392,8 +450,8 @@ function DemoCard({
           clarity: card === "survey" ? clarity : null,
           message: message.trim(),
           // Ties the answer to the save-access request on the Slack side.
-          contact_email: email || null,
-          contact_name: (email && saveName.trim()) || null,
+          contact_email: email,
+          contact_name: (wantsSave && saveName.trim()) || null,
         }).then(
           () => {
             feedbackSent.current = true;
@@ -432,14 +490,21 @@ function DemoCard({
       setErrors(failed);
       return;
     }
-    toast.success(savedHere.current ? t("demoSaveSent") : t("sent"));
+    store(contactKey, JSON.stringify({ ...contacts, email }), "session");
+    // Like the banner's modal (HRP-1161): the address is confirmed first.
+    toast.success(
+      savedHere.current ? t("demoSaveCheckEmail", { email }) : t("sent"),
+    );
     onClose(showSave && !savedHere.current);
   }
 
   async function send(e: React.FormEvent) {
-    // Submitting through a <form> lets the browser reject a malformed
-    // email with its own localized hint, instead of a raw 422.
     e.preventDefault();
+    if (emailInvalid) {
+      // Send stays live and says why, rather than a silent disabled button.
+      setEmailTouched(true);
+      return;
+    }
     setSending(true);
     setErrors([]);
     try {
@@ -461,9 +526,42 @@ function DemoCard({
         : t(copy.heading)
       : t("demoTitle");
 
+  const showEmailError = emailTouched && emailInvalid;
+  const emailField = (
+    <div className="space-y-1">
+      <Input
+        type="email"
+        value={contact ? contacts.email : cardEmail}
+        required
+        maxLength={320}
+        autoComplete="email"
+        placeholder={t("emailRequiredPlaceholder")}
+        aria-label={t("emailLabel")}
+        aria-invalid={showEmailError || undefined}
+        aria-describedby={showEmailError ? "demo-feedback-email-error" : undefined}
+        onChange={(e) =>
+          contact ? setContact("email", e.target.value) : setCardEmail(e.target.value)
+        }
+        onBlur={() => email && setEmailTouched(true)}
+        data-testid="demo-feedback-input-email"
+      />
+      {showEmailError && (
+        <p
+          id="demo-feedback-email-error"
+          className="text-xs text-destructive"
+          data-testid="demo-feedback-email-error"
+        >
+          {t("emailRequired")}
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <form
       onSubmit={send}
+      // Our own email check speaks in the card's language and style.
+      noValidate
       // Corner card, never a backdrop: the demo tour behind it stays
       // clickable (HRP-587 acceptance criterion 3).
       className="fixed bottom-4 right-4 z-50 max-h-[calc(100vh-2rem)] w-[min(24rem,calc(100vw-2rem))] space-y-3 overflow-y-auto rounded-xl border border-border bg-popover p-4 text-sm text-popover-foreground shadow-xl"
@@ -497,21 +595,11 @@ function DemoCard({
             onChange={(e) => setContact("name", e.target.value)}
             data-testid="demo-feedback-input-name"
           />
-          <Input
-            type="email"
-            value={contacts.email}
-            required={!reachable}
-            autoComplete="email"
-            placeholder={t("emailPlaceholder")}
-            aria-label={t("emailLabel")}
-            onChange={(e) => setContact("email", e.target.value)}
-            data-testid="demo-feedback-input-email"
-          />
+          {emailField}
           {phoneEnabled() && (
             <Input
               type="tel"
               value={contacts.phone}
-              required={!reachable}
               maxLength={40}
               autoComplete="tel"
               placeholder={t("phonePlaceholder")}
@@ -593,33 +681,34 @@ function DemoCard({
         />
       </div>
 
+      {!contact && emailField}
+
       {showSave && (
         <div
           className="space-y-1.5 border-t border-border pt-3"
           data-testid="demo-feedback-save"
         >
-          <p className="font-medium">{t("demoSaveQuestion")}</p>
-          <Input
-            type="email"
-            value={saveEmail}
-            // Only a name typed without an email needs pointing out.
-            required={!!saveName.trim()}
-            maxLength={320}
-            autoComplete="email"
-            placeholder={t("emailPlaceholder")}
-            aria-label={t("emailLabel")}
-            onChange={(e) => setSaveEmail(e.target.value)}
-            data-testid="demo-feedback-save-email"
-          />
-          <Input
-            value={saveName}
-            maxLength={100}
-            autoComplete="name"
-            placeholder={t("demoSaveNamePlaceholder")}
-            aria-label={t("demoSaveNamePlaceholder")}
-            onChange={(e) => setSaveName(e.target.value)}
-            data-testid="demo-feedback-save-name"
-          />
+          <label className="flex items-start gap-2 font-medium">
+            <input
+              type="checkbox"
+              checked={keepData}
+              onChange={(e) => setKeepData(e.target.checked)}
+              className="mt-0.5"
+              data-testid="demo-feedback-save-keep"
+            />
+            {t("demoSaveKeep")}
+          </label>
+          {keepData && (
+            <Input
+              value={saveName}
+              maxLength={100}
+              autoComplete="name"
+              placeholder={t("demoSaveNamePlaceholder")}
+              aria-label={t("demoSaveNamePlaceholder")}
+              onChange={(e) => setSaveName(e.target.value)}
+              data-testid="demo-feedback-save-name"
+            />
+          )}
           {turnstile.failed && (
             <p
               className="text-destructive"
@@ -651,18 +740,45 @@ function DemoCard({
         </div>
       )}
 
-      <Button
-        type="submit"
-        className="w-full"
-        disabled={sending || !canSend}
-        data-testid="demo-feedback-submit"
-      >
-        {sending
-          ? t("sending")
-          : verifying && !turnstile.failed
-            ? tDemo("demoVerifying")
-            : t("send")}
-      </Button>
+      {needsContent ? (
+        // A disabled button gets no pointer events: the span carries the
+        // reason (checklist item 4).
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                tabIndex={0}
+                className="flex w-full"
+                aria-label={t(sendHint)}
+                data-testid="demo-feedback-submit-hint"
+              />
+            }
+          >
+            <Button
+              type="submit"
+              className="w-full"
+              disabled
+              data-testid="demo-feedback-submit"
+            >
+              {t("send")}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t(sendHint)}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={sending || !canSend}
+          data-testid="demo-feedback-submit"
+        >
+          {sending
+            ? t("sending")
+            : verifying && !turnstile.failed
+              ? tDemo("demoVerifying")
+              : t("send")}
+        </Button>
+      )}
     </form>
   );
 }

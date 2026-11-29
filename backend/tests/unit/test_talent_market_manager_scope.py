@@ -462,3 +462,46 @@ async def test_the_division_picker_offers_what_create_accepts(
             json={"title": "Unfiled", "card_type": "vacancy"},
         )
         assert r.status_code == 201, (who, r.text)
+
+
+async def test_no_division_is_offered_only_to_who_keeps_the_card(
+    client: AsyncClient, board
+):
+    """HRP-470: a division head holds another author's card only through
+    its division - clearing it would file the card out of their reach, so
+    the card says so (``can_clear_division``) on the detail - the one read
+    that computes it; the list and mutation responses do not carry it, so
+    nothing merges an uncomputed True into the page. Their own card and the
+    admin level keep it either way."""
+    card_id = str(board["mine_card"].id)
+    head = _headers(board["mgr_user"])
+    detail = (await client.get(f"/api/talent-market/{card_id}", headers=head)).json()
+    assert (detail["can_manage"], detail["can_clear_division"]) == (True, False)
+    listed = (
+        await client.post("/api/talent-market/search", headers=head, json={"limit": 50})
+    ).json()["items"]
+    assert all("can_clear_division" not in c for c in listed)
+    updated = await client.put(
+        f"/api/talent-market/{card_id}", headers=head, json={"title": "Renamed"}
+    )
+    assert updated.status_code == 200, updated.text
+    assert "can_clear_division" not in updated.json()
+
+    own = await client.post(
+        "/api/talent-market",
+        headers=head,
+        json={
+            "title": "Own",
+            "card_type": "vacancy",
+            "division_id": str(board["mine_division"].id),
+        },
+    )
+    own_detail = (
+        await client.get(f"/api/talent-market/{own.json()['id']}", headers=head)
+    ).json()
+    assert own_detail["can_clear_division"] is True
+
+    admin = _headers(board["admin_user"])
+    assert (await client.get(f"/api/talent-market/{card_id}", headers=admin)).json()[
+        "can_clear_division"
+    ] is True

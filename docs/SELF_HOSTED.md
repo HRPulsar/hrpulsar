@@ -200,6 +200,8 @@ the hosted-product entry surface.
 | `DATABASE_URL` | No | Auto-configured | PostgreSQL connection string |
 | `REDIS_URL` | No | Auto-configured | Redis connection string |
 | `ANTHROPIC_API_KEY` | No | — | Claude API key (for AI features) |
+| `ANTHROPIC_AWS_WORKSPACE_ID` | No | — | Claude through Claude Platform on AWS instead of `ANTHROPIC_API_KEY`: the workspace ID (`wrkspc_...`). Set this or `ANTHROPIC_API_KEY`, not both — the application refuses to start with both. Setup steps are in [Claude through Claude Platform on AWS](#claude-through-claude-platform-on-aws) |
+| `ANTHROPIC_AWS_REGION` | With `ANTHROPIC_AWS_WORKSPACE_ID` | — | AWS region the Claude Platform on AWS workspace was created in, e.g. `us-east-1` |
 | `OPENAI_API_KEY` | No | — | OpenAI API key (for AI features) |
 | `GEMINI_API_KEY` | No | — | Gemini API key (for AI features) |
 | `YANDEX_API_KEY` | No | — | Yandex Foundation Models API key (for AI features) |
@@ -209,7 +211,7 @@ the hosted-product entry surface.
 | `DEEPGRAM_API_KEY` | No | — | Deepgram key for interview transcription |
 | `YANDEX_SPEECHKIT_API_KEY` | No | — | Yandex SpeechKit key for interview transcription; falls back to the `YANDEX_API_KEY` service account and uses `YANDEX_FOLDER_ID` |
 | `TRANSCRIPTION_PROVIDER_DEFAULT` | No | Empty (measured order) | Platform-keyed transcription provider tried first (`whisper`, `deepgram`, `assemblyai`, `yandex_speechkit`); the others follow in the order AssemblyAI, Deepgram, SpeechKit, Whisper, which is also the order when empty. A workspace's own keys always go first. An unknown value stops the application at startup |
-| `AI_PROCESSORS_DEFAULT` | No | Empty (all allowed) | Comma-separated AI processors every workspace may use on the platform's keys: `anthropic`, `openai`, `gemini`, `yandex`, `jev`, `deepgram`, `assemblyai`. Empty (default) allows all. An unknown name stops the application at startup |
+| `AI_PROCESSORS_DEFAULT` | No | Empty (all but `jev`) | Comma-separated AI processors every workspace may use on the platform's keys: `anthropic`, `openai`, `gemini`, `yandex`, `jev`, `deepgram`, `assemblyai`. Empty (default) allows all of them except `jev`, which is opt-in: allow it per workspace in platform admin, or turn it on for every workspace by writing out the whole list with `jev` in it — the list is exhaustive, so `AI_PROCESSORS_DEFAULT=jev` alone would leave only Jev (e.g. `anthropic,openai,gemini,yandex,deepgram,assemblyai,jev`). An unknown name stops the application at startup |
 | `SMTP_HOST` | No | — | SMTP server for email notifications |
 | `SMTP_PORT` | No | `587` | SMTP port |
 | `SMTP_USER` | No | — | SMTP username |
@@ -244,6 +246,35 @@ the hosted-product entry surface.
 | `SENTRY_TRACES_SAMPLE_RATE` | No | `0.1` | Share of backend transactions sampled for performance tracing, `0`–`1` |
 | `NEXT_PUBLIC_SENTRY_DSN` | No | — | Web UI error-tracking DSN. Read at runtime, so changing it needs a container restart, not a rebuild (frontend) |
 | `NEXT_PUBLIC_SENTRY_ENVIRONMENT` | No | — | Environment name reported with every web UI event (frontend) |
+
+### Claude through Claude Platform on AWS
+
+Claude Platform on AWS is Anthropic's Claude API reached through your AWS
+account: requests are signed with AWS IAM credentials and billed through AWS
+Marketplace. Models and model names are the same as on the direct API.
+
+1. In the AWS Console, open the Claude Platform on AWS service page and sign up.
+2. Enable outbound web identity federation once per AWS account:
+   `aws iam enable-outbound-web-identity-federation`. Without it every request
+   is refused with 403, whatever the IAM policy says.
+3. Create a workspace and note its ID (`wrkspc_...`) and its region.
+4. Give the IAM user or role the application runs as two policy statements:
+   `aws-external-anthropic:CreateInference` and
+   `aws-external-anthropic:ListModels` on the workspace
+   (`arn:aws:aws-external-anthropic:<region>:<account-id>:workspace/<workspace-id>`),
+   and, in a separate statement on `"Resource": "*"`,
+   `sts:GetWebIdentityToken` and `sts:TagGetWebIdentityToken`. Scoped to the
+   workspace ARN, the STS actions are refused with 403.
+5. Set `ANTHROPIC_AWS_WORKSPACE_ID` and `ANTHROPIC_AWS_REGION`, remove
+   `ANTHROPIC_API_KEY`, and give the containers AWS credentials:
+   - access keys: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in `.env`
+     (the bundled compose file passes `.env` to the backend, worker and beat);
+   - a named profile: mount `~/.aws` into those containers and set `AWS_PROFILE`;
+   - an EC2 instance role: set the instance metadata hop limit to 2 or more,
+     so that the containers can reach the instance metadata service.
+
+A workspace that brings its own Anthropic key keeps calling the Claude API
+directly.
 
 ## Branding
 

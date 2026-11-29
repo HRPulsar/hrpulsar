@@ -147,7 +147,7 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
     import asyncio
     import uuid
 
-    from sqlalchemy import create_engine, delete, select
+    from sqlalchemy import create_engine, delete
     from sqlalchemy.orm import Session
 
     from app.config import settings
@@ -347,13 +347,11 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
             # conducted in. Follow the tenant's content_language when it
             # has one and let the provider detect otherwise — the previous
             # hardcoded "en" transcribed Russian interviews as gibberish.
-            from app.modules.ai_settings.models import TenantAISettings
+            from app.modules.recruitment.analysis_language import (
+                transcription_language_sync,
+            )
 
-            language = db.execute(
-                select(TenantAISettings.content_language).where(
-                    TenantAISettings.tenant_id == uuid.UUID(tenant_id)
-                )
-            ).scalar_one_or_none()
+            language = transcription_language_sync(db, tenant_id)
 
             # HRP-646: a 500 MB screen recording is not what a
             # transcription API should be fed. ffmpeg drops the video track
@@ -401,21 +399,19 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
             # HRP-646: a provider without diarization (Whisper) returns the
             # whole interview as one voice, and the analysis then scores
             # competences unable to tell the candidate's words from the
-            # question that prompted them. Recover the roles with an LLM
+            # question that prompted them. Recover the roles with the role
             # pass; if it cannot, the single-speaker transcript stands.
-            if result.segments and len({s.speaker for s in result.segments}) < 2:
-                from app.modules.recruitment.speaker_roles import label_speakers_sync
+            # HRP-1108: Whisper cuts every few seconds, mid-sentence, and a
+            # role told apart on "on the shaft at" is a coin toss - the
+            # pass reads whole sentences, and the turns are joined after.
+            # A diarization that flickers goes the same way.
+            from app.modules.recruitment.speaker_roles import speaker_turns
 
-                relabelled = label_speakers_sync(
-                    db,
-                    uuid.UUID(tenant_id),
-                    result.segments,
-                    language=language,
-                )
-                if relabelled:
-                    result.segments = relabelled
-                if (refused := consent_refused()) is not None:
-                    return refused
+            result.segments = speaker_turns(
+                db, uuid.UUID(tenant_id), result.segments, language=language
+            )
+            if (refused := consent_refused()) is not None:
+                return refused
 
             db.execute(
                 delete(InterviewSegment).where(
@@ -426,6 +422,11 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
 
             interview.transcript = redact_pii(result.full_text)
             interview.transcription_provider = result.provider
+            # HRP-992: the transcript is the recogniser's again - the type
+            # says which file it heard, as an upload of the recording does.
+            # Text pasted over the recording earlier made it a text
+            # transcript, and the language gate would pass it by.
+            interview.type = "audio" if interview.audio_file_id else "video"
             if result.duration_seconds:
                 interview.duration_seconds = int(result.duration_seconds)
 
@@ -492,6 +493,153 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
         raise self.retry(exc=exc)
     finally:
         engine.dispose()
+
+
+# Providers stamped on a transcript no recogniser produced: the demo seed's
+# text (even with a seeded recording attached) and the demo kill-switch's.
+_NOT_RECOGNISED = frozenset({"seeded", "demo-killswitch"})
+
+
+def _pre_check(db, tenant_id: str, document: str | None, gates: tuple[str, ...]):
+    """HRP-992: the record of the gate ``document`` fails, or None.
+
+    A document without text is not asked.
+    """
+    from app.modules.recruitment import pre_check
+    from app.modules.recruitment.analysis_language import (
+        transcription_language_sync,
+    )
+
+    if not document:
+        return None
+    return pre_check.check(
+        db,
+        uuid.UUID(tenant_id),
+        document=document,
+        gates=gates,
+        # The tenant's explicit content language - the hint the speech
+        # recognition got; none set, and the language is not asked.
+        expected_language=(
+            transcription_language_sync(db, tenant_id)
+            if "language_matches" in gates
+            else None
+        ),
+    )
+
+
+def _stop_at_pre_check(db, tenant_id: str, run, rejection: dict, *, interview, cv):
+    """HRP-992: a gate rejected a document. The run stops before its first
+    LLM stage and its credits come back as on a cancel there.
+
+    The run is re-read under a row lock and closed in the transaction that
+    refunds it: a cancel that landed meanwhile wins (no second refund), and
+    the failure is never committed without its refund. The reason is stored
+    as a code - the UI words it in the reader's language.
+    """
+    import asyncio
+
+    from app.modules.recruitment.pre_check import REJECTION_CODES
+
+    code = REJECTION_CODES[rejection["rejected_by"]]
+    db.commit()  # end the worker's read transaction; the stop takes its own
+    if run is None:
+        # A run enqueued before every enqueue stamped a row: nothing to refund.
+        if interview is not None:
+            interview.analysis_status = "failed"
+            interview.analysis_error = code
+            db.commit()
+        stopped = True
+    else:
+        stopped = asyncio.run(
+            _close_rejected_run(
+                run.id,
+                tenant_id,
+                code,
+                rejection,
+                interview.id if interview is not None else None,
+            )
+        )
+    if not stopped:
+        logger.info("Run %s was cancelled before the pre-check stopped it", run.id)
+        return {"status": "cancelled", "run_id": str(run.id)}
+    # The run is closed and refunded: nothing after this may raise into the
+    # task's failure handler, which would write the run over and retry it.
+    try:
+        _notify_analysis_result(
+            db,
+            tenant_id=uuid.UUID(tenant_id),
+            cv=cv,
+            mode=run.mode if run is not None else "full",
+            ok=False,
+            candidate_name=(
+                _candidate_name_for_cv(db, cv.id) if cv is not None else None
+            ),
+            recipient_ids=[
+                run.created_by_id if run is not None else None,
+                interview.interviewer_id if interview is not None else None,
+            ],
+            extra={"error": code},
+        )
+    except Exception:  # noqa: BLE001 - a notice must not reopen a closed run
+        logger.exception("Pre-check notification failed for run %s", run)
+    return {"status": "rejected", "gate": rejection["rejected_by"]}
+
+
+async def _close_rejected_run(
+    run_id: uuid.UUID,
+    tenant_id: str,
+    code: str,
+    rejection: dict,
+    interview_id: uuid.UUID | None,
+) -> bool:
+    """One transaction on a short-lived async engine - the credit engine is
+    async (the ``auto_chain_step`` pattern). False when the run is no longer
+    in flight (cancelled meanwhile): nothing is written."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.config import settings
+    from app.database import make_async_engine
+    from app.modules.recruitment import resume_analysis_service
+    from app.modules.recruitment.models import AIAnalysisRun, Interview
+
+    engine = make_async_engine(
+        settings.database_url,
+        pool_size=1,
+        max_overflow=1,
+        pool_recycle=300,
+        pool_pre_ping=True,
+    )
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False
+    )
+    try:
+        async with session_factory() as adb:
+            run = (
+                await adb.execute(
+                    select(AIAnalysisRun)
+                    .where(AIAnalysisRun.id == run_id)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if run is None or run.status not in ("pending", "processing"):
+                return False
+            # Settled first: it reads the bulk mark the run was created with.
+            await resume_analysis_service.settle_unfinished_run(
+                adb, uuid.UUID(tenant_id), run.created_by_id, run, refund=True
+            )
+            run.status = "failed"
+            run.error_message = code
+            run.analysis_data = {**(run.analysis_data or {}), "pre_check": rejection}
+            if interview_id is not None:
+                interview = await adb.get(Interview, interview_id)
+                if interview is not None:
+                    interview.analysis_status = "failed"
+                    interview.analysis_error = code
+            await adb.commit()
+            return True
+    finally:
+        await engine.dispose()
 
 
 def _consent_withdrawn(db, tenant_id, candidate_vacancy_id) -> bool:
@@ -687,6 +835,7 @@ def _finalize_full_analysis_run(
     analysed_transcript_hash: str | None = None,
     had_resume: bool | None = None,
     citation_check: dict | None = None,
+    pre_check_record: dict | None = None,
 ) -> None:
     """HRP-204: mirror a successful full analysis into ``ai_analysis_runs``.
 
@@ -807,6 +956,9 @@ def _finalize_full_analysis_run(
         "key_risk": analysis.key_risk,
         "risk_mitigation": analysis.risk_mitigation,
     }
+    if pre_check_record is not None:
+        # HRP-992: the resume the pre-check left out of this analysis.
+        payload["pre_check"] = pre_check_record
 
     now = datetime.now(UTC)
 
@@ -980,7 +1132,10 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
         build_interview_analysis_prompt,
         check_analysis_citations,
     )
-    from app.modules.recruitment.resume_presence import load_parsed_resume_sync
+    from app.modules.recruitment.resume_presence import (
+        latest_resume_text_sync,
+        load_parsed_resume_sync,
+    )
 
     sync_url = settings.database_url.replace("+asyncpg", "+psycopg2")
     engine = create_engine(sync_url)
@@ -1009,6 +1164,18 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 )
                 db.commit()
                 return {"status": "failed", "error": "Transcript missing"}
+            # HRP-992: stopped at pre-check, and no analysis enqueued since
+            # (an enqueue clears the error) - a redelivered task stops here.
+            from app.modules.recruitment.pre_check import REJECTION_CODES
+
+            if (
+                interview.analysis_status == "failed"
+                and interview.analysis_error in REJECTION_CODES.values()
+            ):
+                logger.info(
+                    "Interview %s was stopped at pre-check — skipping", interview_id
+                )
+                return {"status": "rejected", "interview_id": interview_id}
 
             interview.analysis_status = "processing"
             interview.analysis_error = None
@@ -1138,6 +1305,48 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 else None
             )
             candidate_name = _candidate_name(candidate)
+
+            # HRP-992: the pre-check gates, before anything is spent. The
+            # transcript is what the run analyses: a rejected one stops it.
+            # The language gate catches speech recognised under the wrong
+            # language hint, so only a transcript the recogniser produced
+            # is asked it: text pasted, uploaded or typed in was never
+            # recognised, and the model reads it in any language.
+            recognised = (
+                interview.transcription_provider is not None
+                and interview.transcription_provider not in _NOT_RECOGNISED
+                and interview.type != "text_transcript"
+            )
+            rejection = _pre_check(
+                db,
+                tenant_id,
+                interview.transcript,
+                ("transcript_usable", "language_matches")
+                if recognised
+                else ("transcript_usable",),
+            )
+            if rejection is not None:
+                return _stop_at_pre_check(
+                    db, tenant_id, pending_run, rejection, interview=interview, cv=cv
+                )
+            # The resume is only context here: one that is not a résumé is
+            # left out of the prompt and the run goes on, paid as it is;
+            # the record tells the reader why the analysis had no resume.
+            resume_skipped = (
+                _pre_check(
+                    db,
+                    tenant_id,
+                    latest_resume_text_sync(db, tenant_id, candidate.id),
+                    ("is_resume",),
+                )
+                if candidate
+                else None
+            )
+            if resume_skipped is not None:
+                latest_resume = None
+            pre_check_record = (
+                {"resume_skipped": resume_skipped} if resume_skipped else None
+            )
 
             profile_competences = (
                 (profile.profile_data or {}).get("competences", []) or []
@@ -1313,6 +1522,8 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 ],
                 "citation_check": citation_check,
             }
+            if pre_check_record is not None:
+                interview.analysis_data["pre_check"] = pre_check_record
             if pending_run is not None:
                 # HRP-270: clear the active marker so the InFlightCard
                 # disappears as soon as the row flips to completed.
@@ -1349,6 +1560,7 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                         analysed_transcript_hash=analysed_transcript_hash,
                         had_resume=bool(latest_resume),
                         citation_check=citation_check,
+                        pre_check_record=pre_check_record,
                     )
             except Exception:  # noqa: BLE001
                 logger.exception(
@@ -1588,6 +1800,14 @@ def analyze_resume_only_task(self, run_id: str, tenant_id: str) -> dict:
             if run.status == "cancelled":
                 logger.info("Resume-only run %s already cancelled — skipping", run_id)
                 return {"status": "cancelled", "run_id": run_id}
+            # HRP-992: a run the pre-check stopped is final - a redelivered
+            # task must not analyse it, or refund it, a second time. (Other
+            # failures stay retryable: the retry re-enters a failed run.)
+            if (run.analysis_data or {}).get("pre_check"):
+                logger.info(
+                    "Resume-only run %s was stopped at pre-check — skipping", run_id
+                )
+                return {"status": "rejected", "run_id": run_id}
 
             run.status = "processing"
             run.current_stage = "pre_check"
@@ -1632,6 +1852,16 @@ def analyze_resume_only_task(self, run_id: str, tenant_id: str) -> dict:
                 run.error_message = "missing inputs (profile/resume/candidate)"
                 db.commit()
                 return {"status": "failed", "error": "missing inputs"}
+
+            # HRP-992: a resume entered by hand has no text to judge - and
+            # is a resume by construction. The language is not asked of a
+            # resume: the model reads one in any language.
+            if resume is not None:
+                rejection = _pre_check(db, tenant_id, resume.raw_text, ("is_resume",))
+                if rejection is not None:
+                    return _stop_at_pre_check(
+                        db, tenant_id, run, rejection, interview=None, cv=cv
+                    )
 
             candidate_name = _candidate_name(candidate)
 
@@ -1869,10 +2099,26 @@ def analyze_resume_only_task(self, run_id: str, tenant_id: str) -> dict:
         # HRP-987: a model refused with no replacement refuses the same way
         # on every attempt - this one is the last.
         model_refused = getattr(exc, "code", None) == "ai_model_unavailable"
+        closed = False
         try:
             with Session(engine) as db:
-                row = db.get(AIAnalysisRun, uuid.UUID(run_id))
-                if row is not None:
+                from sqlalchemy import select as _select_failed_run
+
+                row = db.execute(
+                    _select_failed_run(AIAnalysisRun)
+                    .where(AIAnalysisRun.id == uuid.UUID(run_id))
+                    .with_for_update()
+                ).scalar_one_or_none()
+                # HRP-992 review: a run cancelled meanwhile, or one the
+                # pre-check closed, is final - written over as failed it
+                # would be retried, gated and refunded a second time.
+                closed = row is not None and (
+                    row.status == "cancelled"
+                    or bool((row.analysis_data or {}).get("pre_check"))
+                )
+                if closed:
+                    db.commit()
+                elif row is not None:
                     row.status = "failed"
                     row.error_message = str(exc)[:1000]
                     db.commit()
@@ -1892,6 +2138,8 @@ def analyze_resume_only_task(self, run_id: str, tenant_id: str) -> dict:
                         )
         except Exception:
             logger.exception("Failed to mark resume-only run %s as failed", run_id)
+        if closed:
+            return {"status": "closed", "run_id": run_id}
         if model_refused:
             raise exc
         raise self.retry(exc=exc)

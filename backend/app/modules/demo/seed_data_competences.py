@@ -1318,10 +1318,17 @@ INDICATORS: list[dict] = [
 #   itself. The ladder caps a senior plan at level 2, so the mix is arranged
 #   on the rungs those plans actually see (``test_demo_seed_materials``).
 #
-# Every URL here answered 200 when it landed. Titles are translated per
-# locale but ``link`` is not a TRANSLATABLE_KEY, so one link serves all
-# three catalogs — which is why they are documentation, publisher and
-# reference pages rather than locale-specific landing pages.
+# * HRP-767 REDO 12.11: QA did not accept "internal, no link" where the demo
+#   is shown. Every material of (a) the Sales specialization's competences
+#   (all rungs) and (b) the plans in progress opens a real public resource
+#   in every locale, so the former in-house workshops and playbooks there
+#   became public books, courses, articles and videos on the same topic.
+#   Their en links serve en and de; the ru seed catalog maps each of them
+#   to a Russian resource (``seed_i18n.LINK_KEY``). Book links go to the
+#   publisher or the author, not to Open Library, which answers a first
+#   visit with a "verify you are human" page.
+#
+# Every URL here answered 200 when it landed.
 _MATERIAL_LINKS: dict[tuple[str, str], str] = {
     ("c-python", "sl-l1"): "https://nostarch.com/python-crash-course-3rd-edition",
     ("c-python", "sl-l2"): "https://www.fluentpython.com/",
@@ -1333,7 +1340,7 @@ _MATERIAL_LINKS: dict[tuple[str, str], str] = {
     ("c-postgres", "sl-l1"): "https://openlibrary.org/works/OL27075277W",
     ("c-postgres", "sl-l2"): "https://use-the-index-luke.com/",
     ("c-postgres", "sl-l3"): "https://dataintensive.net/",
-    ("c-distributed", "sl-l1"): "https://openlibrary.org/works/OL19543542W",
+    ("c-distributed", "sl-l1"): "https://understandingdistributed.systems/",
     ("c-distributed", "sl-l2"): "https://stripe.com/blog/idempotency",
     ("c-distributed", "sl-l3"): "https://dataintensive.net/",
     ("c-typescript", "sl-l1"): (
@@ -1358,9 +1365,16 @@ _MATERIAL_LINKS: dict[tuple[str, str], str] = {
     ("c-design-systems", "sl-l1"): (
         "https://bradfrost.com/blog/post/atomic-web-design/"
     ),
-    ("c-design-systems", "sl-l2"): "https://openlibrary.org/works/OL38056351W",
-    ("c-written", "sl-l1"): "https://openlibrary.org/works/OL2742235W",
-    ("c-written", "sl-l2"): "https://www.workingbackwards.com/",
+    ("c-design-systems", "sl-l2"): (
+        "https://www.smashingmagazine.com/printed-books/design-systems/"
+    ),
+    ("c-written", "sl-l1"): (
+        "https://www.harpercollins.com/products/on-writing-well-william-zinsser"
+    ),
+    ("c-written", "sl-l2"): (
+        "https://quartr.com/insights/business-philosophy/amazon-s-writing-culture-explained"
+    ),
+    ("c-written", "sl-l3"): "https://sre.google/sre-book/postmortem-culture/",
     ("c-async", "sl-l1"): (
         "https://handbook.gitlab.com/handbook/company/culture/all-remote/"
     ),
@@ -1370,7 +1384,9 @@ _MATERIAL_LINKS: dict[tuple[str, str], str] = {
     ("c-mentoring", "sl-l2"): (
         "https://www.coursera.org/specializations/coaching-skills-manager"
     ),
-    ("c-mentoring", "sl-l3"): "https://openlibrary.org/works/OL19860807W",
+    ("c-mentoring", "sl-l3"): (
+        "https://www.goodreads.com/book/show/33369254-the-manager-s-path"
+    ),
     ("c-hiring", "sl-l2"): "https://ghsmart.com/who-the-a-method-for-hiring/",
     ("c-conflict", "sl-l1"): "https://www.difficultconversationsbook.com/",
     ("c-conflict", "sl-l2"): "https://en.wikipedia.org/wiki/Conflict_resolution",
@@ -1389,11 +1405,28 @@ _MATERIAL_LINKS: dict[tuple[str, str], str] = {
     ("c-okrs", "sl-l1"): "https://www.youtube.com/watch?v=mJB83EZtAjc",
     ("c-okrs", "sl-l2"): "https://rework.withgoogle.com/en/guides/set-goals-with-okrs",
     ("c-okrs", "sl-l3"): "https://openlibrary.org/works/OL19746884W",
-    ("c-sales-discovery", "sl-l2"): "https://openlibrary.org/works/OL1990870W",
-    # HRP-713's on-stage beat needs one openable material inside the plan
-    # the presenter builds from Will Gapp's card, and his junior grade caps
-    # that plan at level 1 — so the GTM ladder keeps a linked entry here.
+    # (a) The Sales specialization — every rung links (HRP-767 REDO 12.11).
+    ("c-sales-discovery", "sl-l1"): (
+        "https://www.salesforce.com/ap/blog/an-introduction-to-the-meddic-sales-process/"
+    ),
+    ("c-sales-discovery", "sl-l2"): (
+        "https://www.mheducation.com/highered/mhp/product/spin-selling.html"
+    ),
+    ("c-sales-discovery", "sl-l3"): "https://www.youtube.com/watch?v=g7frxWFoeGw",
+    ("c-product-knowledge", "sl-l1"): (
+        "https://www.coursera.org/learn/solution-design-and-presentation"
+    ),
+    ("c-product-knowledge", "sl-l2"): "https://learn.g2.com/security-questionnaire",
+    ("c-product-knowledge", "sl-l3"): (
+        "https://www.mheducation.com/highered/mhp/product/positioning-battle-your-mind.html"
+    ),
     ("c-objection-handling", "sl-l1"): "https://en.wikipedia.org/wiki/Active_listening",
+    ("c-objection-handling", "sl-l2"): (
+        "https://www.harpercollins.com/products/never-split-the-difference-chris-vosstahl-raz"
+    ),
+    ("c-objection-handling", "sl-l3"): (
+        "https://www.coursera.org/learn/tackle-client-objections"
+    ),
 }
 
 
@@ -1426,7 +1459,7 @@ def _build_materials() -> list[dict]:
         ),
         "c-distributed": (
             (
-                "Designing Distributed Systems — patterns overview",
+                "Understanding Distributed Systems — Roberto Vitillo",
                 "book",
                 "external",
                 300,
@@ -1507,16 +1540,16 @@ def _build_materials() -> list[dict]:
         "c-written": (
             ("On Writing Well — Zinsser", "book", "external", 360),
             (
-                "Amazon's writing culture: the 6-pager and PR/FAQ",
+                "Amazon's Writing Culture Explained — Quartr Insights",
                 "article",
                 "external",
                 120,
             ),
             (
-                "RFCs and post-mortems — writing for decisions",
-                "workshop",
-                "internal",
-                180,
+                "Postmortem Culture: Learning from Failure — Google SRE book",
+                "article",
+                "external",
+                60,
             ),
         ),
         "c-async": (
@@ -1657,28 +1690,38 @@ def _build_materials() -> list[dict]:
             ("Measure What Matters — John Doerr", "book", "external", 360),
         ),
         "c-sales-discovery": (
-            ("MEDDIC and MEDDPICC — qualification primer", "article", "internal", 90),
+            (
+                "An introduction to the MEDDIC sales process — Salesforce",
+                "article",
+                "external",
+                30,
+            ),
             ("SPIN Selling — Neil Rackham", "book", "external", 360),
             (
-                "Coaching AEs on discovery — calibration sessions",
-                "workshop",
-                "internal",
-                180,
+                "How to train your sales team to run great discovery calls",
+                "video",
+                "external",
+                20,
             ),
         ),
         "c-product-knowledge": (
-            ("Product tour — modules, roles and core flows", "course", "internal", 120),
             (
-                "Integration and security FAQ — answering hard questions",
-                "article",
-                "internal",
-                90,
+                "Solution Design & Presentation — Coursera course",
+                "course",
+                "external",
+                360,
             ),
             (
-                "Competitive landscape deep-dive — positioning workshop",
-                "workshop",
-                "internal",
-                180,
+                "Answering security questionnaires: the what, why and how — G2",
+                "article",
+                "external",
+                30,
+            ),
+            (
+                "Positioning: The Battle for Your Mind — Al Ries, Jack Trout",
+                "book",
+                "external",
+                300,
             ),
         ),
         "c-objection-handling": (
@@ -1688,18 +1731,8 @@ def _build_materials() -> list[dict]:
                 "external",
                 60,
             ),
-            (
-                "Value-based selling — pricing conversations that hold",
-                "book",
-                "internal",
-                300,
-            ),
-            (
-                "Live-call coaching — objection drills with the team",
-                "workshop",
-                "internal",
-                180,
-            ),
+            ("Never Split the Difference — Chris Voss", "book", "external", 360),
+            ("Tackle Client Objections — Coursera course", "course", "external", 120),
         ),
     }
     level_keys = ("sl-l1", "sl-l2", "sl-l3")

@@ -261,6 +261,9 @@ export default function ConsentSignPage() {
   }
 
   const isExpired = view.status === "expired";
+  // HRP-1133: a newer link replaced this one (a corrected address or a new
+  // consent text); the newest letter carries the link to sign.
+  const isSuperseded = view.status === "superseded";
 
   return (
     <div data-testid="consent-page" className="space-y-4">
@@ -289,9 +292,12 @@ export default function ConsentSignPage() {
         </CardContent>
       </Card>
 
-      {isExpired ? (
-        <div className={`rounded-md border p-3 text-xs ${ALERT_TONE.amber}`}>
-          {t("consentLinkExpired")}
+      {isExpired || isSuperseded ? (
+        <div
+          data-testid="consent-page-link-closed"
+          className={`rounded-md border p-3 text-xs ${ALERT_TONE.amber}`}
+        >
+          {isSuperseded ? t("consentLinkSuperseded") : t("consentLinkExpired")}
         </div>
       ) : (
         <div className="space-y-2">

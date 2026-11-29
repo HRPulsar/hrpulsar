@@ -671,6 +671,10 @@ async def approve_signup(
     payload = {
         "tenant_id": str(tenant.id),
         "tenant_name": tenant.name,
+        # The applicant's own company, None when the form left it blank:
+        # the tenant name falls back to the email, which is no company
+        # (HRP-1161). Every approval path emails this one.
+        "company_name": row.company_name,
         "user_id": str(user.id),
         "user_email": user.email,
     }

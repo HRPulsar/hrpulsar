@@ -188,6 +188,15 @@ test.describe("Evaluation criteria — round-trip persistence", () => {
       page.getByTestId(`criteria-comp-${fixture.competenceId}`),
     ).toBeVisible({ timeout: 10000 });
 
+    // HRP-1171: no level yet — Save stays off and says why.
+    await expect(page.getByTestId("criteria-save")).toBeDisabled();
+    await expect(page.getByTestId("criteria-save-hint")).toBeVisible();
+    await page
+      .getByTestId(`criteria-comp-level-${fixture.competenceId}`)
+      .click();
+    await page.getByRole("option").first().click();
+    await expect(page.getByTestId("criteria-save")).toBeEnabled();
+
     await page.getByTestId("criteria-save").click();
     await expect(page.getByTestId("criteria-sheet")).toBeHidden({ timeout: 10000 });
 

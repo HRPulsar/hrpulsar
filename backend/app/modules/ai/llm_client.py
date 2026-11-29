@@ -4,6 +4,7 @@ local servers (Ollama/vLLM/LM Studio via a per-tenant ``base_url``)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -11,7 +12,8 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -128,10 +130,65 @@ async def _record(
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_tokens=usage.cache_write_tokens,
     )
+    tally = _usage_tally.get()
+    if tally is not None:
+        tally.append(record)
     try:
         await ai_usage_hooks.record_call(record)
     except Exception:  # noqa: BLE001 — the journal must never break a call
         logger.exception("AI usage record failed (model=%s)", model)
+
+
+# HRP-950: the caller's view of the calls it made - the same records the
+# journal gets, so community, which keeps no journal, can count tokens too.
+_usage_tally: ContextVar[list[ai_usage_hooks.CallRecord] | None] = ContextVar(
+    "llm_usage_tally", default=None
+)
+
+
+@contextlib.contextmanager
+def collect_usage() -> Iterator[list[ai_usage_hooks.CallRecord]]:
+    """Collect a ``CallRecord`` for every provider call made inside the block -
+    tokens, the model that was dispatched, the status - retries and failed
+    calls included. ``generate`` / ``generate_json`` keep returning the text.
+    A block inside another hands its calls to the outer one on exit."""
+    records: list[ai_usage_hooks.CallRecord] = []
+    token = _usage_tally.set(records)
+    try:
+        yield records
+    finally:
+        _usage_tally.reset(token)
+        outer = _usage_tally.get()
+        if outer is not None:
+            outer.extend(records)
+
+
+def answered_by(records: Sequence[ai_usage_hooks.CallRecord]) -> str | None:
+    """The model of the last call - the one whose answer was kept; it differs
+    from the model asked for when the tenant's processor list substituted
+    one (HRP-1005)."""
+    return records[-1].model if records else None
+
+
+def tokens_used(records: Sequence[ai_usage_hooks.CallRecord]) -> int | None:
+    """Prompt plus output tokens of ``records``; None when no call reported
+    any (unknown is not zero). Anthropic reports the cached part of the prompt
+    apart from ``input_tokens``, the other providers inside it."""
+    reported = [
+        r for r in records if r.input_tokens is not None or r.output_tokens is not None
+    ]
+    if not reported:
+        return None
+    return sum(
+        (r.input_tokens or 0)
+        + (r.output_tokens or 0)
+        + (
+            (r.cache_read_tokens or 0) + (r.cache_write_tokens or 0)
+            if r.provider == "anthropic"
+            else 0
+        )
+        for r in reported
+    )
 
 
 class LLMOutputTruncatedError(RuntimeError):
@@ -307,15 +364,33 @@ def _get_openai(
     return client
 
 
+def _new_anthropic(api_key: str | None = None) -> anthropic.AsyncAnthropic:
+    """A fresh, uncached Claude client for ``api_key``.
+
+    HRP-1244: the platform's own calls (no workspace key) go through Claude
+    Platform on AWS when a workspace is configured — config validation keeps
+    ANTHROPIC_API_KEY empty then. A workspace's own key stays on the direct
+    API. The route is process-immutable, so the cache key does not carry it.
+    """
+    if not api_key and settings.anthropic_aws_workspace_id:
+        return anthropic.AsyncAnthropicAWS(
+            aws_region=settings.anthropic_aws_region,
+            workspace_id=settings.anthropic_aws_workspace_id,
+            max_retries=3,
+            timeout=httpx.Timeout(600.0, connect=30.0),
+        )
+    return anthropic.AsyncAnthropic(
+        api_key=api_key or settings.anthropic_api_key,
+        max_retries=3,
+        timeout=httpx.Timeout(600.0, connect=30.0),
+    )
+
+
 def _get_anthropic(api_key: str | None = None) -> anthropic.AsyncAnthropic:
     key = _cache_key("anthropic", api_key, None)
     client = _cache_get(key)
     if client is None:
-        client = anthropic.AsyncAnthropic(
-            api_key=api_key or settings.anthropic_api_key,
-            max_retries=3,
-            timeout=httpx.Timeout(600.0, connect=30.0),
-        )
+        client = _new_anthropic(api_key)
         _cache_put(key, client)
     return client
 
@@ -454,6 +529,7 @@ async def generate(
                 max_tokens,
                 api_key=api_key,
                 base_url=base_url,
+                folder=_byok_yandex_folder(target),
             )
         else:
             text, usage = await _generate_openai(
@@ -655,7 +731,22 @@ def _clamp_openai_max_tokens(model: str, requested: int) -> int:
     return min(requested, cap, model_registry.OPENAI_NONSTREAMING_OUTPUT_CAP)
 
 
-def _yandex_model_uri(model: str) -> str:
+def _byok_yandex_folder(target: providers.GenerationTarget | None) -> str | None:
+    """Folder of the workspace's own Yandex key, off its row's gpt:// URI.
+
+    HRP-1242: a workspace on YandexGPT through its own key runs the tier's
+    short name; the key is folder-scoped, so the name must expand into
+    that folder, never the operator's (the HRP-599 pairing).
+    """
+    if target is None or target.provider != "yandex" or target.base_url is not None:
+        return None
+    uri = target.model or ""
+    if target.api_key is None or not uri.startswith("gpt://"):
+        return None
+    return uri.split("/")[2]
+
+
+def _yandex_model_uri(model: str, folder: str | None = None) -> str:
     """Complete a short model name into a gpt://<folder>/<model> URI.
 
     Scheme-carrying ids pass verbatim: gpt:// URIs bring their own folder,
@@ -667,7 +758,7 @@ def _yandex_model_uri(model: str) -> str:
     """
     if "://" in model:
         return model
-    folder = settings.yandex_folder_id
+    folder = folder or settings.yandex_folder_id
     if not folder:
         raise AppError(
             "llm_yandex_folder_missing", status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -685,6 +776,7 @@ async def _generate_yandex(
     *,
     api_key: str | None = None,
     base_url: str | None = None,
+    folder: str | None = None,
 ) -> tuple[str, _Usage]:
     # Key semantics mirror the OpenAI factory: the platform key applies
     # only on the platform endpoint — a tenant base_url (gateway/proxy row)
@@ -701,7 +793,7 @@ async def _generate_yandex(
             raise AppError(
                 "llm_yandex_key_missing", status.HTTP_422_UNPROCESSABLE_CONTENT
             )
-        model = _yandex_model_uri(model)
+        model = _yandex_model_uri(model, folder)
     return await _generate_openai(
         prompt,
         system,
@@ -897,10 +989,8 @@ def _get_default_model() -> str:
     # Canonical names so LLM_PROVIDER=anthropic (legal everywhere else)
     # does not silently fall through to the OpenAI model (HRP-599 review).
     provider = providers.resolve_provider_name(settings.llm_provider)
-    if provider == "anthropic" and settings.anthropic_api_key:
-        return model_registry.BALANCED_MODELS["anthropic"]
-    if provider == "gemini" and settings.gemini_api_key:
-        return model_registry.BALANCED_MODELS["gemini"]
-    if provider == "yandex" and settings.yandex_api_key:
-        return model_registry.BALANCED_MODELS["yandex"]
+    if provider in ("anthropic", "gemini", "yandex") and (
+        providers.has_platform_credentials(provider)
+    ):
+        return model_registry.BALANCED_MODELS[provider]
     return model_registry.BALANCED_MODELS["openai"]

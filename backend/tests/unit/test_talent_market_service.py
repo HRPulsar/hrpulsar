@@ -319,6 +319,58 @@ class TestUpdateCard:
             )
         assert exc_info.value.status_code == 404
 
+    async def test_division_set_after_create_and_cleared(
+        self, db: AsyncSession, tenant, user
+    ):
+        """HRP-470: a card created without a division gets one later and
+        drops it again - an explicit null clears, an omitted field keeps."""
+        from app.modules.company.models import Division
+
+        division = Division(tenant_id=tenant.id, name="Sales")
+        db.add(division)
+        await db.commit()
+        card = await service.create_card(db, tenant.id, user.id, _card_create())
+        assert card["division_id"] is None
+
+        set_ = await service.update_card(
+            db, tenant.id, card["id"], TalentCardUpdate(division_id=division.id)
+        )
+        assert set_["division_id"] == division.id
+        kept = await service.update_card(
+            db, tenant.id, card["id"], TalentCardUpdate(title="Renamed")
+        )
+        assert kept["division_id"] == division.id
+        cleared = await service.update_card(
+            db, tenant.id, card["id"], TalentCardUpdate(division_id=None)
+        )
+        assert cleared["division_id"] is None
+
+    async def test_division_of_another_tenant_refused(
+        self, db: AsyncSession, tenant, user
+    ):
+        """A division id from another workspace is not one to file under -
+        on create and on update alike."""
+        from app.modules.company.models import Division, Tenant
+
+        other = Tenant(name="Other", slug=f"other-{uuid.uuid4().hex[:8]}")
+        db.add(other)
+        await db.flush()
+        foreign = Division(tenant_id=other.id, name="Theirs")
+        db.add(foreign)
+        await db.commit()
+        card = await service.create_card(db, tenant.id, user.id, _card_create())
+
+        with pytest.raises(HTTPException) as exc_info:
+            await service.update_card(
+                db, tenant.id, card["id"], TalentCardUpdate(division_id=foreign.id)
+            )
+        assert exc_info.value.status_code == 404
+        payload = _card_create()
+        payload.division_id = foreign.id
+        with pytest.raises(HTTPException) as exc_info:
+            await service.create_card(db, tenant.id, user.id, payload)
+        assert exc_info.value.status_code == 404
+
 
 # --------------- delete_card ---------------
 

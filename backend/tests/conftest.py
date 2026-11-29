@@ -555,14 +555,23 @@ async def assessment_types(db: AsyncSession):
     return types
 
 
-@pytest_asyncio.fixture
-async def default_answer_scale(db: AsyncSession):
-    """Origin default 5-point answer scale + options + level bands.
+async def ensure_default_answer_scale(db: AsyncSession):
+    """Origin default answer scale + options + level bands, for tests.
 
-    Mirrors the production migration that ships the default scale used
-    by the assessment scoring form. The demo seed needs this so it can
-    materialise ``AssessmentAnswer`` rows (without options the seed
+    A stand-in for the production default, not a copy of it: the migration
+    (``c3fc300775f8``) ships five options N/A..Outstanding on weights 0..4
+    with no neutral one, and bands 0-50 / 51-75 / 76-100
+    (``d1e2f3a4b5c6``); this has the same weights 0..4 behind a neutral
+    "Not observed", and bands 0-39 / 40-69 / 70-100. The demo seed needs it
+    to materialise ``AssessmentAnswer`` rows (without options the seed
     silently skips per-indicator answers).
+
+    An origin default another suite committed is reused (the partial unique
+    index forbids a second one) — but not bare: ``TestListScales`` used to
+    commit one with no options when the database had none, and handing that
+    back left every seeded assessment without answers whenever the two files
+    shared a process (HRP-1171 gate). A bare default gets the options and
+    level bands here; one that has options is returned as is.
     """
     from app.modules.assessment.models import (
         AnswerOption,
@@ -571,7 +580,7 @@ async def default_answer_scale(db: AsyncSession):
     )
     from sqlalchemy import select
 
-    existing = (
+    scale = (
         await db.execute(
             select(AnswerScale).where(
                 AnswerScale.is_default.is_(True),
@@ -580,16 +589,23 @@ async def default_answer_scale(db: AsyncSession):
             )
         )
     ).scalar_one_or_none()
-    if existing is not None:
-        return existing
-
-    scale = AnswerScale(
-        title="Default 5-point",
-        tenant_id=None,
-        is_default=True,
+    if scale is None:
+        scale = AnswerScale(
+            title="Default 5-point",
+            tenant_id=None,
+            is_default=True,
+        )
+        db.add(scale)
+        await db.flush()
+    elif await db.scalar(
+        select(AnswerOption.id).where(AnswerOption.scale_id == scale.id).limit(1)
+    ):
+        return scale
+    has_levels = await db.scalar(
+        select(AnswerScaleLevel.id)
+        .where(AnswerScaleLevel.scale_id == scale.id)
+        .limit(1)
     )
-    db.add(scale)
-    await db.flush()
 
     options = [
         ("not_observed", "Not observed", None, 0, True),
@@ -616,19 +632,27 @@ async def default_answer_scale(db: AsyncSession):
         ("intermediate", 40, 69, 1),
         ("advanced", 70, 100, 2),
     ]
-    for code, p_from, p_to, sort_index in levels:
-        db.add(
-            AnswerScaleLevel(
-                scale_id=scale.id,
-                percent_from=p_from,
-                percent_to=p_to,
-                system_code=code,
-                sort_index=sort_index,
+    if not has_levels:
+        for code, p_from, p_to, sort_index in levels:
+            db.add(
+                AnswerScaleLevel(
+                    scale_id=scale.id,
+                    percent_from=p_from,
+                    percent_to=p_to,
+                    system_code=code,
+                    sort_index=sort_index,
+                )
             )
-        )
     await db.commit()
     await db.refresh(scale)
     return scale
+
+
+@pytest_asyncio.fixture
+async def default_answer_scale(db: AsyncSession):
+    """Origin default 5-point answer scale + options + level bands — see
+    :func:`ensure_default_answer_scale`."""
+    return await ensure_default_answer_scale(db)
 
 
 @pytest_asyncio.fixture

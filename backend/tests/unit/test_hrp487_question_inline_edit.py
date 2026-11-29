@@ -190,3 +190,58 @@ class TestInlineEditCoversEveryField:
             current_user_id=user.id,
         )
         assert updated["version"] == q["version"] + 1
+
+
+class TestEditedAt:
+    """HRP-1024: ``edited_at`` marks a change of what the question asks."""
+
+    async def _edited_at(self, db: AsyncSession, question_id):
+        from app.modules.recruitment.models import Question
+
+        q = await db.get(Question, uuid.UUID(str(question_id)), populate_existing=True)
+        return q.edited_at
+
+    async def test_a_content_change_stamps_it(self, db: AsyncSession, tenant, user):
+        for change in (
+            QuestionUpdate2(text="Rewritten?"),
+            QuestionUpdate2(goal="probe_risk"),
+            QuestionUpdate2(priority="must_ask"),
+            QuestionUpdate2(expected_answer_indicators=["new"]),
+            QuestionUpdate2(follow_ups=[]),
+        ):
+            q = await _question(db, tenant, user)
+            assert await self._edited_at(db, q["id"]) is None
+            await question_service.update_question_v2(
+                db, tenant.id, uuid.UUID(str(q["id"])), change, current_user_id=user.id
+            )
+            assert await self._edited_at(db, q["id"]) is not None, change
+
+    async def test_asked_moved_or_resaved_is_no_edit(
+        self, db: AsyncSession, tenant, user
+    ):
+        q = await _question(db, tenant, user)
+        for change in (
+            QuestionUpdate2(covered=True),
+            QuestionUpdate2(covered=False),
+            # The form saved as it was: the same values, the lists as given.
+            QuestionUpdate2(
+                text=q["text"],
+                goal=q["goal"],
+                priority=q["priority"],
+                expected_answer_indicators=["old"],
+                follow_ups=["old follow-up"],
+            ),
+            # The editor's own reshaping: trimmed text, lines split, blanks.
+            QuestionUpdate2(
+                text=f"  {q['text']}  ",
+                expected_answer_indicators=[" old ", "", "  "],
+                follow_ups=["old follow-up", ""],
+            ),
+            # Not what the question asks.
+            QuestionUpdate2(rationale="another rationale"),
+            QuestionUpdate2(resume_anchor_jsonb={"quote": "x", "section": None}),
+        ):
+            await question_service.update_question_v2(
+                db, tenant.id, uuid.UUID(str(q["id"])), change, current_user_id=user.id
+            )
+            assert await self._edited_at(db, q["id"]) is None, change

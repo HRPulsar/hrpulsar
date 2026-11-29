@@ -25,6 +25,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+@pytest.fixture(autouse=True)
+def _ru_offered(monkeypatch):
+    """A Russian-speaking white-label installation: since HRP-1249 ru is
+    the content language only where AVAILABLE_LOCALES lists it."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "available_locales", "ru,en")
+
+
 def test_language_directive_names_the_language() -> None:
     assert "Generate ALL content in Russian" in language_directive("ru")
     assert "Generate ALL content in German" in language_directive("de")

@@ -107,7 +107,7 @@ function SaveAccessModal({
       <div className="w-full max-w-md rounded-lg border border-white/10 bg-zinc-950 p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4">
           <h2 className="text-lg font-semibold text-white">
-            {t("demoSaveAccess")}
+            {done ? tAuth("checkYourEmail") : t("demoSaveAccess")}
           </h2>
           <button
             type="button"
@@ -119,8 +119,15 @@ function SaveAccessModal({
           </button>
         </div>
         {done ? (
-          <div className="mt-4 space-y-3 text-sm text-white/80">
-            <p>{t("demoSavedThanks")}</p>
+          // Same copy as the landing signup's "check your email" screen
+          // (HRP-1161): the address is confirmed first, moderation after.
+          <div
+            className="mt-4 space-y-3 text-center text-sm"
+            data-testid="demo-save-access-check-email"
+          >
+            <p className="text-white/60">{tAuth("sentVerificationLinkTo")}</p>
+            <p className="font-medium text-white">{form.email.trim()}</p>
+            <p className="text-white/50">{tAuth("checkEmailSignup")}</p>
             <button
               type="button"
               onClick={onClose}

@@ -20,6 +20,15 @@ from app.modules.recruitment.models import Vacancy
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+@pytest.fixture(autouse=True)
+def _ru_offered(monkeypatch):
+    """A Russian-speaking white-label installation: since HRP-1249 ru is
+    the content language only where AVAILABLE_LOCALES lists it."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "available_locales", "ru,en")
+
+
 async def _tenant(db: AsyncSession, content_language: str | None) -> Tenant:
     suffix = uuid.uuid4().hex[:6]
     tenant = Tenant(name=f"Lang {suffix}", slug=f"lang-{suffix}", is_demo=False)

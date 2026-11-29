@@ -416,6 +416,12 @@ function AssessmentsList({
   }
 
   const selectedCreateEmployee = employees.find((e) => e.id === form.employee_id);
+  // HRP-1149: Create waits for both a title and an employee, and says
+  // which one is missing - the API's answer to a blank employee was the
+  // UUID parser's internals.
+  const createSingleMissing = !form.title.trim()
+    ? form.employee_id ? "title" : "both"
+    : form.employee_id ? null : "employee";
 
   // Create: single
   function openCreate() {
@@ -1085,7 +1091,25 @@ function AssessmentsList({
               </div>
               <DialogFooter>
                 <Button variant="outline" onClick={() => setCreateMode("select")} disabled={saving}>{t("back")}</Button>
-                <Button data-testid="assessments-modal-create-btn-submit" onClick={handleCreateSingle} disabled={saving}>{saving ? t("creating") : t("createShort")}</Button>
+                {createSingleMissing ? (
+                  <Tooltip>
+                    <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
+                      <Button
+                        disabled
+                        title={t("createSingleMissing", { missing: createSingleMissing })}
+                        aria-label={`${t("createShort")}. ${t("createSingleMissing", { missing: createSingleMissing })}`}
+                        data-testid="assessments-modal-create-btn-submit"
+                      >
+                        {t("createShort")}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent data-testid="assessments-modal-create-btn-submit-hint">
+                      {t("createSingleMissing", { missing: createSingleMissing })}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Button data-testid="assessments-modal-create-btn-submit" onClick={handleCreateSingle} disabled={saving}>{saving ? t("creating") : t("createShort")}</Button>
+                )}
               </DialogFooter>
             </>
           )}

@@ -40,6 +40,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { CompetenceTreeSheet } from "./competence-tree-sheet";
 
@@ -232,14 +233,20 @@ function CriteriaBody({
     passingScoreNumber >= 0 &&
     passingScoreNumber <= 100;
 
+  // HRP-1171: the questionnaire is cut at each competence's level, so
+  // "individual competences" saves only once every row has one.
+  const levelMissing =
+    type === "competences" && competences.some((c) => !c.skill_level_id);
+
   const canSave = useMemo(() => {
     if (readOnly) return false;
     if (!type) return false;
     if (passingScoreApplies && !passingScoreValid) return false;
     if (type === "current_positions") return true;
     if (type === "target_position") return !!specId && !!gradeId;
-    return competences.length > 0;
+    return competences.length > 0 && !levelMissing;
   }, [
+    levelMissing,
     readOnly,
     type,
     specId,
@@ -493,7 +500,10 @@ function CriteriaBody({
                                     );
                                   }}
                                 >
-                                  <SelectTrigger className="w-32">
+                                  <SelectTrigger
+                                    className="w-32"
+                                    data-testid={`criteria-comp-level-${item.competence_id}`}
+                                  >
                                     <SelectValue placeholder="—" />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -547,14 +557,36 @@ function CriteriaBody({
           <Button variant="outline" onClick={onClose} disabled={saving}>
             {readOnly ? t("close") : tc("cancel")}
           </Button>
-          {!readOnly && (
-            <Button
-              onClick={handleSave}
-              disabled={!canSave || saving}
-              data-testid="criteria-save"
-            >
-              {saving ? t("savingEllipsis") : t("save")}
-            </Button>
+          {!readOnly && levelMissing ? (
+            // A disabled button gets no pointer events: the span carries
+            // the reason (checklist item 4).
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    tabIndex={0}
+                    className="inline-flex"
+                    aria-label={t("criteriaLevelRequired")}
+                    data-testid="criteria-save-hint"
+                  />
+                }
+              >
+                <Button disabled data-testid="criteria-save">
+                  {t("save")}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("criteriaLevelRequired")}</TooltipContent>
+            </Tooltip>
+          ) : (
+            !readOnly && (
+              <Button
+                onClick={handleSave}
+                disabled={!canSave || saving}
+                data-testid="criteria-save"
+              >
+                {saving ? t("savingEllipsis") : t("save")}
+              </Button>
+            )
           )}
         </SheetFooter>
       </SheetContent>

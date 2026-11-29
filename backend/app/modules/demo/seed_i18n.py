@@ -122,6 +122,20 @@ TRANSLATABLE_KEYS = frozenset(
         # HRP-746 — the work container's goal line, display copy beside
         # its title and description. No other fixture carries the key.
         "goal",
+        # HRP-1003 — the vacancy profile's competence card: its group and
+        # subgroup, why it matters, how it shows, the indicators and the
+        # interview questions with their answers (``seed_data_profiles``),
+        # plus the generator's legacy mirrors of the first question.
+        "group",
+        "subgroup",
+        "why_important",
+        "how_manifests",
+        "indicators",
+        "text",
+        "good_answer",
+        "acceptable_answer",
+        "poor_answer",
+        "indicator_question",
     }
 )
 

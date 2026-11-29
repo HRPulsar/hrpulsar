@@ -54,6 +54,16 @@ router = APIRouter(tags=["analytics"])
 _compensation = require_section("employees", "manage")
 
 
+def _read_scope(visible: set[uuid.UUID] | None) -> str:
+    """Whose figures a read covers (HRP-822): the workspace, a manager's
+    subtree, or one's own row - the own row alone, or no employee row at
+    all, is one's own data. The dashboard picks its personal view on
+    ``own`` (HRP-1150), the analytics page its hints on any of the three."""
+    if visible is None:
+        return "workspace"
+    return "subtree" if len(visible) > 1 else "own"
+
+
 class AiSummaryRequest(BaseModel):
     """Optional echo of the ``data_version`` the client got from the GET —
     lets a cache hit skip the aggregation pass entirely."""
@@ -100,15 +110,20 @@ async def dev_loop(
     # honoured the read scope. Same scope on both sides now, so a tile's
     # number matches the list it links to and nobody reads a division
     # they cannot open.
-    return await service.dev_loop(
+    visible = await get_visible_employee_ids(db, current_user)
+    result = await service.dev_loop(
         db,
         current_user.tenant_id,
-        await get_visible_employee_ids(db, current_user),
+        visible,
         days=int(days),
         # HRP-844: drafts count only for whoever the development list
         # shows them to (``hide_drafts`` on GET /pdp).
         include_drafts=await reads_plans(db, current_user),
     )
+    # HRP-1150: someone who sees only themselves gets the personal
+    # dashboard, whatever the matrix opened for their role.
+    result["scope"] = _read_scope(visible)
+    return result
 
 
 @router.get("/analytics/hr-metrics")
@@ -133,12 +148,7 @@ async def hr_metrics(
     )
     if is_employee_only(current_user):
         result["metrics"] = [m for m in result["metrics"] if m["code"] != "turnover"]
-    # The own row plus anyone else is a subtree; the own row alone (or no
-    # employee row at all) is one's own data.
-    if visible is None:
-        result["scope"] = "workspace"
-    else:
-        result["scope"] = "subtree" if len(visible) > 1 else "own"
+    result["scope"] = _read_scope(visible)
     return result
 
 

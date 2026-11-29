@@ -28,6 +28,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LoadErrorState } from "@/components/load-error-state";
 import { AssignPersonDialog } from "@/components/coverage/assign-person-dialog";
+import { MatchCandidates } from "@/components/coverage/match-candidates";
 import { stepMatches } from "@/components/coverage/coverage-outcome";
 import { HireFromStepDialog } from "@/components/coverage/hire-from-step-dialog";
 import { ModeHelp } from "@/components/coverage/mode-help";
@@ -239,6 +240,9 @@ export function GapsTab({
               const testId = `coverage-people-row-${gap.step_id}`;
               // The outcome block's own split (HRP-1200): matched, not assigned.
               const matches = stepMatches(gap);
+              // HRP-913: several hold the step - listed, none ticked for "confirm".
+              const candidates = matches.length === 0 ? (gap.candidates ?? []) : [];
+              const found = matches.length === 0 ? (gap.candidates_count ?? 0) : 0;
               return (
                 <li key={gap.step_id} data-testid={testId} className="rounded-lg border bg-background p-3">
                   <div className="flex items-start gap-3">
@@ -264,6 +268,30 @@ export function GapsTab({
                             />
                           ))}
                         </p>
+                      ) : found > 1 ? (
+                        <div
+                          className="inline-flex flex-wrap items-baseline gap-x-2 text-sm"
+                          data-testid={`${testId}-matched`}
+                        >
+                          <span className="text-muted-foreground">
+                            {t("outcomeMatched", { count: found })}
+                          </span>
+                          <MatchCandidates
+                            stepId={gap.step_id}
+                            candidates={candidates}
+                            count={found}
+                            sentence={(name) => name}
+                            testId={`${testId}-candidates`}
+                            onAssigned={
+                              canEdit
+                                ? (step) => {
+                                    onStepsChanged((prev) => prev.map((s) => (s.id === step.id ? step : s)));
+                                    void load();
+                                  }
+                                : undefined
+                            }
+                          />
+                        </div>
                       ) : (
                         <p
                           className="text-sm text-amber-700 dark:text-amber-400"

@@ -1984,6 +1984,112 @@ class TestGenerateReportTask:
         assert ws.cell(row=7, column=5).value == "Full data"
         assert ws.cell(row=7, column=6).value == "Recommended"
 
+    async def test_completed_round_scores_reach_every_sheet(
+        self, db: AsyncSession, tenant, user, monkeypatch
+    ) -> None:
+        """HRP-774 REDO 12.11 — QA's case: the manager scored the candidate in
+        a Manager assessments round (3, 3, 2, 3 on four of 13 competences on
+        "Standard 1-4") and completed it. The matrix shows the scores and
+        57.8 %, the workbook printed dashes on Summary, Matrix and Detail:
+        it read Canvas cells only, never the round sheets the matrix reads."""
+        from app.modules.recruitment import manager_assessment_service
+        from app.modules.recruitment.manager_assessment_schemas import (
+            CompetenceScoreIn,
+            RoundCreate,
+        )
+        from app.modules.recruitment.schemas import VacancyProfileUpdate
+
+        await manager_assessment_service.ensure_default_scale(db, tenant.id)
+        vac = await _make_vacancy(db, tenant, user, title="SA Senior")
+        vacancy_id = uuid.UUID(str(vac["id"]))
+        names = [f"Competence {n:02d}" for n in range(1, 14)]
+        await service.save_profile(
+            db,
+            tenant.id,
+            vacancy_id,
+            VacancyProfileUpdate(
+                profile_data={
+                    "competences": [
+                        {"id": f"c-{n:02d}", "name": name, "group": "Hard"}
+                        for n, name in enumerate(names, start=1)
+                    ]
+                }
+            ),
+        )
+        cand = await _make_candidate(db, tenant, user)
+        cv = await service.attach_candidate(
+            db,
+            tenant.id,
+            user.id,
+            CandidateVacancyCreate(
+                candidate_id=uuid.UUID(str(cand["id"])), vacancy_id=vacancy_id
+            ),
+        )
+        cv_id = uuid.UUID(str(cv["id"]))
+        rnd = await manager_assessment_service.create_round(
+            db, tenant.id, user.id, cv_id, RoundCreate(type="interview")
+        )
+        round_id = uuid.UUID(str(rnd["id"]))
+        sheet = await manager_assessment_service.get_or_create_assessment(
+            db, tenant.id, round_id, evaluator_user_id=user.id
+        )
+        rated = {"c-01": 3, "c-02": 3, "c-03": 2, "c-04": 3}
+        for slug, value in rated.items():
+            await manager_assessment_service.set_competence_score(
+                db,
+                tenant.id,
+                user.id,
+                sheet.id,
+                service.normalize_competence_id(slug),
+                CompetenceScoreIn(score_value=value),
+            )
+        await manager_assessment_service.apply_round_action(
+            db, tenant.id, user.id, round_id, "complete"
+        )
+
+        matrix = await service.get_assessment_matrix(db, tenant.id, vacancy_id)
+        assert matrix["candidates"][0]["manager_percent"] == 57.8
+
+        wb = await self._run_report(
+            db,
+            tenant,
+            user,
+            vacancy_id,
+            ["summary_ranking", "competency_matrix", "detailed_analysis"],
+            monkeypatch,
+        )
+        assert wb["Summary"].cell(row=7, column=3).value == (
+            "11.0/16.0 (57.8%; 4/13 rated)"
+        )
+        matrix_ws = wb["Matrix"]
+        manager_cells = {
+            matrix_ws.cell(row=r, column=2).value: matrix_ws.cell(row=r, column=4).value
+            for r in range(1, matrix_ws.max_row + 1)
+            if matrix_ws.cell(row=r, column=2).value in names
+        }
+        assert manager_cells == {
+            **dict.fromkeys(names, "—"),
+            "Competence 01": 3.0,
+            "Competence 02": 3.0,
+            "Competence 03": 2.0,
+            "Competence 04": 3.0,
+        }
+        total = str(matrix_ws.cell(row=matrix_ws.max_row, column=4).value)
+        assert total.endswith('&"/16 (57.8%)"'), total
+        detail = next(ws for ws in wb.worksheets if ws.title.startswith("Detail"))
+        detail_scores = {
+            detail.cell(row=r, column=2).value: detail.cell(row=r, column=3).value
+            for r in range(1, detail.max_row + 1)
+            if detail.cell(row=r, column=2).value in names
+        }
+        assert detail_scores == {
+            **dict.fromkeys(names, "—"),
+            "Competence 01": "3.0",
+            "Competence 02": "3.0",
+            "Competence 03": "2.0",
+            "Competence 04": "3.0",
+        }
+
 
 # ---------------------------------------------------------------------------
 # R4d — Inline XLSX preview (FR-23 / SCR-83)

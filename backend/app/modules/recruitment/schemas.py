@@ -1724,6 +1724,12 @@ class AIAnalysisRunRead(BaseModel):
     # the run's stored ``resume_snapshot_hash``). Resume-only mode only;
     # full-mode runs and legacy rows without a stamped hash stay False.
     resume_outdated: bool = False
+    # HRP-992: the code of the pre-check gate that stopped this run
+    # (``analysis_precheck_*``); set by ``serialize_run_for_read``.
+    rejection_code: str | None = None
+    # HRP-992: a full run analysed without the resume, which the pre-check
+    # judged not to be one; the UI shows it as a warning.
+    resume_skipped: bool = False
 
     # ``validate_assignment`` lets the serializer mutate
     # ``resume_excerpts`` / ``resume_outdated`` after

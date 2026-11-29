@@ -789,6 +789,15 @@ async def update_resume_parsed_data(
     resume = result.scalar_one_or_none()
     if not resume:
         raise AppError("resume_not_found", status.HTTP_404_NOT_FOUND)
+    # HRP-1025: copy-on-write - the model's parse is kept the first time a
+    # person changes it, so only corrected resumes take the space.
+    if (
+        resume.parsed_data_original is None
+        and resume.parse_status == "completed"
+        and resume.parsed_data is not None
+        and resume.parsed_data != parsed_data
+    ):
+        resume.parsed_data_original = resume.parsed_data
     resume.parsed_data = parsed_data
     await db.commit()
     await db.refresh(resume)

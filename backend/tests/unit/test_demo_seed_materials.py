@@ -6,10 +6,11 @@ Course, linking to ``hrpulsar.com/docs/features`` — the product's own
 documentation standing in for a course that does not exist. The quieter
 half was a book pointing at an encyclopedia entry about its author.
 
-The seed has no real course catalogue behind it, so the rule is not
-"every material has a link". It is: a material either links to the
-resource its own title and format promise, or it carries no link at all
-and the card says so (HRP-712).
+A material links to the resource its own title and format promise, or,
+as an in-house workshop, carries no link at all and the card says so
+(HRP-712). Where the demo is shown — the Sales specialization and the
+plans in progress — QA wants every material to open (REDO 12.11), so
+there no material is in-house any more.
 """
 
 from __future__ import annotations
@@ -119,8 +120,14 @@ def _materials_of_in_progress_plan(plan: dict) -> list[dict]:
         competence_key = item.get("competence_key")
         if not competence_key:
             continue
-        cap = ladder.get(
-            (plan["grade_key"], plan["specialization_key"], competence_key)
+        # A plan built from an assessment takes every level the review
+        # measured (HRP-737), not the grade's cap — as the seed does.
+        cap = (
+            None
+            if plan.get("from_assessment")
+            else ladder.get(
+                (plan["grade_key"], plan["specialization_key"], competence_key)
+            )
         )
         out.extend(
             m
@@ -155,3 +162,46 @@ def test_de_keeps_the_source_links():
     assert [m["link"] for m in localize(MATERIALS, "de")] == [
         m["link"] for m in MATERIALS
     ]
+
+
+# HRP-767 REDO 12.11: no "no link attached" where the demo is shown —
+# (a) every rung of the Sales specialization's competences (the presenter
+# builds Probelov's plan from them on stage) and (b) every material of a
+# plan in progress.
+def shown_materials() -> list[dict]:
+    sales = {
+        link["competence_key"]
+        for link in GRADE_COMPETENCE_LINKS
+        if link["specialization_key"] == "sales"
+    }
+    cells: dict[tuple[str, str], dict] = {
+        (m["competence_key"], m["skill_level_key"]): m
+        for m in MATERIALS
+        if m["competence_key"] in sales
+    }
+    for plan in _IN_PROGRESS:
+        for m in _materials_of_in_progress_plan(plan):
+            cells[(m["competence_key"], m["skill_level_key"])] = m
+    return list(cells.values())
+
+
+_SHOWN = shown_materials()
+
+
+def test_the_shown_scope_still_covers_sales_and_plans():
+    """Tripwire: the parametrized check below passes vacuously on nothing."""
+    keys = {m["competence_key"] for m in _SHOWN}
+    assert {"c-sales-discovery", "c-product-knowledge", "c-objection-handling"} <= keys
+    assert len(_SHOWN) >= 20
+
+
+@pytest.mark.parametrize("locale", ["en", "de"])
+@pytest.mark.parametrize("material", _SHOWN, ids=lambda m: m["title"][:40])
+def test_every_shown_material_opens_a_resource(material: dict, locale: str):
+    assert material["material_type"] == "external", (
+        f"{material['title']!r} is in-house; where the demo is shown every "
+        f"material opens a public resource"
+    )
+    assert localize(material, locale)["link"], (
+        f"{material['title']!r} has no link in {locale}"
+    )

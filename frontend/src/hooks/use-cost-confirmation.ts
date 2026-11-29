@@ -26,6 +26,10 @@ let costsFetchPromise: Promise<Record<string, number>> | null = null;
 let costsCacheGeneration = 0;
 let balanceCache: CreditBalance | null = null;
 let balanceFetchPromise: Promise<CreditBalance | null> | null = null;
+// HRP-1187: bumped by every balance invalidation, so a read that was in
+// flight when the balance was dropped cannot write its older number back
+// over a newer one.
+let balanceCacheGeneration = 0;
 
 /**
  * How long a quoted price list may be reused.
@@ -125,22 +129,23 @@ export async function fetchCosts(): Promise<Record<string, number>> {
  * community builds where `/billing/credits` is not mounted (404) — callers
  * treat null as "billing disabled".
  */
-async function fetchCreditBalance(): Promise<CreditBalance | null> {
+export async function fetchCreditBalance(): Promise<CreditBalance | null> {
   if (balanceCache) return balanceCache;
   if (balanceFetchPromise) return balanceFetchPromise;
 
-  balanceFetchPromise = api
+  const generation = balanceCacheGeneration;
+  const pending: Promise<CreditBalance | null> = api
     .get<CreditBalance>("/billing/credits")
     .then((data) => {
-      balanceCache = data;
+      if (generation === balanceCacheGeneration) balanceCache = data;
       return data;
     })
     .catch(() => {
-      balanceFetchPromise = null;
+      if (balanceFetchPromise === pending) balanceFetchPromise = null;
       return null;
     });
-
-  return balanceFetchPromise;
+  balanceFetchPromise = pending;
+  return pending;
 }
 
 /**
@@ -174,12 +179,14 @@ export function invalidateCostConfirmationCache() {
   costsCacheGeneration += 1;
   balanceCache = null;
   balanceFetchPromise = null;
+  balanceCacheGeneration += 1;
 }
 
 /** Drop only the cached balance — call after an action spends credits. */
 export function invalidateCreditBalanceCache() {
   balanceCache = null;
   balanceFetchPromise = null;
+  balanceCacheGeneration += 1;
 }
 
 interface CostInfo {

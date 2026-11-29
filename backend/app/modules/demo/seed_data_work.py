@@ -62,7 +62,12 @@ without it every step would report "nobody here can do this" while the
 demo tenant is full of engineers. The demo has avoided live LLM calls
 since HRP-276, so the mapping is authored here and seeded as
 ``reviewed`` - the same shape a company gets after confirming the AI's
-suggestion, and a status the next mapping run will not overwrite.
+suggestion, and a status the next mapping run will not overwrite. The
+match names only people whose completed assessments confirm every
+capability of a step (HRP-913) - a grade expectation alone names nobody -
+so the people it names are the seeded assessments' (``seed_data_assessments``):
+Kate Highmore on the leadership's judgements, Hannah Adler on the written
+steps, the sellers on the rest, several of them side by side.
 
 Hours are the author's estimate for a company of this size, as in
 ``work/_examples.py``; the point is a believable ROI panel, not a

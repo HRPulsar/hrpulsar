@@ -64,10 +64,25 @@ async def submit_feedback(
     """Publish a user's feedback. Empty submissions are rejected.
 
     A bare email or phone is not empty: it is a demo visitor asking to be
-    called back from the banner's "Talk to us" button.
+    called back from the banner's "Talk to us" button. Feedback from a demo
+    sandbox needs an email in any case (HRP-1130): the visitor is anonymous,
+    and an answer nobody can reply to is a dead end for sales. The tenant
+    decides, not the client's ``source`` — the header's "?" sends
+    ``platform`` from a sandbox too.
     """
     message = (payload.message or "").strip()
     phone = (payload.contact_phone or "").strip()
+    tenant_name, tenant_is_demo = "", False
+    if user.tenant_id:
+        row = (
+            await db.execute(
+                select(Tenant.name, Tenant.is_demo).where(Tenant.id == user.tenant_id)
+            )
+        ).first()
+        if row:
+            tenant_name, tenant_is_demo = row[0] or "", bool(row[1])
+    if tenant_is_demo and not payload.contact_email:
+        raise AppError("feedback_email_required", status.HTTP_400_BAD_REQUEST)
     if not (
         payload.rating
         or message
@@ -78,16 +93,6 @@ async def submit_feedback(
     ):
         raise AppError("feedback_empty", status.HTTP_400_BAD_REQUEST)
     await _enforce_rate_limit(user.id)
-
-    tenant_name, tenant_is_demo = "", False
-    if user.tenant_id:
-        row = (
-            await db.execute(
-                select(Tenant.name, Tenant.is_demo).where(Tenant.id == user.tenant_id)
-            )
-        ).first()
-        if row:
-            tenant_name, tenant_is_demo = row[0] or "", bool(row[1])
 
     await publish(
         "feedback.submitted",

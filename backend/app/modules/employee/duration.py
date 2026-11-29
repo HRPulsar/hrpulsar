@@ -6,6 +6,9 @@ The Jira spec models calendar-aware spells, not 30-day buckets:
 - Under one month → days only (`"5 days"`)
 - Under one year → months and days (`"3 months 5 days"`)
 - One year or more → years and months, days dropped (`"1 year 15 days"` → `"1 year"`)
+
+HRP-1132: the result is the numbers, not English words - the page words
+them in the reader's language (``formatEmploymentDuration``).
 """
 
 from __future__ import annotations
@@ -15,14 +18,11 @@ from datetime import date, timedelta
 from dateutil.relativedelta import relativedelta
 
 
-def _pluralize(value: int, unit: str) -> str:
-    return f"{value} {unit}" if value == 1 else f"{value} {unit}s"
-
-
 def compute_duration(
     start: date, end: date | None, today: date | None = None
-) -> str | None:
-    """Format an employment spell length per the HRP-151 spec.
+) -> dict[str, int] | None:
+    """An employment spell's length per the HRP-151 spec, as ``years``,
+    ``months`` and ``days`` with the units the spec drops set to zero.
 
     Returns ``None`` only when the span is zero or negative — guarding
     callers from rendering `"0 days"` for rows that haven't actually
@@ -61,11 +61,5 @@ def compute_duration(
             years += 1
 
     if years >= 1:
-        if months == 0:
-            return _pluralize(years, "year")
-        return f"{_pluralize(years, 'year')} {_pluralize(months, 'month')}"
-    if months >= 1:
-        if days == 0:
-            return _pluralize(months, "month")
-        return f"{_pluralize(months, 'month')} {_pluralize(days, 'day')}"
-    return _pluralize(days, "day")
+        return {"years": years, "months": months, "days": 0}
+    return {"years": 0, "months": months, "days": days}

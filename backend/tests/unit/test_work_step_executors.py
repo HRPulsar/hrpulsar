@@ -16,6 +16,7 @@ from tests.unit.test_coverage_matching import (
     _container,
     _done,
     _employee,
+    _position_expecting,
     _row,
     _step,
 )
@@ -157,6 +158,43 @@ async def test_people_are_ranked_by_how_much_of_the_step_they_hold(
     scoped = await coverage.step_people(db, tenant.id, step["id"], visible={half.id})
     assert scoped[0]["name"] == "Jane Berg" and scoped[0]["match_percent"] == 50
     assert {p["match_percent"] for p in scoped[1:]} == {None}
+
+
+async def test_the_picker_counts_what_assessments_confirm(db, tenant, user, seeded):
+    """HRP-913 (review 27.11): the picker says what the row says - on a gap
+    step a person the position only expects the capability of is offered
+    at 0 %, marked, below the one an assessment confirms; assigned, they
+    lack the capability like anyone unassessed."""
+    c = await _container(db, tenant, user)
+    step = await _step(db, tenant, c, ["P6"])
+    comp = await _competence(db, tenant.id, ["P6"])
+    by_grade = await _employee(
+        db,
+        tenant,
+        last_name="Aalto",
+        position=await _position_expecting(db, tenant, comp),
+    )
+    row, _ = await _row(db, tenant, c, step["id"])
+    assert row["verdict"] == "gap"
+
+    proven = await _employee(db, tenant, last_name="Zorn")
+    await _done(db, tenant, proven, comp, 90)
+    # Earlier by name than Aalto, and holds nothing at all.
+    await _employee(db, tenant, last_name="Aaberg")
+    people = await coverage.step_people(db, tenant.id, step["id"], visible=None)
+    ranked = [(p["name"], p["match_percent"], p["expected"]) for p in people]
+    assert ranked[0] == ("Jane Zorn", 100, False)
+    # Review N1: the expected ones head the zeros, whatever their names.
+    assert ranked[1] == ("Jane Aalto", 0, True)
+    names = [name for name, _, _ in ranked]
+    assert names.index("Jane Aalto") < names.index("Jane Aaberg")
+    # Outside the reader's scope the mark is not theirs to see either.
+    scoped = await coverage.step_people(db, tenant.id, step["id"], visible=set())
+    assert not any(p["expected"] for p in scoped)
+
+    await _executors(db, tenant, step, [by_grade.id])
+    row, _ = await _row(db, tenant, c, step["id"])
+    assert row["executors"][0]["missing_codes"] == ["P6"]
 
 
 async def test_the_people_route_is_the_editors_and_the_tenants(
