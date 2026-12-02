@@ -161,19 +161,22 @@ class TestReadme:
 
     def test_names_the_agents_the_steps_and_the_files(self):
         text = self._render("en")
-        assert text.startswith("# Agent setup guide: Month-end close\n")
-        assert "Agent types this work needs: 2." in text
+        # HRP-1280: the screen's words - AI role, your bot, bot instruction.
+        assert text.startswith("# Bot setup guide: Month-end close\n")
+        assert "AI roles this work needs: 2." in text
         assert "## 1. Extraction (`extraction`)" in text
         assert "## 2. Drafting (`drafting`)" in text
-        assert "- Agent: Claude Code (registered)" in text
-        assert "- Agent: not registered yet" in text
+        assert "- Your bot: Claude Code" in text
+        assert "- Your bot: not named yet" in text
         assert "- Hours a year: about 120" in text
         assert "- Hours a year: not estimated yet" in text
+        assert "  - 1. Step 1 (AI does it) - `skills/pull-the-numbers/SKILL.md`" in text
         assert (
-            "  - 1. Step 1 (moves to an agent) - `skills/pull-the-numbers/SKILL.md`"
+            "  - 2. Step 2 (AI drafts, a person checks) - no bot instruction yet"
             in text
         )
-        assert "  - 2. Step 2 (moves to review) - no skill file yet" in text
+        for old in ("agent type", "Agent type", "skill file", "registered"):
+            assert old not in text, old
 
     def test_every_key_resolves_in_every_core_catalog(self):
         # Two of the keys are computed, so the literal-key guard of
@@ -239,16 +242,16 @@ class TestReadme:
 
     def test_the_todo_list_asks_only_for_what_applies(self):
         full = self._render("en")
-        assert "5. For the steps without a skill file" in full
-        assert "4. On every step that moves to review" in full
+        assert "5. For the steps without a bot instruction" in full
+        assert "4. On every step where AI drafts and a person checks" in full
 
         done = self._render("en", review=False, missing=False)
-        assert "moves to review" not in done
-        assert "without a skill file" not in done
-        assert "3. Register the agent" in done and "\n4. " not in done
+        assert "a person checks" not in done
+        assert "without a bot instruction" not in done
+        assert "3. On the Coverage page, name your bot" in done and "\n4. " not in done
 
         # The numbering closes up when only one of the two applies.
-        assert "4. For the steps without a skill file" in self._render(
+        assert "4. For the steps without a bot instruction" in self._render(
             "en", review=False
         )
 
@@ -334,7 +337,7 @@ class TestRoute:
             == "---\nname: pull\n---\n"
         )
         readme = archive.read("README.md").decode()
-        assert readme.startswith("# Agent setup guide: Bank postings\n")
+        assert readme.startswith("# Bot setup guide: Bank postings\n")
         # 400 h a year before 100 h a year; the blocked and the assigned
         # steps are in neither group.
         assert readme.index("Compliance check") < readme.index("Extraction")
@@ -342,7 +345,7 @@ class TestRoute:
         assert "`skills/pull-the-lines/SKILL.md`" in readme
         assert "Decide" not in readme and "Taken by a person" not in readme
         assert (
-            f"{stale['position']}. Stale (moves to an agent) - no skill file yet"
+            f"{stale['position']}. Stale (AI does it) - no bot instruction yet"
             in readme
         )
 
@@ -392,7 +395,8 @@ def test_the_frontend_calls_the_url_and_saves_the_name_the_backend_declares():
     assert f"api.fetchBlob(`{called}`)" in source
     # The browser saves a blob under the name the screen sets, never the
     # one the header carries: the two names have to be written alike.
-    guide = (
-        BACKEND.parent / "frontend/src/components/coverage/agent-guide.tsx"
+    # HRP-1280: the download moved to the To finish card.
+    screen = (
+        BACKEND.parent / "frontend/src/components/coverage/to-finish.tsx"
     ).read_text(encoding="utf-8")
-    assert f'BUNDLE_FILE_NAME = "{bundle.ARCHIVE_NAME}"' in guide
+    assert f'BUNDLE_FILE_NAME = "{bundle.ARCHIVE_NAME}"' in screen

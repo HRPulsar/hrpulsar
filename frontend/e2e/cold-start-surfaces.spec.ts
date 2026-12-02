@@ -333,14 +333,17 @@ test.describe("Cold start — Coverage (HRP-762)", () => {
 
     // Zero employees, zero registered agents: the built-in packs alone give
     // a non-empty answer - a checking step is covered by an agent type.
-    await page.getByTestId("coverage-tab-coverage").click();
-    const verdict = page.locator('[data-testid^="coverage-verdict-"]').first();
-    await expect(verdict).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
-    // P2 alone is a strong code: the step lands in the "moves to an agent"
-    // bucket. One step is shorter than four, so the bucket stays a list and
-    // shows no percentage (decision 2026-08-31, kept by W6 §3.1).
-    await expect(page.getByTestId("coverage-summary-automatable")).toContainText(
-      "Reconcile the bank accounts",
-    );
+    await page.getByTestId("coverage-tab-map").click();
+    const card = page.locator('[data-testid^="coverage-match-row-"]').first();
+    await expect(card).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
+    await expect(card).toContainText("Reconcile the bank accounts");
+    // P2 alone is a strong code: the step lands in the "AI does it" lane.
+    await expect(card).toHaveAttribute("data-lane", "ai");
+    await expect(page.getByTestId("coverage-lane-ai")).toHaveAttribute("data-steps", "1");
+    // No hours yet: the header says so and invents no percentage (HRP-1280).
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "0");
+    await expect(page.getByTestId("coverage-hours-freed")).toHaveCount(0);
+    // What is left is said even here: a bot for the AI role to connect.
+    await expect(page.getByTestId("coverage-to-finish-bots")).toHaveAttribute("data-count", "1");
   });
 });

@@ -3,7 +3,7 @@
 // O8-b: "I already use this" - the company names the agent it runs for
 // this step and it lands in the (otherwise headless) agent registry, which
 // is what turns "an agent type could do this" into "we automated it".
-// Shown on the Coverage row, in the agent guide and on the To do tab.
+// Shown in the step panel and in the AI roles guide.
 //
 // HRP-1199: the agents named before are offered first, so the next step
 // does not ask for the same name again. Picking one binds it to this step:
@@ -111,7 +111,7 @@ export function RegisterAgentInline({
     const fresh = await workApi.getAgent(agent.id);
     const next = coverOverrides(fresh, codes);
     if (next) await workApi.setAgentPrimitives(agent.id, next);
-    return t("agentLinked");
+    return t("botLinked");
   }
 
   function submit(e: React.FormEvent) {
@@ -122,7 +122,7 @@ export function RegisterAgentInline({
     void run(async () => {
       if (known) return bind(known);
       await workApi.registerAgent({ name: trimmed, pack_id: packId });
-      return t("agentRegistered");
+      return t("botRegistered");
     });
   }
 
@@ -135,17 +135,17 @@ export function RegisterAgentInline({
         onClick={() => setOpen(true)}
         data-testid={testId}
       >
-        {t("useAgent")}
+        {t("botUse")}
       </Button>
       {open && (
         <Dialog open onOpenChange={(next) => !next && setOpen(false)}>
           <DialogContent className="sm:max-w-md" data-testid={`${testId}-dialog`}>
             <DialogHeader>
-              <DialogTitle>{t("useAgentTitle")}</DialogTitle>
+              <DialogTitle>{t("botUseTitle")}</DialogTitle>
             </DialogHeader>
             {agents.length > 0 && (
               <div className="flex flex-wrap items-center gap-2" data-testid={`${testId}-known`}>
-                <span className="text-sm text-muted-foreground">{t("agentPickExisting")}</span>
+                <span className="text-sm text-muted-foreground">{t("botPickExisting")}</span>
                 {agents.map((agent) => (
                   <Button
                     key={agent.id}
@@ -165,7 +165,7 @@ export function RegisterAgentInline({
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={t("agentNamePlaceholder")}
+                placeholder={t("botNamePlaceholder")}
                 maxLength={200}
                 autoFocus
                 data-testid={`${testId}-input`}
@@ -175,7 +175,7 @@ export function RegisterAgentInline({
                   {t("cancel")}
                 </Button>
                 <Button type="submit" disabled={saving || !name.trim()} data-testid={`${testId}-save`}>
-                  {t("registerAgent")}
+                  {t("botConnect")}
                 </Button>
               </DialogFooter>
             </form>

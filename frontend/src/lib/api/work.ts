@@ -115,6 +115,9 @@ export interface WorkStep {
   position: number;
   title: string;
   description: string | null;
+  /** HRP-1280: the stage of the process the step belongs to; null on a
+   * breakdown made before phases, which the map shows without headers. */
+  phase: string | null;
   responsibility: Responsibility;
   reversibility: Reversibility | null;
   /** W6: the model's estimate of the step's yearly hours, corrected by the
@@ -168,12 +171,15 @@ export const HOURS_PER_RUN_MIN = 0.01;
 export const HOURS_PER_RUN_MAX = 200;
 export const RUNS_PER_YEAR_MIN = 1;
 export const RUNS_PER_YEAR_MAX = 1_000_000;
+/** HRP-1280: the longest phase name a step takes (schemas `PHASE_MAX`). */
+export const PHASE_MAX = 80;
 
 export type StepPatch = Partial<
   Pick<
     WorkStep,
     | "title"
     | "description"
+    | "phase"
     | "responsibility"
     | "reversibility"
     | "hours_per_run"
@@ -193,6 +199,7 @@ export type StepPatch = Partial<
 export interface DecompositionStep {
   title: string;
   description?: string | null;
+  phase?: string | null;
   primitives: string[];
   responsibility: Responsibility;
   output_type: OutputType;
@@ -282,6 +289,8 @@ export interface CoverageStep {
   title: string;
   /** HRP-1196: the step's description, the one the Steps tab shows. */
   description?: string | null;
+  /** HRP-1280: the step's phase; null before phases. */
+  phase?: string | null;
   state: StepState;
   codes: string[];
   required_codes: string[];
@@ -377,7 +386,19 @@ export interface CoverageListSummary {
   hours: CoverageHours;
   shares: { moves: number; to_review: number; stays: number } | null;
   automated_share: number | null;
+  /** HRP-1280: how many steps, and the open To finish items - absent on a
+   * summary stored before 2.7.2, until the process is opened again. */
+  steps?: number;
+  open?: Record<TodoKey, number>;
 }
+
+/** HRP-1280: the four To finish items, in the order the screen lists them
+ * (and the list's Next picks the first open one).
+ * `people` - put people on their steps; `checkers` - name who checks or
+ * answers; `bots` - connect the company's bots; `instructions` - create the
+ * bot instructions. The backend's `summary_of` counts the same four. */
+export type TodoKey = "people" | "checkers" | "bots" | "instructions";
+export const TODO_KEYS: TodoKey[] = ["checkers", "people", "bots", "instructions"];
 
 /** HRP-868: the yearly money of the estimated steps - the same set as
  * `CoverageHours`, in the tenant's currency, summed by the backend over the
@@ -417,41 +438,10 @@ export interface Coverage {
   steps: CoverageStep[];
 }
 
-/** W6 (§5.10): which To do section the row belongs to; HRP-1198: people do
- * it and nobody is assigned (`unassigned`). */
+/** W6 (§5.10): the open kind of a step - nobody covers it, AI could take it
+ * but is not set up yet, or people do it and nobody is assigned (HRP-1198).
+ * HRP-1280: read into the To finish items (`process-lanes.ts`). */
 export type GapKind = "no_owner" | "not_automated_yet" | "unassigned";
-
-export interface Gap {
-  step_id: string;
-  position: number;
-  title: string;
-  kind: GapKind;
-  mode: AutomationMode | null;
-  /** Only a `no_owner` row is routed to hiring; the other kind has none. */
-  gap_label: GapLabel | null;
-  required_codes: string[];
-  /** Every code of the step: what an agent named on the row must cover
-   * to be matched to it (HRP-1199). */
-  codes: string[];
-  /** The agent type covering a `not_automated_yet` row, so the screen can
-   * register the agent the company already runs for it. */
-  agent: {
-    pack_id: string | null;
-    pack_code: string | null;
-    /** HRP-863: the company named this pack on the step. */
-    pack_manual?: boolean;
-    agent_id: string | null;
-    agent_name: string | null;
-  } | null;
-  skill_status: SkillStatus;
-  hire_need: GapHireNeed | null;
-  /** HRP-1198: on an `unassigned` row, the person the match found - null
-   * where nobody matched for this reader, or where several did (HRP-913):
-   * they are `candidates`. Read through `stepMatches`. */
-  human?: CoverageHuman | null;
-  candidates?: CoverageHuman[];
-  candidates_count?: number;
-}
 
 /** HRP-863: an agent pack visible to the tenant, as `GET /ai-workforce/packs`
  * returns it - what a step's agent can be set to by hand. */
@@ -574,7 +564,6 @@ export const workApi = {
 
   getCoverage: (containerId: string) =>
     api.get<Coverage>(`/work/containers/${containerId}/coverage`),
-  listGaps: (containerId: string) => api.get<Gap[]>(`/work/containers/${containerId}/gaps`),
   createHireNeed: (
     containerId: string,
     body: {

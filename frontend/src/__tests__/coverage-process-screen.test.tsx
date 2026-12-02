@@ -1,0 +1,1097 @@
+// @vitest-environment jsdom
+//
+// HRP-1280: the process screen - people's time before and after AI, To
+// finish, the Map and the Table, and the one step panel they open. The rules
+// behind them are `process-lanes.ts` (coverage-process-lanes.test.ts); this
+// is what the reader sees and what a click sends.
+
+import { NextIntlClientProvider } from "next-intl";
+import { act, type ReactNode, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import enMessages from "../../messages/en.json";
+import { ApiError } from "@/lib/api";
+import type {
+  AgentPack,
+  Coverage,
+  CoverageHuman,
+  CoverageStep,
+  TodoKey,
+  WorkContainer,
+  WorkStep,
+} from "@/lib/api/work";
+
+const updateStep = vi.fn();
+const downloadAgentBundle = vi.fn();
+const generateSkill = vi.fn();
+const getContainer = vi.fn();
+const listSteps = vi.fn();
+const listPrimitives = vi.fn();
+const latestDecomposition = vi.fn();
+const getCoverage = vi.fn();
+const routerReplace = vi.fn();
+let search = "";
+// The unit price of one bot instruction; null where nothing is charged.
+let instructionCost: number | null = null;
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: "c-1" }),
+  usePathname: () => "/coverage/c-1",
+  useSearchParams: () => new URLSearchParams(search),
+  useRouter: () => ({ push: vi.fn(), replace: routerReplace }),
+}));
+vi.mock("@/lib/api/work", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/work")>()),
+  workApi: {
+    updateStep,
+    downloadAgentBundle,
+    generateSkill,
+    getContainer,
+    listSteps,
+    listPrimitives,
+    latestDecomposition,
+    getCoverage,
+    registerAgent: vi.fn(),
+  },
+}));
+vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: null }) }));
+vi.mock("@/hooks/use-permissions", () => ({
+  usePermissions: () => ({
+    canAdminister: true,
+    canViewSection: () => true,
+    canManageSection: () => true,
+  }),
+}));
+vi.mock("@/hooks/use-cost-confirmation", () => ({
+  useCostConfirmation: () => ({ cost: instructionCost }),
+}));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+const { ProcessHours } = await import("@/components/coverage/process-hours");
+const { ToFinish, BUNDLE_FILE_NAME } = await import("@/components/coverage/to-finish");
+const { ProcessMap } = await import("@/components/coverage/process-map");
+const { ProcessTable } = await import("@/components/coverage/process-table");
+const { StepPanel } = await import("@/components/coverage/step-panel");
+const { ProcessView } = await import("@/components/coverage/coverage-tab");
+const { toFinish } = await import("@/components/coverage/process-lanes");
+const { default: ContainerPage } = await import("@/app/(dashboard)/coverage/[id]/page");
+
+// --- a demo-like process: 12 steps in three phases, every lane and gap ----
+
+const person = (id: string, name: string, extra: Partial<CoverageHuman> = {}): CoverageHuman => ({
+  employee_id: id,
+  name,
+  position: null,
+  label: "assessed",
+  missing_codes: [],
+  ...extra,
+});
+const ANNA = person("e-anna", "Anna Petrova", { position: "Controller", score: 87.4 });
+const IVAN = person("e-ivan", "Ivan Roe", { score: 72 });
+const PETR = person("e-petr", "Petr Sokol", { score: 91 });
+const OLGA = { employee_id: "e-olga", name: "Olga Berg", position: null };
+
+const BOT = (pack: string) => ({ pack_id: `p-${pack}`, pack_code: pack, agent_id: "a-1", agent_name: "Helpdesk bot" });
+const ROLE = (pack: string) => ({ pack_id: `p-${pack}`, pack_code: pack, agent_id: null, agent_name: null });
+
+function row(id: string, position: number, over: Partial<CoverageStep>): CoverageStep {
+  return {
+    step_id: id,
+    position,
+    title: `Step ${position}`,
+    phase: null,
+    state: "accepted",
+    codes: ["P1"],
+    required_codes: ["P1"],
+    in_scope: true,
+    mode: "automatable",
+    quality: "strong",
+    verdict: "agent",
+    agent: null,
+    human: null,
+    human_backup: false,
+    executors: [],
+    accountable: null,
+    needs_accountable: false,
+    gap_label: null,
+    hours_per_year: null,
+    hire_need: null,
+    skill_status: "none",
+    tentative: false,
+    review_human_share: null,
+    todo: null,
+    ...over,
+  };
+}
+
+const STEPS: CoverageStep[] = [
+  // Intake: AI does two, drafts the third for a checker nobody named yet.
+  row("s1", 1, { phase: "Intake", agent: BOT("triage"), skill_status: "ready", hours_per_year: 300 }),
+  row("s2", 2, { phase: "Intake", agent: BOT("triage"), hours_per_year: 240 }),
+  row("s3", 3, {
+    phase: "Intake",
+    title: "Check the documents",
+    mode: "draft_then_review",
+    agent: ROLE("extraction"),
+    needs_accountable: true,
+    candidates: [ANNA, IVAN],
+    candidates_count: 2,
+    hours_per_year: 400,
+    review_human_share: 50,
+  }),
+  // Review: a drafted reply with its checker, a bot step without a bot, a
+  // person on a judgment step, and a step nobody on the team can do.
+  row("s4", 4, {
+    phase: "Review",
+    mode: "review_required",
+    agent: ROLE("drafting"),
+    accountable: OLGA,
+    hours_per_year: 488,
+    review_human_share: 50,
+  }),
+  row("s5", 5, { phase: "Review", agent: ROLE("extraction"), skill_status: "ready", hours_per_year: 368 }),
+  row("s6", 6, {
+    mode: "blocked_judgment",
+    verdict: "human",
+    quality: "draft",
+    executors: [person("e-ivan", "Ivan Roe", { label: "assigned" })],
+    hours_per_year: 80,
+  }),
+  row("s7", 7, {
+    phase: "Review",
+    title: "Approve the payment",
+    mode: "blocked_judgment",
+    verdict: "gap",
+    quality: "no",
+    todo: "no_owner",
+    hours_per_year: 40,
+  }),
+  // Close: on site, a matched person to confirm, two bot steps (one talks
+  // to the customer and needs an owner), and a step not split yet.
+  row("s8", 8, {
+    phase: "Close",
+    title: "Visit the site",
+    in_scope: false,
+    mode: "blocked_physical",
+    verdict: "out_of_scope",
+    quality: null,
+    todo: "unassigned",
+    hours_per_year: 20,
+  }),
+  row("s9", 9, {
+    phase: "Close",
+    title: "Sign the contract",
+    mode: "blocked_judgment",
+    verdict: "human",
+    quality: "draft",
+    human: PETR,
+    candidates: [PETR],
+    candidates_count: 1,
+    todo: "unassigned",
+    hours_per_year: 40,
+  }),
+  row("s10", 10, { phase: "Close", agent: BOT("triage"), skill_status: "ready", hours_per_year: 200 }),
+  row("s11", 11, {
+    phase: "Close",
+    agent: BOT("triage"),
+    skill_status: "ready",
+    needs_accountable: true,
+    hours_per_year: 200,
+  }),
+  row("s12", 12, { phase: null, in_scope: false, mode: null, verdict: "unclassified", quality: null }),
+];
+
+const COVERAGE: Coverage = {
+  container_id: "c-1",
+  status: "active",
+  mapping_pending: false,
+  candidate_step_ids: ["s1", "s2", "s3", "s4", "s5", "s10", "s11"],
+  shares: { moves: 55, to_review: 37.4, stays: 7.6 },
+  hours: {
+    total: 2376,
+    moves: 1308,
+    to_review: 888,
+    stays: 180,
+    unestimated: 0,
+    to_review_after: 444,
+    freed: 1752,
+    automated: 940,
+  },
+  quality: { no: 1, draft: 2, strong: 7, better_than_human: 0 },
+  hourly_rate: null,
+  hourly_rate_currency: null,
+  money: null,
+  review_human_share_default: 50,
+  steps: STEPS,
+};
+
+const CTX = { candidates: new Set(COVERAGE.candidate_step_ids), botsRequired: true };
+const DEMO = { ...CTX, botsRequired: false };
+const stepOf = (id: string) => STEPS.find((s) => s.step_id === id)!;
+
+// Steps the review asked about, kept out of STEPS so its counts stay put.
+// Put in the AI lane by hand, with no AI role named yet (HRP-863).
+const AWAITING = row("s13", 13, {
+  title: "Route the ticket",
+  mode_manual: true,
+  verdict: "gap",
+  todo: "no_owner",
+  hours_per_year: 50,
+});
+// Kept with people by hand although an AI role, with a bot, matches it.
+const KEPT = row("s14", 14, {
+  title: "Calm the customer",
+  mode: "blocked_judgment",
+  mode_manual: true,
+  quality: "draft",
+  agent: { pack_id: "p-dialogue", pack_code: "scripted_dialogue", agent_id: "a-9", agent_name: "Chat bot" },
+  candidates: [PETR],
+  candidates_count: 1,
+  todo: "unassigned",
+  hours_per_year: 60,
+});
+// Two people on it, each without an assessment for part of it.
+const PAIR = row("s15", 15, {
+  codes: ["P1", "P2", "P3"],
+  mode: "blocked_judgment",
+  verdict: "human",
+  executors: [
+    person("e-ivan", "Ivan Roe", { label: "assigned", missing_codes: ["P1", "P2"] }),
+    person("e-olga", "Olga Berg", { label: "assigned", missing_codes: ["P2", "P3"] }),
+  ],
+});
+// Handed to hiring: the vacancy is drafted.
+const HANDED = row("s16", 16, {
+  title: "Audit the books",
+  mode: "blocked_judgment",
+  verdict: "gap",
+  quality: "no",
+  todo: "no_owner",
+  hire_need: { id: "h-1", vacancy_id: "v-1", label: "hire", talent_card_id: null },
+});
+const withSteps = (...extra: CoverageStep[]): Coverage => ({ ...COVERAGE, steps: [...STEPS, ...extra] });
+
+// --- rendering --------------------------------------------------------------
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  search = "";
+  instructionCost = null;
+  for (const fn of [updateStep, downloadAgentBundle, generateSkill, routerReplace]) fn.mockReset();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+async function render(node: ReactNode) {
+  await act(async () => {
+    root.render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {node}
+      </NextIntlClientProvider>,
+    );
+  });
+}
+
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const text = (id: string) => byId(id)?.textContent ?? null;
+
+async function click(el: HTMLElement | null) {
+  expect(el).toBeTruthy();
+  await act(async () => {
+    el!.click();
+  });
+}
+
+// --- the hours card ------------------------------------------------------------
+
+describe("ProcessHours", () => {
+  it("says people's time before and after AI, and the share AI frees", async () => {
+    await render(<ProcessHours coverage={COVERAGE} onEditHours={() => {}} />);
+
+    expect(text("coverage-hours-headline")).toBe("2,376 h → 624 h a year");
+    expect(text("coverage-hours-freed")).toBe("−74% with AI");
+    expect(text("coverage-hours-checking")).toContain("444");
+    expect(text("coverage-hours-people")).toContain("180");
+  });
+
+  it("says there are no hours yet, with no percent, on a process without estimates", async () => {
+    // Review Focus 1: no NaN, no −Infinity, the editor still a click away.
+    const zero = { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 3, to_review_after: 0, freed: 0, automated: 0 };
+    await render(<ProcessHours coverage={{ ...COVERAGE, hours: zero }} onEditHours={() => {}} />);
+
+    expect(byId("coverage-hours")!.textContent).toContain(enMessages.coverage.hoursNone);
+    expect(byId("coverage-hours-freed")).toBeNull();
+    expect(byId("coverage-hours")!.textContent).not.toMatch(/NaN|Infinity|%/);
+    expect(byId("coverage-btn-weights")).not.toBeNull();
+  });
+
+  it("offers no hours editor to a reader", async () => {
+    await render(<ProcessHours coverage={COVERAGE} />);
+    expect(byId("coverage-btn-weights")).toBeNull();
+  });
+
+  it("names the bots of the steps AI does, not one on a step kept with people", async () => {
+    await render(<ProcessHours coverage={withSteps(KEPT)} />);
+
+    expect(text("coverage-hours-automated")).toContain("Helpdesk bot");
+    expect(text("coverage-hours-automated")).not.toContain("Chat bot");
+  });
+});
+
+// --- To finish -----------------------------------------------------------------
+
+describe("ToFinish", () => {
+  const onFocus = vi.fn();
+  beforeEach(() => onFocus.mockReset());
+
+  const renderToFinish = (ctx = CTX, focus: TodoKey | null = null, steps = STEPS, ready = 0) =>
+    render(
+      <ToFinish
+        containerId="c-1"
+        items={toFinish(steps, ctx)}
+        focus={focus}
+        onFocus={onFocus}
+        readyInstructions={ready}
+      />,
+    );
+
+  it("lists the four items with what is open on each", async () => {
+    await renderToFinish();
+
+    const count = (key: TodoKey) => byId(`coverage-to-finish-${key}`)!.dataset.count;
+    expect([count("people"), count("checkers"), count("bots"), count("instructions")]).toEqual(["3", "2", "3", "3"]);
+    expect(text("coverage-to-finish-people")).toContain(enMessages.coverage.todoPeople);
+    expect(text("coverage-to-finish-people")).toContain("3 steps");
+    // Bots go by AI role: three steps, two roles to connect a bot for.
+    expect(text("coverage-to-finish-bots")).toContain("2 AI roles");
+    expect(byId("coverage-to-finish-done")).toBeNull();
+  });
+
+  it("lights an item's steps on a click and turns it off on the second", async () => {
+    await renderToFinish();
+    await click(byId("coverage-to-finish-people"));
+    expect(onFocus).toHaveBeenLastCalledWith("people");
+
+    await renderToFinish(CTX, "people");
+    expect(byId("coverage-to-finish-people")!.getAttribute("aria-pressed")).toBe("true");
+    await click(byId("coverage-to-finish-people"));
+    expect(onFocus).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not ask a demo visitor for bots", async () => {
+    // Review Focus 3 (HRP-1201): the sandbox has no bot to connect.
+    await renderToFinish(DEMO);
+
+    const keys = [...document.querySelectorAll<HTMLElement>('[data-testid^="coverage-to-finish-"][data-count]')].map(
+      (el) => el.dataset.testid,
+    );
+    expect(keys).toEqual(["coverage-to-finish-checkers", "coverage-to-finish-people", "coverage-to-finish-instructions"]);
+  });
+
+  it("keeps a closed item in the list, struck through and not clickable", async () => {
+    const noChecks = STEPS.filter((s) => !s.needs_accountable);
+    await renderToFinish(CTX, null, noChecks);
+
+    const checkers = byId("coverage-to-finish-checkers") as HTMLButtonElement;
+    expect(checkers.dataset.count).toBe("0");
+    expect(checkers.disabled).toBe(true);
+    await click(checkers);
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("says everything is set up once every item is closed", async () => {
+    // A demo process can get there: no bot to connect stands in the way.
+    const done = STEPS.filter((s) => ["s1", "s4", "s6", "s10"].includes(s.step_id)).map((s) =>
+      s.step_id === "s4" ? { ...s, skill_status: "ready" as const } : s,
+    );
+    await renderToFinish(DEMO, null, done);
+
+    expect(text("coverage-to-finish-done")).toBe(enMessages.coverage.toFinishAllDone);
+    for (const key of ["people", "checkers", "instructions"])
+      expect((byId(`coverage-to-finish-${key}`) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps the bot kit download off, and says why, until an instruction is ready", async () => {
+    await renderToFinish();
+    const button = byId("coverage-guide-download") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe(enMessages.coverage.botKitAfterFirst);
+  });
+
+  it("downloads the bot kit under its file name", async () => {
+    downloadAgentBundle.mockResolvedValue(new Blob(["zip"]));
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:bundle"), revokeObjectURL: vi.fn() });
+    const saved: string[] = [];
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        saved.push(this.download);
+      });
+    await renderToFinish(CTX, null, STEPS, 4);
+
+    const button = byId("coverage-guide-download") as HTMLButtonElement;
+    expect(button.textContent).toBe(enMessages.coverage.botKitDownload);
+    await click(button);
+
+    expect(downloadAgentBundle).toHaveBeenCalledWith("c-1");
+    expect(saved).toEqual([BUNDLE_FILE_NAME]);
+    anchorClick.mockRestore();
+  });
+
+  it("counts a step waiting for its AI role under the bots, not the people", async () => {
+    const items = toFinish([AWAITING], CTX);
+    expect(items.map((i) => [i.key, i.stepIds])).toEqual([
+      ["checkers", []],
+      ["people", []],
+      ["bots", ["s13"]],
+      ["instructions", []],
+    ]);
+  });
+
+  describe("Create all instructions", () => {
+    const onQueued = vi.fn();
+    beforeEach(() => onQueued.mockReset());
+    const PENDING = ["s2", "s3", "s4"];
+    const renderCreateAll = (pending: string[] = PENDING) =>
+      render(
+        <ToFinish
+          containerId="c-1"
+          items={toFinish(STEPS, CTX)}
+          focus={null}
+          onFocus={onFocus}
+          readyInstructions={0}
+          pendingInstructions={pending}
+          onQueued={onQueued}
+        />,
+      );
+
+    it("is offered only while an instruction can be started", async () => {
+      await renderCreateAll([]);
+      expect(byId("coverage-to-finish-create-all")).toBeNull();
+
+      await renderCreateAll();
+      expect(text("coverage-to-finish-create-all")).toBe("Create all 3 instructions");
+    });
+
+    it("names the total price before it starts one instruction per step", async () => {
+      instructionCost = 30;
+      generateSkill.mockResolvedValue({});
+      await renderCreateAll();
+
+      await click(byId("coverage-to-finish-create-all"));
+      expect(generateSkill).not.toHaveBeenCalled();
+      expect(text("confirm-dialog")).toContain("It costs 90 credits.");
+      await click(byId("coverage-to-finish-create-all-confirm"));
+
+      expect(generateSkill.mock.calls).toEqual([["s2"], ["s3"], ["s4"]]);
+      expect(onQueued).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops at the credit limit: every request after it is a sure refusal", async () => {
+      generateSkill.mockRejectedValue(new ApiError(402, "Out of credits"));
+      await renderCreateAll();
+
+      await click(byId("coverage-to-finish-create-all"));
+      await click(byId("coverage-to-finish-create-all-confirm"));
+
+      expect(generateSkill).toHaveBeenCalledTimes(1);
+      expect(onQueued).toHaveBeenCalledTimes(1);
+    });
+
+    it("goes on past a step the server refuses for another reason", async () => {
+      generateSkill.mockRejectedValueOnce(new ApiError(409, "Already being written")).mockResolvedValue({});
+      await renderCreateAll();
+
+      await click(byId("coverage-to-finish-create-all"));
+      await click(byId("coverage-to-finish-create-all-confirm"));
+
+      expect(generateSkill).toHaveBeenCalledTimes(3);
+    });
+  });
+});
+
+// --- the map ---------------------------------------------------------------------
+
+describe("ProcessMap", () => {
+  const onSelect = vi.fn();
+  beforeEach(() => onSelect.mockReset());
+
+  const renderMap = (coverage = COVERAGE, focus: TodoKey | null = null) =>
+    render(<ProcessMap coverage={coverage} ctx={CTX} focus={focus} selected={null} onSelect={onSelect} />);
+  const card = (id: string) => byId(`coverage-match-row-${id}`)!;
+
+  it("groups the steps under their phases, a step without one under the phase before", async () => {
+    await renderMap();
+
+    const groups = [...document.querySelectorAll<HTMLElement>('[data-testid="coverage-map-phase"]')];
+    expect(groups.map((g) => g.dataset.phase)).toEqual(["Intake", "Review", "Close"]);
+    expect(groups.map((g) => g.querySelector("p")!.textContent)).toEqual([
+      "Intake · steps 1–3",
+      "Review · steps 4–7",
+      "Close · steps 8–12",
+    ]);
+    expect(groups[1].contains(card("s6"))).toBe(true);
+  });
+
+  it("draws a breakdown made before phases without a header", async () => {
+    await renderMap({ ...COVERAGE, steps: STEPS.map((s) => ({ ...s, phase: null })) });
+
+    const groups = [...document.querySelectorAll<HTMLElement>('[data-testid="coverage-map-phase"]')];
+    expect(groups).toHaveLength(1);
+    expect(groups[0].dataset.phase).toBe("");
+    expect(groups[0].querySelector(":scope > p")).toBeNull();
+    expect(groups[0].querySelectorAll('[data-testid^="coverage-match-row-"]')).toHaveLength(12);
+  });
+
+  it("puts each step in its lane and says who is on it", async () => {
+    await renderMap();
+
+    expect(["s1", "s3", "s6", "s8", "s12"].map((id) => card(id).dataset.lane)).toEqual([
+      "ai",
+      "review",
+      "people",
+      "people",
+      "people",
+    ]);
+    // Nobody on the team can do it, and nobody on site: a dashed card.
+    for (const id of ["s7", "s8"]) {
+      expect(card(id).textContent).toContain(enMessages.coverage.nobodyYet);
+      expect(card(id).className).toContain("border-dashed");
+    }
+    expect(card("s9").textContent).toContain("Suggested: Petr Sokol");
+    expect(card("s1").textContent).toContain("300 h");
+  });
+
+  it("fades the steps an item is not open on", async () => {
+    await renderMap(COVERAGE, "people");
+
+    const lit = STEPS.filter((s) => !card(s.step_id).className.includes("opacity-30")).map((s) => s.step_id);
+    expect(lit).toEqual(["s7", "s8", "s9"]);
+  });
+
+  it("opens a step on a click", async () => {
+    await renderMap();
+    await click(card("s3"));
+    expect(onSelect).toHaveBeenCalledWith("s3");
+  });
+
+  it("counts a step not split yet in no lane head", async () => {
+    await renderMap();
+
+    const heads = ["ai", "review", "people"].map((lane) => byId(`coverage-lane-${lane}`)!.dataset.steps);
+    // s12 is drawn with people, who do it today, but is in no figure.
+    expect(heads).toEqual(["5", "2", "4"]);
+    expect(text("coverage-lane-people")).toContain("4 steps · 180 h");
+  });
+
+  it("asks for the AI role, keeps a hand-kept step with its person, and marks a hand-over", async () => {
+    await renderMap(withSteps(AWAITING, KEPT, HANDED));
+
+    expect(card("s13").dataset.lane).toBe("ai");
+    expect(card("s13").textContent).toContain(enMessages.coverage.metaChooseRole);
+    expect(card("s13").textContent).not.toContain(enMessages.coverage.nobodyYet);
+    // The AI role that matches is not the one doing it.
+    expect(card("s14").dataset.lane).toBe("people");
+    expect(card("s14").textContent).toContain("Suggested: Petr Sokol");
+    expect(card("s14").textContent).not.toMatch(/Chat bot|Scripted dialogue/);
+    expect(card("s16").hasAttribute("data-hire-need")).toBe(true);
+    expect(card("s7").hasAttribute("data-hire-need")).toBe(false);
+  });
+});
+
+// --- the table -------------------------------------------------------------------
+
+describe("ProcessTable", () => {
+  const onSelect = vi.fn();
+  beforeEach(() => onSelect.mockReset());
+
+  const renderTable = () =>
+    render(
+      <ProcessTable coverage={COVERAGE} ctx={CTX} focus={null} selected={null} openItems={11} onSelect={onSelect} />,
+    );
+  const rows = () =>
+    [...document.querySelectorAll<HTMLElement>('tr[data-testid^="coverage-match-row-"]')].map((r) =>
+      r.dataset.testid!.replace("coverage-match-row-", ""),
+    );
+
+  it("counts the steps behind every filter", async () => {
+    await renderTable();
+
+    const count = (key: string) => byId(`coverage-filter-${key}`)!.dataset.count;
+    expect(["all", "ai", "review", "people", "needs_person"].map(count)).toEqual(["12", "5", "2", "5", "5"]);
+    expect(rows()).toHaveLength(12);
+  });
+
+  it("shows only the people's steps under People do it", async () => {
+    await renderTable();
+    await click(byId("coverage-filter-people"));
+
+    expect(byId("coverage-filter-people")!.getAttribute("aria-pressed")).toBe("true");
+    expect(rows()).toEqual(["s6", "s7", "s8", "s9", "s12"]);
+  });
+
+  it("offers each step its next action, and none on a step that is set", async () => {
+    await renderTable();
+
+    const next = (id: string) => byId(`coverage-btn-next-${id}`)?.textContent ?? null;
+    expect(next("s3")).toBe("Name checker");
+    expect(next("s7")).toBe("Assign or hire");
+    expect(next("s8")).toBe("Assign");
+    expect(next("s4")).toBe("Connect bot");
+    expect(next("s2")).toBe("Create instruction");
+    expect(next("s11")).toBe("Name who answers");
+    expect(next("s1")).toBeNull();
+    expect(next("s12")).toBeNull();
+
+    // "Who does it" says who; a missing checker is the next column's.
+    const cells = (id: string) => [...byId(`coverage-match-row-${id}`)!.querySelectorAll("td")].map((td) => td.textContent);
+    expect(cells("s3").slice(2, 4)).toEqual(["Extraction · no bot yet", enMessages.coverage.notSet]);
+    expect(cells("s11").slice(2, 4)).toEqual(["Your bot: Helpdesk bot", enMessages.coverage.notSet]);
+    expect(cells("s7")[2]).toBe(enMessages.coverage.nobodyYet);
+    expect(cells("s9")[2]).toBe("Suggested: Petr Sokol");
+
+    // The button opens the panel once, not once more through its row.
+    await click(byId("coverage-btn-next-s7"));
+    expect(onSelect.mock.calls).toEqual([["s7"]]);
+  });
+
+  it("asks for the AI role first on a step put in an AI lane by hand", async () => {
+    await render(
+      <ProcessTable
+        coverage={withSteps(AWAITING, KEPT)}
+        ctx={CTX}
+        focus={null}
+        selected={null}
+        openItems={13}
+        onSelect={onSelect}
+      />,
+    );
+
+    expect(text("coverage-btn-next-s13")).toBe(enMessages.coverage.nextChooseRole);
+    expect(byId("coverage-match-row-s13")!.dataset.todo).toBe("bots");
+    expect(text("coverage-btn-next-s14")).toBe(enMessages.coverage.nextAssign);
+  });
+});
+
+// --- the step panel --------------------------------------------------------------
+
+describe("StepPanel", () => {
+  const onSaved = vi.fn();
+  const onHire = vi.fn();
+  const onSkill = vi.fn();
+  const onOverride = vi.fn();
+  const onLoadPacks = vi.fn();
+  beforeEach(() => {
+    for (const fn of [onSaved, onHire, onSkill, onOverride, onLoadPacks]) fn.mockReset();
+    updateStep.mockImplementation(async (id: string, patch: Partial<WorkStep>) => ({ id, ...patch }));
+  });
+
+  const renderPanel = (
+    step: string | CoverageStep,
+    {
+      canEdit = true,
+      canOpenHireNeed = true,
+      packs = null as AgentPack[] | null,
+      capabilityLabel = (code: string) => code,
+    } = {},
+  ) =>
+    render(
+      <StepPanel
+        row={typeof step === "string" ? stepOf(step) : step}
+        ctx={CTX}
+        canEdit={canEdit}
+        canOpenHireNeed={canOpenHireNeed}
+        canRegisterAgent={canEdit}
+        capabilityLabel={capabilityLabel}
+        packs={packs}
+        onLoadPacks={onLoadPacks}
+        onClose={() => {}}
+        onSkill={onSkill}
+        onHire={onHire}
+        onAssign={() => {}}
+        onGrounds={() => {}}
+        onEditHours={() => {}}
+        onOverride={onOverride}
+        onSaved={onSaved}
+        onChanged={() => {}}
+      />,
+    );
+  const panel = () => byId("coverage-step-panel")!;
+
+  it("suggests the best match as the checker, and Confirm names them", async () => {
+    await renderPanel("s3");
+
+    const suggested = byId("coverage-accountable-s3-suggested")!;
+    expect(suggested.dataset.employee).toBe("e-anna");
+    expect(suggested.textContent).toContain("Anna Petrova");
+    expect(suggested.textContent).toContain("Suggested · Controller · skills match 87%");
+    await click(byId("coverage-accountable-s3-confirm"));
+
+    expect(updateStep).toHaveBeenCalledWith("s3", { accountable_employee_id: "e-anna" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "s3", accountable_employee_id: "e-anna" });
+  });
+
+  it("confirms a matched person on a people step as the one who does it", async () => {
+    await renderPanel("s9");
+    await click(byId("coverage-executor-s9-confirm"));
+    expect(updateStep).toHaveBeenCalledWith("s9", { executor_employee_ids: ["e-petr"] });
+  });
+
+  it("shows a reader the suggestion and the bot, with nothing to press", async () => {
+    // Review Focus 2: `my_access = read`.
+    for (const id of ["s3", "s9", "s6", "s7", "s2"]) {
+      await renderPanel(id, { canEdit: false, canOpenHireNeed: false });
+      // What a reader can press only closes the panel or explains: what an
+      // AI role does, who else matched and why.
+      const explains = /^coverage-(step-panel-close|pack-chip-|btn-grounds-|executor-more-)/;
+      const buttons = [...panel().querySelectorAll<HTMLButtonElement>("button")]
+        .filter((b) => !b.disabled)
+        .map((b) => b.dataset.testid ?? b.textContent ?? "");
+      expect(buttons.filter((b) => !explains.test(b)), id).toEqual([]);
+    }
+    await renderPanel("s3", { canEdit: false });
+    expect(byId("coverage-accountable-s3-suggested")!.textContent).toContain("Anna Petrova");
+    expect(byId("coverage-accountable-s3-confirm")).toBeNull();
+    expect(byId("coverage-btn-assign-accountable-s3")).toBeNull();
+    expect(byId("coverage-btn-change-pack-s3")).toBeNull();
+    expect(byId("coverage-btn-use-agent-s3")).toBeNull();
+    // The instruction is not started from here by a reader; the hint says who can.
+    const instruction = byId("coverage-btn-get-skill-s3") as HTMLButtonElement;
+    expect(instruction.disabled).toBe(true);
+    expect(instruction.title).toBe(enMessages.coverage.instructionReadOnlyHint);
+
+    await renderPanel("s9", { canEdit: false });
+    expect(byId("coverage-executor-s9-suggested")!.textContent).toContain("Petr Sokol");
+    expect(byId("coverage-executor-s9-confirm")).toBeNull();
+    expect(byId("coverage-btn-assign-executor-s9")).toBeNull();
+    expect(byId("coverage-btn-change-mode-s9")).toBeNull();
+    expect(byId("coverage-btn-step-hours-s9")).toBeNull();
+  });
+
+  it("says nobody is on a step nobody can do, and offers to hire for it", async () => {
+    await renderPanel("s7");
+
+    expect(panel().textContent).toContain("Who does it · nobody yet");
+    expect(text("coverage-nobody-s7")).toBe(enMessages.coverage.nobodyWhyGap);
+    expect(text("coverage-btn-hire-s7")).toBe(enMessages.coverage.openHireNeedOne);
+    await click(byId("coverage-btn-hire-s7"));
+    expect(onHire).toHaveBeenCalledTimes(1);
+
+    // Without the hiring right, no hire button.
+    await renderPanel("s7", { canOpenHireNeed: false });
+    expect(byId("coverage-btn-hire-s7")).toBeNull();
+    expect(byId("coverage-btn-assign-executor-s7")).not.toBeNull();
+  });
+
+  it("treats an on-site step nobody is on as nobody yet, with no hire", async () => {
+    // Review Focus 5: out of scope, nobody assigned - a people step to fill.
+    await renderPanel("s8");
+
+    expect(panel().dataset.lane).toBe("people");
+    expect(panel().textContent).toContain("Who does it · nobody yet");
+    expect(byId("coverage-btn-hire-s8")).toBeNull();
+    expect(byId("coverage-btn-assign-executor-s8")).not.toBeNull();
+  });
+
+  it("offers to create the bot instruction, with no price beside it", async () => {
+    await renderPanel("s3");
+
+    const instruction = byId("coverage-btn-get-skill-s3") as HTMLButtonElement;
+    expect(instruction.textContent).toBe("Create instruction");
+    expect(instruction.disabled).toBe(false);
+    // The price is said in the confirmation window only.
+    expect(panel().textContent).not.toMatch(/credit/i);
+    await click(instruction);
+    expect(onSkill).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard to the step's title on open", async () => {
+    await renderPanel("s3");
+    expect(document.activeElement).toBe(panel().querySelector("h3"));
+    expect(document.activeElement!.textContent).toBe("Check the documents");
+  });
+
+  describe("by hand", () => {
+    const PACKS: AgentPack[] = [
+      { id: "pk-extraction", code: "extraction", title_en: "Extraction", tenant_id: null },
+      { id: "pk-drafting", code: "drafting", title_en: "Drafting", tenant_id: null },
+      { id: "pk-own", code: "drafting", title_en: "Our drafting", tenant_id: "t-1" },
+    ];
+    const options = (testId: string) =>
+      [...document.querySelectorAll<HTMLElement>(`[data-testid^="${testId}-option-"]`)].map((el) => [
+        el.dataset.testid!.slice(`${testId}-option-`.length),
+        el.textContent,
+      ]);
+
+    async function openSplitMenu(id: string) {
+      const details = byId(`coverage-btn-change-mode-${id}`)!.closest("details")!;
+      await click(details.querySelector("summary"));
+      expect(details.open).toBe(true);
+      await click(byId(`coverage-btn-change-mode-${id}`));
+    }
+
+    it("puts the step in any lane, and returns a hand-set one to the computed split", async () => {
+      await renderPanel("s3");
+      await openSplitMenu("s3");
+
+      expect(options("coverage-btn-change-mode-s3")).toEqual([
+        ["automatable", enMessages.coverage.laneAi],
+        ["draft_then_review", enMessages.coverage.laneReview],
+        ["blocked_judgment", enMessages.coverage.lanePeople],
+      ]);
+      // Nothing set by hand: nothing to return.
+      expect(byId("coverage-btn-change-mode-s3-reset")).toBeNull();
+
+      for (const mode of ["automatable", "draft_then_review", "blocked_judgment"]) {
+        if (!byId(`coverage-btn-change-mode-s3-option-${mode}`)) await click(byId("coverage-btn-change-mode-s3"));
+        await click(byId(`coverage-btn-change-mode-s3-option-${mode}`));
+        expect(onOverride).toHaveBeenLastCalledWith({ manual_mode: mode });
+      }
+
+      await renderPanel({ ...stepOf("s3"), mode_manual: true });
+      if (!byId("coverage-btn-change-mode-s3-reset")) await click(byId("coverage-btn-change-mode-s3"));
+      expect(text("coverage-btn-change-mode-s3-reset")).toBe(enMessages.coverage.manualReset);
+      await click(byId("coverage-btn-change-mode-s3-reset"));
+      expect(onOverride).toHaveBeenLastCalledWith({ manual_mode: null });
+    }, 15_000);
+
+    it("picks the AI role from the packs, the company's own named as its own", async () => {
+      await renderPanel("s3", { packs: PACKS });
+      await click(byId("coverage-btn-change-pack-s3"));
+
+      expect(onLoadPacks).toHaveBeenCalled();
+      expect(options("coverage-btn-change-pack-s3")).toEqual([
+        ["extraction", "Extraction"],
+        ["drafting", "Drafting"],
+        ["own-drafting", "Our drafting (your own)"],
+      ]);
+      expect(byId("coverage-btn-change-pack-s3-reset")).toBeNull();
+      await click(byId("coverage-btn-change-pack-s3-option-own-drafting"));
+      expect(onOverride).toHaveBeenLastCalledWith({ manual_pack_id: "pk-own" });
+
+      await renderPanel(
+        { ...stepOf("s3"), agent: { ...ROLE("extraction"), pack_manual: true } },
+        { packs: PACKS },
+      );
+      if (!byId("coverage-btn-change-pack-s3-reset")) await click(byId("coverage-btn-change-pack-s3"));
+      await click(byId("coverage-btn-change-pack-s3-reset"));
+      expect(onOverride).toHaveBeenLastCalledWith({ manual_pack_id: null });
+    });
+
+    it("asks for the AI role of a step put in an AI lane, and claims nothing for it", async () => {
+      await renderPanel(AWAITING);
+
+      expect(panel().dataset.lane).toBe("ai");
+      expect(panel().textContent).toContain(enMessages.coverage.aiRoleChoose);
+      // No AI quality on an AI nobody picked, and no "nobody yet" for people.
+      expect(text("coverage-plain-s13")).toBe(enMessages.coverage.plainAi);
+      expect(byId("coverage-quality-s13")).toBeNull();
+      // An instruction is written for a role: none until one is chosen.
+      expect(byId("coverage-btn-get-skill-s13")).toBeNull();
+      // ...and the role is chosen right here.
+      expect(byId("coverage-btn-change-pack-s13")).not.toBeNull();
+      expect(byId("coverage-nobody-s13")).toBeNull();
+      expect(panel().textContent).not.toMatch(/nobody yet/i);
+    });
+
+    it("shows a step kept with people as theirs: the person, not the AI role", async () => {
+      await renderPanel(KEPT);
+
+      expect(panel().dataset.lane).toBe("people");
+      expect(byId("coverage-executor-s14-suggested")!.textContent).toContain("Petr Sokol");
+      expect(byId("coverage-agent-s14")).toBeNull();
+    });
+
+    it("does not say who steps in when the bot is down on a step no bot does", async () => {
+      // Suspected bug: BackupSection shows for any verdict-agent row with
+      // candidates, also one kept with people by hand.
+      await renderPanel(KEPT);
+      expect(byId("coverage-human-s14")).toBeNull();
+    });
+  });
+
+  it("tells an editor how to split a step not split yet, and a reader only that it is not", async () => {
+    const unsplit = { ...stepOf("s12"), hours_per_year: 30 };
+    await renderPanel(unsplit);
+    expect(text("coverage-plain-s12")).toBe(enMessages.coverage.plainUnclassified);
+    expect(panel().textContent).toContain(enMessages.coverage.timeUnclassified);
+
+    await renderPanel(unsplit, { canEdit: false });
+    expect(text("coverage-plain-s12")).toBe(enMessages.coverage.plainUnclassifiedReadOnly);
+    expect(panel().textContent).toContain(enMessages.coverage.timeUnclassified);
+  });
+
+  it("lists only the capabilities none of the assigned people has confirmed", async () => {
+    await renderPanel(PAIR, { capabilityLabel: (code) => `cap:${code}` });
+
+    expect(byId("coverage-executor-s15")!.textContent).toContain("Ivan Roe");
+    expect(text("coverage-executor-unmatched-s15")).toBe("Not confirmed by an assessment: cap:P2");
+  });
+
+  it("links a step handed to hiring to its vacancy, with no second hire need", async () => {
+    await renderPanel(HANDED);
+
+    const link = byId("coverage-link-vacancy-s16")!;
+    expect(link.getAttribute("href")).toBe("/recruitment/requisitions/v-1");
+    expect(link.textContent).toBe(enMessages.coverage.goToVacancy);
+    expect(byId("coverage-btn-hire-s16")).toBeNull();
+  });
+});
+
+// --- the process view ------------------------------------------------------------
+
+function workStep(id: string, position: number): WorkStep {
+  return {
+    id,
+    container_id: "c-1",
+    position,
+    title: `Step ${position}`,
+    description: null,
+    phase: null,
+    responsibility: "none",
+    reversibility: null,
+    hours_per_run: 1,
+    runs_per_year: 10,
+    output_type: "draft",
+    state: "accepted",
+    gap_label: null,
+    notes: null,
+    executor_employee_ids: [],
+    accountable_employee_id: null,
+    review_human_share: null,
+    manual_mode: null,
+    manual_pack_id: null,
+    hourly_rate: null,
+    primitive_codes: [],
+    capabilities: [],
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+}
+const WORK_STEPS = STEPS.map((s) => workStep(s.step_id, s.position));
+
+describe("ProcessView", () => {
+  it("edits the hours of every step that counts, on-site ones included", async () => {
+    // An out-of-scope step is people's hours now; one not split yet is not.
+    await render(
+      <ProcessView
+        view="map"
+        containerId="c-1"
+        coverage={COVERAGE}
+        ctx={CTX}
+        steps={WORK_STEPS}
+        primitives={[]}
+        canEdit
+        canOpenHireNeed={false}
+        canRegisterAgent={false}
+        focus={null}
+        openItems={11}
+        selected={null}
+        onSelect={() => {}}
+        onStepsChanged={() => {}}
+        onReload={() => {}}
+        hoursOpen
+        onHoursOpen={() => {}}
+      />,
+    );
+
+    expect(byId("coverage-weights-step-s8")).not.toBeNull();
+    expect(byId("coverage-weights-step-s12")).toBeNull();
+    expect(document.querySelectorAll('li[data-testid^="coverage-weights-step-"]')).toHaveLength(11);
+  }, 15_000);
+
+  it("gives the keyboard to the opened step, and back to its card on close", async () => {
+    // The page's side: the selection the view reports.
+    function Page() {
+      const [selected, setSelected] = useState<string | null>(null);
+      return (
+        <ProcessView
+          view="map"
+          containerId="c-1"
+          coverage={COVERAGE}
+          ctx={CTX}
+          steps={WORK_STEPS}
+          primitives={[]}
+          canEdit
+          canOpenHireNeed={false}
+          canRegisterAgent={false}
+          focus={null}
+          openItems={11}
+          selected={selected}
+          onSelect={setSelected}
+          onStepsChanged={() => {}}
+          onReload={() => {}}
+          hoursOpen={false}
+          onHoursOpen={() => {}}
+        />
+      );
+    }
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    await render(<Page />);
+
+    await click(byId("coverage-match-row-s5"));
+    expect(document.activeElement!.tagName).toBe("H3");
+    expect(document.activeElement!.textContent).toBe("Step 5");
+
+    await click(byId("coverage-step-panel-close"));
+    expect(byId("coverage-step-panel")).toBeNull();
+    expect(document.activeElement).toBe(byId("coverage-match-row-s5"));
+    frame.mockRestore();
+  });
+});
+
+// --- the page ----------------------------------------------------------------------
+
+const CONTAINER: WorkContainer = {
+  id: "c-1",
+  tenant_id: "t-1",
+  type: "process",
+  title: "Customer onboarding",
+  description: "From the first request to the signed contract.",
+  goal: null,
+  status: "active",
+  visibility: "restricted",
+  owner_id: null,
+  created_by_id: null,
+  source: "ai",
+  catalog_version: "v1.1",
+  gap_default_label: "hire",
+  my_access: "manage",
+  coverage_summary: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+describe("the process page", () => {
+  it("opens the map on an old To do link, with Map, Table and Steps tabs", async () => {
+    search = "tab=gaps";
+    getContainer.mockResolvedValue(CONTAINER);
+    listSteps.mockResolvedValue(WORK_STEPS);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue(null);
+    getCoverage.mockResolvedValue(COVERAGE);
+
+    await render(<ContainerPage />);
+
+    const tabs = [...document.querySelectorAll<HTMLElement>('[data-testid^="coverage-tab-"]')];
+    expect(tabs.map((tab) => tab.dataset.testid)).toEqual(["coverage-tab-map", "coverage-tab-table", "coverage-tab-steps"]);
+    expect(byId("coverage-tab-map")!.getAttribute("aria-selected")).toBe("true");
+    expect(byId("coverage-map")).not.toBeNull();
+    expect(routerReplace).toHaveBeenCalledWith("/coverage/c-1?tab=map", { scroll: false });
+    // The answer above the tabs.
+    expect(text("coverage-hours-headline")).toBe("2,376 h → 624 h a year");
+    expect(byId("coverage-to-finish")!.dataset.open).toBe("4");
+  });
+});

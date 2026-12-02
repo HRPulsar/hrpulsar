@@ -20,13 +20,17 @@ from app.modules.primitives import catalog_data
 from app.modules.work import _examples, coverage, prompts, service, tasks
 from app.modules.work.models import WorkDecompositionSession, WorkStep
 from app.modules.work.schemas import (
+    PHASE_MAX,
     ContainerCreate,
+    DecomposedStep,
     DecompositionSchema,
     ReclassifyRequest,
     SessionRead,
     StepCreate,
+    StepUpdate,
 )
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,12 +41,15 @@ _PAYLOAD = {
     "steps": [
         {
             "title": "Intake of the request through a structured form",
+            # HRP-1280: the split names the stage; the third step names none.
+            "phase": "Intake",
             "primitives": ["P5"],
             "responsibility": "none",
             "output_type": "draft",
         },
         {
             "title": "Signature by the authorised signatory",
+            "phase": "Sign-off",
             "primitives": ["P6"],
             "responsibility": "none",
             "output_type": "draft",
@@ -157,6 +164,31 @@ class TestCorpus:
             modules.glob("primitives/*.py")
         ):
             assert not re.search(r"[\u0400-\u04ff]", path.read_text()), path.name
+
+    def test_examples_show_the_phase_rule(self):
+        """HRP-1280: the few-shot answers are what the model copies - every
+        step named a stage, one stage a run of steps, 2 to 6 of them."""
+        for question, answer in _examples.EXAMPLES:
+            phases = [step["phase"] for step in answer["steps"]]
+            assert all(p and len(p.split()) <= 3 for p in phases), question["title"]
+            runs = [p for i, p in enumerate(phases) if i == 0 or p != phases[i - 1]]
+            assert len(runs) == len(set(runs)), question["title"]
+            assert 2 <= len(runs) <= 6, question["title"]
+        system = prompts.build_system_prompt(catalog_data.PRIMITIVES)
+        assert "`phase`: a short name, one to three words" in system
+        assert prompts.PROMPT_VERSION == "v2work.v13"
+
+    def test_a_phase_is_trimmed_and_cut_not_refused(self):
+        """A paid answer is not failed over a stage name: blank is none and
+        an over-long one is cut where a hand-typed one is refused."""
+        step = {"title": "t"}
+        assert DecomposedStep(**step, phase="  Intake ").phase == "Intake"
+        assert DecomposedStep(**step, phase="  ").phase is None
+        assert DecomposedStep(**step, phase="x" * 200).phase == "x" * PHASE_MAX
+        assert StepUpdate(phase=" Close ").phase == "Close"
+        assert StepUpdate(phase="").phase is None
+        with pytest.raises(ValidationError):
+            StepCreate(title="t", phase="x" * (PHASE_MAX + 1))
 
     def test_system_prompt_lists_every_code_and_the_rules(self):
         system = prompts.build_system_prompt(catalog_data.PRIMITIVES)
@@ -311,6 +343,8 @@ class TestWorker:
         assert [s["title"] for s in steps] == [s["title"] for s in _PAYLOAD["steps"]]
         assert (steps[2]["hours_per_run"], steps[2]["runs_per_year"]) == (2, 250)
         assert (steps[0]["hours_per_run"], steps[0]["runs_per_year"]) == (None, None)
+        # HRP-1280: the stage from phase one; none named is none.
+        assert [s["phase"] for s in steps] == ["Intake", "Sign-off", None]
         assert sess.phase is None
         # Evidence follows the kept codes: one entry per code, unknown and
         # duplicate entries dropped.
@@ -855,6 +889,10 @@ class TestApply:
             }
         ]
         assert steps[2]["capabilities"][0]["confidence"] == 0.6
+        # HRP-1280: the phase travels from the payload to the step and its row.
+        assert [s["phase"] for s in steps] == ["Intake", "Sign-off", None]
+        rows = (await coverage.compute(db, tenant.id, c.id))["steps"]
+        assert [r["phase"] for r in rows] == ["Intake", "Sign-off", None]
         assert manual["id"] not in {s["id"] for s in steps}
         await db.refresh(c)
         assert c.source == "ai"

@@ -948,6 +948,7 @@ def _step(row: dict[str, Any], step: WorkStep, catalog) -> ResultStep:
         position=row["position"],
         title=step.title,
         description=step.description,
+        phase=step.phase,
         codes=row["codes"],
         hours_per_run=float(step.hours_per_run) if step.hours_per_run else None,
         runs_per_year=step.runs_per_year,
@@ -977,10 +978,12 @@ def build_result(
     out_of_scope: list[ResultStep] = []
     for row in computed["steps"]:
         entry = _step(row, steps[row["step_id"]], catalog)
-        if row["in_scope"]:
-            buckets[coverage.BUCKET_OF_MODE[row["mode"]]].append(entry)
-        else:
+        # HRP-1280: work on site and a bare signature are people's hours.
+        bucket = coverage.bucket_of(row)
+        if bucket is None:
             out_of_scope.append(entry)
+        else:
+            buckets[bucket].append(entry)
     summary = coverage.summary_of(computed)
     money = None
     rate = answers.get("hourly_rate")
@@ -988,7 +991,7 @@ def build_result(
         estimated = [
             r
             for r in computed["steps"]
-            if r["in_scope"] and r["hours_per_year"] is not None
+            if coverage.bucket_of(r) is not None and r["hours_per_year"] is not None
         ]
         priced = coverage.money_of(estimated, {r["step_id"]: rate for r in estimated})
         if priced is not None:

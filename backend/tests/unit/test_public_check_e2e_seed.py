@@ -93,15 +93,16 @@ async def test_a_seeded_check_is_ready_without_a_model_call(client, e2e):
     body = (await client.get(f"{CHECKS}/{seed['token']}")).json()
     assert body["status"] == "ready" and body["expires_at"] is not None
     result = body["result"]
-    assert result["shares"] == {"moves": 25.0, "to_review": 50.0, "stays": 25.0}
-    assert result["money"]["total"] == 2400.0
+    # HRP-1280: the physical step is people's hours, in ``stays``.
+    assert result["shares"] == {"moves": 20.0, "to_review": 40.0, "stays": 40.0}
+    assert result["money"]["total"] == 3000.0
     titles = {k: [s["title"] for s in v] for k, v in result["buckets"].items()}
     assert titles == {
         "moves": ["Read the request"],
         "to_review": ["Draft the reply", "File the return"],
-        "stays": ["Decide on the exception"],
+        "stays": ["Decide on the exception", "Carry the box"],
     }
-    assert [s["title"] for s in result["out_of_scope"]] == ["Carry the box"]
+    assert result["out_of_scope"] == []
 
 
 @pytest.mark.usefixtures("seeded")

@@ -205,6 +205,77 @@ class TestSteps:
         await db.refresh(c)
         assert c.status == "draft"
 
+    async def test_positions_close_up_after_a_delete(
+        self, db, tenant, user, primitives
+    ):
+        """HRP-1280: the process screen numbers the steps by ``position``,
+        the Steps tab by their order - a gap left by a delete read as "1, 3"
+        on one and "1, 2" on the other. Not content: states stay."""
+        c = await _container(db, tenant, user)
+        s1 = await _suggested_step(db, c, 1, "one")
+        s2 = await _suggested_step(db, c, 2, "two")
+        s3 = await _suggested_step(db, c, 3, "three")
+
+        await service.delete_step(db, tenant.id, s2.id)
+
+        steps = await service.list_steps(db, tenant.id, c.id)
+        assert [s["id"] for s in steps] == [s1.id, s3.id]
+        assert [s["position"] for s in steps] == [1, 2]
+        assert {s["state"] for s in steps} == {"system_suggested"}
+
+    async def test_a_delete_and_an_append_at_once_keep_the_numbers(
+        self, db, tenant, user, primitives, session_factory
+    ):
+        """HRP-1280 review: the renumbering after a delete takes the
+        container's row lock, as an append does - otherwise the append reads
+        the old ``max(position)`` while the delete closes the gap, and the
+        new step lands past the end."""
+        import asyncio
+
+        c = await _container(db, tenant, user)
+        steps = [await _suggested_step(db, c, n, f"step {n}") for n in (1, 2, 3)]
+        tenant_id, container_id = tenant.id, c.id
+
+        async def _delete() -> None:
+            async with session_factory() as other:
+                await service.delete_step(other, tenant_id, steps[0].id)
+
+        async def _append() -> None:
+            async with session_factory() as other:
+                await service.create_step(
+                    other, tenant_id, container_id, StepCreate(title="four")
+                )
+
+        await asyncio.gather(_delete(), _append())
+        db.expire_all()  # the other sessions wrote the positions
+        listed = await service.list_steps(db, tenant_id, container_id)
+        assert [s["position"] for s in listed] == [1, 2, 3]
+
+    async def test_two_deletes_of_one_step_at_once_answer_404_once(
+        self, db, tenant, user, primitives, session_factory
+    ):
+        """HRP-1280 review: the second delete waits on the container's lock;
+        by then the step is gone, and it says so rather than deleting
+        nothing and answering as if it had."""
+        import asyncio
+
+        c = await _container(db, tenant, user)
+        steps = [await _suggested_step(db, c, n, f"step {n}") for n in (1, 2, 3)]
+        tenant_id = tenant.id
+
+        async def _delete() -> str:
+            async with session_factory() as other:
+                try:
+                    await service.delete_step(other, tenant_id, steps[1].id)
+                except HTTPException as exc:
+                    return str(exc.status_code)
+                return "deleted"
+
+        assert sorted(await asyncio.gather(_delete(), _delete())) == [
+            "404",
+            "deleted",
+        ]
+
     async def test_reorder_renumbers_every_step(self, db, tenant, user, primitives):
         c = await _container(db, tenant, user)
         s1 = await _suggested_step(db, c, 1, "one")
@@ -399,6 +470,45 @@ class TestSteps:
 
 
 class TestRouter:
+    async def test_a_step_takes_a_phase_by_hand(self, auth_client, primitives):
+        """HRP-1280: the stage a step belongs to - trimmed, cleared by an
+        empty one, capped, and only a label: it does not reopen an accepted
+        breakdown. The coverage row carries it for the process screen."""
+        url = "/api/work/containers"
+        created = await auth_client.post(
+            url, json={"type": "process", "title": "Payroll", "description": "Pay"}
+        )
+        cid = created.json()["id"]
+        step = await auth_client.post(
+            f"{url}/{cid}/steps",
+            json={"title": "Collect the hours", "primitive_codes": ["P1"]},
+        )
+        assert step.status_code == 201, step.text
+        assert step.json()["phase"] is None
+        sid = step.json()["id"]
+        assert (await auth_client.post(f"{url}/{cid}/accept")).status_code == 200
+
+        patched = await auth_client.patch(
+            f"/api/work/steps/{sid}", json={"phase": " Intake "}
+        )
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["phase"] == "Intake"
+        assert patched.json()["state"] == "accepted"
+        coverage = (await auth_client.get(f"{url}/{cid}/coverage")).json()
+        assert coverage["steps"][0]["phase"] == "Intake"
+        assert (await auth_client.get(f"{url}/{cid}")).json()["status"] == "active"
+
+        cleared = await auth_client.patch(f"/api/work/steps/{sid}", json={"phase": ""})
+        assert cleared.json()["phase"] is None
+        too_long = await auth_client.patch(
+            f"/api/work/steps/{sid}", json={"phase": "x" * 81}
+        )
+        assert too_long.status_code == 422
+        typed = await auth_client.post(
+            f"{url}/{cid}/steps", json={"title": "Pay out", "phase": "  Payout "}
+        )
+        assert typed.json()["phase"] == "Payout"
+
     async def test_description_is_required(self, auth_client, primitives):
         """HRP-1055: the breakdown is generated from the description, so a
         container is neither created nor saved without one."""

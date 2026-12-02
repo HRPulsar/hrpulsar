@@ -93,7 +93,7 @@ it("does not regenerate a ready skill that came back empty", async () => {
   expect(generateSkill).not.toHaveBeenCalled();
   // Nothing to charge for: no confirmation in the way of reading it.
   expect(byId("coverage-skill-confirm-btn-confirm")).toBeNull();
-  expect(document.body.textContent).toContain(enMessages.coverage.skillEmpty);
+  expect(document.body.textContent).toContain(enMessages.coverage.instructionEmpty);
 });
 
 it("asks before the first skill of a step, and generates once confirmed", async () => {
@@ -104,8 +104,8 @@ it("asks before the first skill of a step, and generates once confirmed", async 
 
   expect(generateSkill).not.toHaveBeenCalled();
   expect(byId("coverage-modal-skill")).toBeNull();
-  expect(document.body.textContent).toContain(enMessages.coverage.skillConfirm);
-  expect(byId("coverage-skill-confirm-btn-confirm")!.textContent).toBe(enMessages.coverage.getSkill);
+  expect(document.body.textContent).toContain(enMessages.coverage.instructionConfirm);
+  expect(byId("coverage-skill-confirm-btn-confirm")!.textContent).toBe(enMessages.coverage.createInstruction);
 
   await click("coverage-skill-confirm-btn-confirm");
 
@@ -189,8 +189,8 @@ it("keeps the language line off a window with no file in it (HRP-1182)", async (
 // one line where the file goes, next to the download; nothing asks for an
 // agent first. Outside the demo the text is the one it always was.
 it.each([
-  ["the demo", { tenant_is_demo: true }, enMessages.coverage.skillTextDemo],
-  ["a company workspace", { tenant_is_demo: false }, enMessages.coverage.skillText],
+  ["the demo", { tenant_is_demo: true }, enMessages.coverage.instructionTextDemo],
+  ["a company workspace", { tenant_is_demo: false }, enMessages.coverage.instructionText],
 ])("in %s says where the file goes", async (_name, user, text) => {
   authUser = user;
   getSkill.mockResolvedValue({ ...SKILL, content: "# Draft the offer" });

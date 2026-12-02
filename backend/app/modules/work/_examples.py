@@ -37,7 +37,9 @@ author's estimates for a typical company of that kind, there because the
 rule asks the model for an estimate and a few-shot showing null would
 teach the opposite (W6, decision 2026-09-11). They vary within a process
 on purpose - a discrepancy step runs less often than the receipt it
-belongs to. ``reversibility`` stays unset: the prompt gives it only when
+belongs to. The ``phase`` of each step (HRP-1280) is the author's too: the
+library names no stages, and the rule asks the model to name them.
+``reversibility`` stays unset: the prompt gives it only when
 the description states it. Everything stays English whatever the
 tenant's content language - the language directive appended at run time
 sets the output.
@@ -67,6 +69,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Intake of the request through a structured form",
+                    "phase": "Intake",
                     "primitives": ["P1"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -75,6 +78,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Triage and reviewer assignment by risk",
+                    "phase": "Intake",
                     "primitives": ["P3"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -83,6 +87,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Check against the playbook, flag the non-standard clauses",
+                    "phase": "Review",
                     "primitives": ["P2"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -91,6 +96,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Assess whether the deviations are acceptable for the deal",
+                    "phase": "Review",
                     "primitives": ["P6"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -99,6 +105,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Draft the redlines",
+                    "phase": "Review",
                     "primitives": ["P5"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -107,6 +114,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Collect opinions from security, finance and procurement",
+                    "phase": "Negotiation",
                     "primitives": ["P8"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -115,6 +123,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Negotiate with the counterparty and choose the concessions",
+                    "phase": "Negotiation",
                     "primitives": ["P7", "P6"],
                     "responsibility": "reputational",
                     "output_type": "external_change",
@@ -123,6 +132,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Formal approval with a rationale",
+                    "phase": "Sign-off",
                     "primitives": ["P6"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -131,6 +141,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Signature by the authorised signatory",
+                    "phase": "Sign-off",
                     "primitives": [],
                     "responsibility": "regulatory",
                     "output_type": "external_change",
@@ -139,6 +150,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Register the contract with its metadata",
+                    "phase": "Sign-off",
                     "primitives": ["P1"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -167,6 +179,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Confirm the receiving window and documents (PO, ASN, dock slot)",
+                    "phase": "Arrival",
                     "primitives": ["P2", "P11"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -175,6 +188,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Unload into the receiving area, check the seal and the trailer",
+                    "phase": "Arrival",
                     "primitives": ["B3", "B2"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -183,6 +197,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Count and scan the items against the PO",
+                    "phase": "Inspection",
                     "primitives": ["P2", "B1"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -191,6 +206,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Inspect the goods, record damage, isolate to the hold area",
+                    "phase": "Inspection",
                     "primitives": ["B3"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -199,6 +215,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Resolve the discrepancy: accept partially, reject, or raise an exception",
+                    "phase": "Inspection",
                     "primitives": ["P3", "P6"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -207,6 +224,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Register the receipt in the system (batches, expiry dates, serial numbers)",
+                    "phase": "Put-away",
                     "primitives": ["P1"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -215,6 +233,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Label the goods and create the put-away task",
+                    "phase": "Put-away",
                     "primitives": ["P3"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -223,6 +242,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Put away to the storage location and confirm the location",
+                    "phase": "Put-away",
                     "primitives": ["B2"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -251,6 +271,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Collect the customer's identification data (CIP: name, date of birth, address, TIN)",
+                    "phase": "Identification",
                     "primitives": ["P12", "P1"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -259,6 +280,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Verify identity against documents and external databases",
+                    "phase": "Identification",
                     "primitives": ["P2"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -267,6 +289,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "For a legal entity: obtain the beneficial ownership certification (25% share and control)",
+                    "phase": "Identification",
                     "primitives": ["P1"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -275,6 +298,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Identify and verify the beneficial owners",
+                    "phase": "Identification",
                     "primitives": ["P2"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -283,6 +307,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Screen against sanctions lists, PEP and adverse media",
+                    "phase": "Risk assessment",
                     "primitives": ["P2", "P3"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -291,6 +316,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Build the customer risk profile (purpose and nature of the relationship)",
+                    "phase": "Risk assessment",
                     "primitives": ["P3"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -299,6 +325,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Decide: open the account, decline, or start enhanced due diligence",
+                    "phase": "Risk assessment",
                     "primitives": ["P6"],
                     "responsibility": "regulatory",
                     "output_type": "external_change",
@@ -307,6 +334,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Ongoing monitoring of transactions and refresh of customer information",
+                    "phase": "Monitoring",
                     "primitives": ["P2", "P3", "P11"],
                     "responsibility": "regulatory",
                     "output_type": "draft",
@@ -315,6 +343,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Escalate suspicious activity and file the report with the regulator",
+                    "phase": "Monitoring",
                     "primitives": ["P3", "P5", "P6"],
                     "responsibility": "regulatory",
                     "output_type": "external_change",
@@ -341,6 +370,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Requirements and acceptance criteria",
+                    "phase": "Design",
                     "primitives": ["P1", "P5"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -349,6 +379,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Design: architecture, interfaces, data schema",
+                    "phase": "Design",
                     "primitives": ["P9"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -357,6 +388,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Implementation",
+                    "phase": "Build",
                     "primitives": ["P9"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -365,6 +397,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Code review",
+                    "phase": "Build",
                     "primitives": ["P2"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -373,6 +406,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Testing: unit, integration, regression",
+                    "phase": "Testing",
                     "primitives": ["P2"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -381,6 +415,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Acceptance against the criteria",
+                    "phase": "Testing",
                     "primitives": ["P2"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -389,6 +424,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Release to production",
+                    "phase": "Release",
                     "primitives": [],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -397,6 +433,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Post-release observation: metrics, errors, rollback on regression",
+                    "phase": "Release",
                     "primitives": ["P2", "P11"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -405,6 +442,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Defect triage and fixes",
+                    "phase": "Release",
                     "primitives": ["P3", "P4", "P9"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -432,6 +470,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Formulate the hypothesis: which change affects which metric",
+                    "phase": "Design",
                     "primitives": ["P10"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -440,6 +479,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Choose the OEC and the guardrail metrics",
+                    "phase": "Design",
                     "primitives": ["P10"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -448,6 +488,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Power calculation, minimum detectable effect and duration",
+                    "phase": "Design",
                     "primitives": ["P10"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -456,6 +497,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Instrument and validate the pipeline: logging, A/A test",
+                    "phase": "Launch",
                     "primitives": ["P9", "P2"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -464,6 +506,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Randomise and launch on a share of traffic",
+                    "phase": "Launch",
                     "primitives": ["P3"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -472,6 +515,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Monitor the guardrails and stop on harm",
+                    "phase": "Launch",
                     "primitives": ["P2", "P11"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -480,6 +524,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Analysis: significance, segments, SRM and peeking checks",
+                    "phase": "Decision",
                     "primitives": ["P2", "P4"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -488,6 +533,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Decide: ship, roll back, or re-run the experiment",
+                    "phase": "Decision",
                     "primitives": ["P6"],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -496,6 +542,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Record the result in the experiment database",
+                    "phase": "Decision",
                     "primitives": ["P1"],
                     "responsibility": "none",
                     "output_type": "external_change",
@@ -529,6 +576,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
             "steps": [
                 {
                     "title": "Decide to rebrand and brief the project",
+                    "phase": "Strategy",
                     "primitives": ["P6", "P5"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -537,6 +585,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Brand audit: market, competitors, perception outside and inside the company",
+                    "phase": "Strategy",
                     "primitives": ["P1", "P4", "P7"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -545,6 +594,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Brand strategy: positioning, narrative, value proposition, architecture",
+                    "phase": "Strategy",
                     "primitives": ["P6", "P5"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -553,6 +603,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Choose the approach to the name and work up name options",
+                    "phase": "Strategy",
                     "primitives": ["P5", "P6"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -561,6 +612,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Develop directions for the visual identity (mark, palette, typography, imagery)",
+                    "phase": "Identity",
                     "primitives": ["P13"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -569,6 +621,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Present the directions to the stakeholders and pick one",
+                    "phase": "Identity",
                     "primitives": ["P13", "P8"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -577,6 +630,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Rounds of revisions of the chosen direction until it is accepted",
+                    "phase": "Identity",
                     "primitives": ["P13"],
                     "responsibility": "none",
                     "output_type": "draft",
@@ -585,6 +639,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Check the mark for clearance against the registers and common law",
+                    "phase": "Identity",
                     "primitives": ["P2", "P3"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -593,6 +648,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Approval of the identity by the authorised body",
+                    "phase": "Rollout",
                     "primitives": [],
                     "responsibility": "formal",
                     "output_type": "external_change",
@@ -601,6 +657,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Brand guideline, templates and the asset set",
+                    "phase": "Rollout",
                     "primitives": ["P9", "P5"],
                     "responsibility": "formal",
                     "output_type": "draft",
@@ -609,6 +666,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Launch: internal stakeholders and training first, then the external relaunch",
+                    "phase": "Rollout",
                     "primitives": ["P8", "P5", "B4"],
                     "responsibility": "reputational",
                     "output_type": "external_change",
@@ -617,6 +675,7 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 },
                 {
                     "title": "Post-launch evaluation against the goals of the rebranding",
+                    "phase": "Rollout",
                     "primitives": ["P10", "P2"],
                     "responsibility": "formal",
                     "output_type": "draft",

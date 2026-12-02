@@ -141,6 +141,8 @@ class ResultStep(BaseModel):
     position: int
     title: str
     description: str | None
+    # HRP-1280: the stage of the process; absent from a result frozen before.
+    phase: str | None = None
     codes: list[str]
     hours_per_run: float | None
     runs_per_year: int | None
@@ -157,10 +159,10 @@ class Buckets(BaseModel):
 
 
 class Hours(BaseModel):
-    """Yearly hours of the estimated steps in scope. ``to_review_after`` is
+    """Yearly hours of the estimated steps in a bucket. ``to_review_after`` is
     what the people who check AI drafts keep of ``to_review`` (half by
     default); ``freed`` = ``moves`` + ``to_review`` - ``to_review_after``.
-    ``unestimated`` counts the steps in scope without an estimate."""
+    ``unestimated`` counts the steps in a bucket without an estimate."""
 
     total: float
     moves: float
@@ -201,9 +203,11 @@ class CheckResult(BaseModel):
     then leads with the lists. ``money`` is null without an hourly rate.
     ``preliminary`` - nobody has reviewed the breakdown, so every figure is
     an estimate; always true for an anonymous check, the field exists for
-    the saved and moved flows (HRP-926, HRP-927). ``out_of_scope`` are the steps with no capability AI
-    could apply at all (physical work, or nothing to tag): in no bucket and
-    no figure, listed so that no step of the process goes missing."""
+    the saved and moved flows (HRP-926, HRP-927). ``out_of_scope`` are the
+    steps in no bucket and no figure, listed so that no step of the process
+    goes missing. Since HRP-1280 a step with no capability AI could apply
+    (physical work, or nothing to tag) is people's work, in ``stays``, so a
+    new check leaves the list empty; a result frozen before keeps its own."""
 
     schema_version: Literal[1] = 1
     preliminary: bool

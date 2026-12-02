@@ -59,6 +59,8 @@ TITLE_MAX = 300
 TEXT_MAX = 20_000
 # HRP-1197: people named to do one step.
 MAX_STEP_EXECUTORS = 50
+# HRP-1280: a step's phase, the column's width.
+PHASE_MAX = 80
 Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX)
 ]
@@ -155,9 +157,12 @@ class ContainerRead(BaseModel):
     # by the router next to ``my_access``.
     owner: AccessOwnerRead | None = None
     # HRP-862: ``coverage.summary_of`` as last computed - ``hours``, ``shares``
-    # and ``automated_share``; null until the coverage was opened once. Left
-    # untyped on purpose: it is a stored cache, and a row written by an older
-    # release must read as "not known" rather than fail the whole list.
+    # and ``automated_share``; HRP-1280: ``steps`` (how many) and ``open``
+    # (``people``, ``checkers``, ``bots``, ``instructions``: the To finish
+    # counts), absent from a summary stored before. Null until the coverage
+    # was opened once. Left untyped on purpose: it is a stored cache, and a
+    # row written by an older release must read as "not known" rather than
+    # fail the whole list.
     coverage_summary: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
@@ -229,8 +234,12 @@ class ContainerAccessUpdate(BaseModel):
 
 
 class StepCreate(BaseModel):
+    # HRP-1280: trimmed, and a blank phase is none, as for the goal.
+    _phase = field_validator("phase", mode="before")(_blank_to_none)
+
     title: Title
     description: str | None = Field(default=None, max_length=TEXT_MAX)
+    phase: str | None = Field(default=None, max_length=PHASE_MAX)
     responsibility: Responsibility = "none"
     reversibility: Reversibility | None = None
     hours_per_run: HoursPerRun | None = None
@@ -247,6 +256,7 @@ class StepUpdate(BaseModel):
     _reject_null = field_validator(
         "title", "responsibility", "output_type", "executor_employee_ids", mode="before"
     )(_not_null)
+    _phase = field_validator("phase", mode="before")(_blank_to_none)
 
     # ponytail: the single executor of 2.6.1 and earlier, for a client on the
     # old contract during the deploy (a cached SPA, an API consumer) - read
@@ -264,6 +274,8 @@ class StepUpdate(BaseModel):
 
     title: Title | None = None
     description: str | None = Field(default=None, max_length=TEXT_MAX)
+    # HRP-1280: ``null`` or a blank one clears it.
+    phase: str | None = Field(default=None, max_length=PHASE_MAX)
     responsibility: Responsibility | None = None
     reversibility: Reversibility | None = None
     hours_per_run: HoursPerRun | None = None
@@ -306,6 +318,7 @@ class StepRead(BaseModel):
     position: int
     title: str
     description: str | None
+    phase: str | None
     responsibility: Responsibility
     reversibility: Reversibility | None
     hours_per_run: float | None
@@ -346,8 +359,18 @@ class DecomposedStep(BaseModel):
     ``primitives`` are filtered against the catalog by the worker, so an
     invented code costs one code, not the whole paid answer."""
 
+    @field_validator("phase", mode="before")
+    @classmethod
+    def _phase(cls, value: Any) -> Any:
+        # Cut, not refused: an over-long stage name costs its tail, not the
+        # paid answer the way a hand-typed one is refused.
+        value = _blank_to_none(value)
+        return value[:PHASE_MAX].rstrip() if isinstance(value, str) else value
+
     title: Title
     description: str | None = None
+    # HRP-1280: the stage of the process, from the same call.
+    phase: str | None = None
     primitives: list[str] = Field(default_factory=list)
     responsibility: Responsibility = "none"
     reversibility: Reversibility | None = None
@@ -536,9 +559,9 @@ class CoveragePerson(BaseModel):
 SkillStatus = Literal["none", "generating", "ready", "failed"]
 
 
-# W6 (§5.10): which To do section the row belongs to - nobody covers it,
-# or an agent could and nobody has automated it yet; HRP-1198: or people do
-# it and nobody is assigned.
+# W6 (§5.10): which open item the row is - nobody covers it, or an agent
+# could and nobody has automated it yet; HRP-1198: or people do it and
+# nobody is assigned - any step of people's hours included (HRP-1280).
 GapKind = Literal["no_owner", "not_automated_yet", "unassigned"]
 
 
@@ -548,6 +571,9 @@ class CoverageStep(BaseModel):
     title: str
     # HRP-1196: the step's own description, as on the Steps tab.
     description: str | None = None
+    # HRP-1280: the stage the screen groups the step under; None on a
+    # breakdown made before phases.
+    phase: str | None = None
     state: StepState
     codes: list[str]
     required_codes: list[str]
@@ -589,8 +615,8 @@ class CoverageStep(BaseModel):
     # HRP-861: percent of the step's hours its checker keeps - the step's own
     # or the default; null outside the review bucket.
     review_human_share: int | None
-    # HRP-1206: the To do group the row is listed in, None when it is not -
-    # the tab's count, read off the coverage the page loads anyway.
+    # HRP-1206: the open item the row is, None when it is none - To finish
+    # counts it off the coverage the page loads anyway.
     todo: GapKind | None = None
 
 
@@ -601,9 +627,10 @@ class CoverageShares(BaseModel):
 
 
 class CoverageHours(BaseModel):
-    """Yearly hours of the in-scope steps that carry an estimate, by
-    bucket (W6). ``unestimated`` counts the in-scope steps without one -
-    they are in no bucket and no share."""
+    """Yearly hours of the steps that carry an estimate, by bucket (W6;
+    ``coverage.bucket_of`` - a step out of scope is people's, HRP-1280).
+    ``unestimated`` counts the steps of a bucket without one - they are in
+    no figure and no share. A step nobody classified is in neither."""
 
     total: float
     moves: float
@@ -649,8 +676,8 @@ class CoverageRead(BaseModel):
     status: ContainerStatus
     mapping_pending: bool
     candidate_step_ids: list[uuid.UUID]
-    # Percentages of ``hours`` by bucket; None on a breakdown shorter than
-    # four steps in scope, or while no candidate step carries an estimate.
+    # Percentages of ``hours`` by bucket; None on a breakdown of fewer than
+    # four steps in a bucket, or while no candidate step carries an estimate.
     shares: CoverageShares | None
     hours: CoverageHours
     quality: CoverageQuality

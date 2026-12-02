@@ -53,26 +53,28 @@ test.describe("Coverage — manual breakdown", () => {
 
     // Coverage tab: P1 + P2 fit the compliance_check pack → an agent covers
     // the step; the verdict is preliminary until the breakdown is accepted.
-    await page.getByTestId("coverage-tab-coverage").click();
-    const verdict = page.locator('[data-testid^="coverage-verdict-"]').first();
+    // HRP-1280: the map is the first tab; the step's card carries the verdict,
+    // its panel the details.
+    await page.getByTestId("coverage-tab-map").click();
+    const verdict = page.locator('[data-testid^="coverage-match-row-"]').first();
     await expect(verdict).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
+    await expect(verdict).toHaveAttribute("data-lane", "ai");
+    await verdict.click();
+    await expect(page.getByTestId("coverage-step-panel")).toBeVisible();
     await expect(page.locator('[data-testid^="coverage-tentative-"]').first()).toBeVisible();
     await expect(page.locator('[data-testid^="coverage-agent-"]').first()).toBeVisible();
 
-    // W6 (§5.3, §5.4): one step is shorter than four, so the headline plaque
-    // shows the count rather than a percentage. HRP-860: the plaque no longer
-    // counts quality by steps - the quality sits on the step's own row. P1 is
-    // strong, P2 better than a person, and a step is only as good as its
-    // weakest capability.
-    await expect(page.getByTestId("coverage-headline")).toBeVisible();
+    // W6 (§5.3): the quality sits in the step's panel. P1 is strong, P2
+    // better than a person, and a step is only as good as its weakest
+    // capability.
     await expect(page.locator('[data-testid^="coverage-quality-"]').first()).toHaveAttribute(
       "data-quality",
       "strong",
     );
 
-    // W6 (§5.1): hours instead of the ordinal scales, and the ROI plaque
-    // adds them up as soon as one step carries an estimate.
-    await expect(page.getByTestId("coverage-roi-total")).toHaveCount(0);
+    // W6 (§5.1): hours instead of the ordinal scales; HRP-1280: people's
+    // time before and after reads on top as soon as one step has hours.
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "0");
     await page.getByTestId("coverage-btn-weights").click();
     const hoursEditor = page.getByTestId("coverage-weights-wizard");
     await expect(hoursEditor).toBeVisible();
@@ -80,13 +82,11 @@ test.describe("Coverage — manual breakdown", () => {
     await hoursEditor.locator('[data-testid$="-input-runs"]').fill("50");
     await page.getByTestId("coverage-btn-weights-save").click();
     await expect(hoursEditor).toBeHidden();
-    await expect(page.getByTestId("coverage-roi-total")).toHaveAttribute(
-      "data-hours",
-      "100",
-      { timeout: 10000 },
-    );
-    // HRP-861: an automatable step is freed whole - nothing is left to review.
-    await expect(page.getByTestId("coverage-roi-freed")).toHaveAttribute("data-hours", "100");
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "100", {
+      timeout: 10000,
+    });
+    // HRP-861: an automatable step is freed whole - nothing stays with people.
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-after", "0");
     // No rate set: hours only, with a link to where the rate lives (§5.2).
     await expect(page.getByTestId("coverage-roi-rate")).toBeVisible();
 
@@ -100,20 +100,22 @@ test.describe("Coverage — manual breakdown", () => {
       { timeout: 10000 },
     );
     await expect(page.getByTestId("coverage-btn-accept-all")).toBeHidden();
-    await page.getByTestId("coverage-tab-coverage").click();
+    await page.getByTestId("coverage-tab-map").click();
     await expect(verdict).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
     await expect(page.locator('[data-testid^="coverage-tentative-"]')).toHaveCount(0);
 
     // HRP-1234: the open tab is in the address. A click writes it, a reload
-    // opens the same tab, and the page still counts To do though the
-    // Coverage tab never mounted.
+    // opens the same tab, and To finish is there though the map never mounted.
     await page.getByTestId("coverage-tab-steps").click();
-    await expect(page).toHaveURL(/\?tab=steps$/);
+    await expect(page).toHaveURL(/tab=steps/);
     await page.reload();
     await expect(page.getByTestId("coverage-tab-steps")).toHaveAttribute("data-state", "active", {
       timeout: 10000,
     });
-    await expect(page.getByTestId("coverage-tab-gaps")).toHaveAttribute("data-count", /\d+/, {
+    await expect(page.getByTestId("coverage-to-finish")).toBeVisible({ timeout: 10000 });
+    // HRP-1280: the To do tab is gone - its old address opens the map.
+    await page.goto(page.url().replace(/tab=steps/, "tab=gaps"));
+    await expect(page.getByTestId("coverage-tab-map")).toHaveAttribute("data-state", "active", {
       timeout: 10000,
     });
 

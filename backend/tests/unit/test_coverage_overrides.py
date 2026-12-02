@@ -13,7 +13,7 @@ from app.modules.ai_workforce.models import AIAgentPack
 from app.modules.company.models import Tenant
 from app.modules.work import coverage, service
 from app.modules.work.models import WorkContainer, WorkStep, WorkStepSkill
-from app.modules.work.schemas import DecomposedStep, StepUpdate
+from app.modules.work.schemas import DecomposedStep, HireNeedCreate, StepUpdate
 from fastapi import HTTPException
 from sqlalchemy import select, text, update
 
@@ -101,9 +101,41 @@ class TestManualMode:
         assert [g["kind"] for g in await coverage.gaps(db, tenant.id, c.id)] == [
             "not_automated_yet"
         ]
-        # The company keeps the step with people: nothing left to automate.
+        # The company keeps the step with people: nothing left to automate,
+        # and (HRP-1280) nobody on it yet - the AI role that still matches
+        # does not do it.
         await _patch(db, tenant, step, manual_mode="blocked_judgment")
-        assert await coverage.gaps(db, tenant.id, c.id) == []
+        assert [
+            (g["step_id"], g["kind"]) for g in await coverage.gaps(db, tenant.id, c.id)
+        ] == [(step["id"], "unassigned")]
+
+    async def test_a_step_moved_to_people_waits_for_its_people(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1280: moved to People do it by hand while an AI role still
+        matches, the step reads ``agent`` and sits in ``stays`` - it is on
+        the open list until someone is named on it, and never offered to
+        hire for."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        await _patch(db, tenant, step, manual_mode="blocked_physical")
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (row["verdict"], coverage.bucket_of(row)) == ("agent", "stays")
+        assert row["todo"] == "unassigned"
+        with pytest.raises(HTTPException) as exc:
+            await service.create_hire_need(
+                db,
+                tenant.id,
+                c.id,
+                HireNeedCreate(step_ids=[step["id"]]),
+                user_id=user.id,
+            )
+        assert exc.value.code == "work_hire_need_no_gaps"
+
+        doer = await _employee(db, tenant)
+        await _patch(db, tenant, step, executor_employee_ids=[doer.id])
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["todo"] is None
 
     async def test_needs_accountable_follows_the_effective_mode(
         self, db, tenant, user, seeded

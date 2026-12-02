@@ -340,8 +340,11 @@ class TestModes:
         assert row["verdict"] == "out_of_scope"
         assert row["mode"] is None
         assert row["in_scope"] is False
-        # Nothing to match against: it is neither an agent nor a gap.
-        assert await coverage.gaps(db, tenant.id, c.id) == []
+        # Nothing to match against: it is neither an agent nor a gap. HRP-1280:
+        # people do it, so it waits for the company to name them.
+        assert [
+            (g["step_id"], g["kind"]) for g in await coverage.gaps(db, tenant.id, c.id)
+        ] == [(step["id"], "unassigned")]
 
     async def test_a_step_added_without_codes_is_unclassified(
         self, db, tenant, user, seeded
@@ -1021,17 +1024,20 @@ class TestGapsAndWeights:
         # and wrote no skill: automatable, not automated (§5.10).
         first = await _step(db, tenant, c, ["P1"])
         second = await _step(db, tenant, c, ["P6", "B1"])
-        await _step(db, tenant, c, [])  # out of scope: on neither list
+        # Out of scope, HRP-1280: people's work, so nobody on it is listed.
+        signature = await _step(db, tenant, c, [])
         third = await _step(db, tenant, c, ["P8"])
         gaps = await coverage.gaps(db, tenant.id, c.id)
         assert [g["step_id"] for g in gaps] == [
             first["id"],
             second["id"],
+            signature["id"],
             third["id"],
         ]
         assert [g["kind"] for g in gaps] == [
             "not_automated_yet",
             "no_owner",
+            "unassigned",
             "no_owner",
         ]
         assert gaps[0]["gap_label"] is None
@@ -1131,7 +1137,8 @@ class TestGapsAndWeights:
         review = await _step(db, tenant, c, ["P1", "P5"])
         stays = await _step(db, tenant, c, ["P6"], hours_per_run=2, runs_per_year=50)
         await _step(db, tenant, c, ["P6"])
-        await _step(db, tenant, c, [])  # out of scope: never in the denominator
+        # Out of scope, people's (HRP-1280): counted, but with no estimate.
+        await _step(db, tenant, c, [])
         result = await coverage.compute(db, tenant.id, c.id)
         assert set(result["candidate_step_ids"]) == {moves["id"], review["id"]}
         # Four steps in scope, but no candidate carries an estimate: lists.
@@ -1141,7 +1148,7 @@ class TestGapsAndWeights:
             "moves": 0.0,
             "to_review": 0.0,
             "stays": 100.0,
-            "unestimated": 3,
+            "unestimated": 4,
             # HRP-861: nothing in review, nothing moves - nothing is freed.
             "to_review_after": 0.0,
             "freed": 0.0,
@@ -1152,13 +1159,13 @@ class TestGapsAndWeights:
             db, tenant.id, moves["id"], StepUpdate(hours_per_run=8, runs_per_year=50)
         )
         result = await coverage.compute(db, tenant.id, c.id)
-        # moves 400 h, stays 100 h; the two unestimated steps are in no bucket.
+        # moves 400 h, stays 100 h; the three unestimated steps are in no figure.
         assert result["shares"] == {
             "moves": pytest.approx(80.0),
             "to_review": 0.0,
             "stays": pytest.approx(20.0),
         }
-        assert result["hours"]["unestimated"] == 2
+        assert result["hours"]["unestimated"] == 3
         by_id = {s["step_id"]: s for s in result["steps"]}
         assert by_id[moves["id"]]["hours_per_year"] == 400
         assert by_id[stays["id"]]["hours_per_year"] == 100
@@ -1168,7 +1175,7 @@ class TestGapsAndWeights:
             db, tenant.id, review["id"], StepUpdate(hours_per_run=1)
         )
         result = await coverage.compute(db, tenant.id, c.id)
-        assert result["hours"]["unestimated"] == 2
+        assert result["hours"]["unestimated"] == 3
 
     async def test_no_percentages_on_a_short_breakdown(self, db, tenant, user, seeded):
         # Decision 2026-08-31, kept: a number on two or three steps is noise.
@@ -1223,8 +1230,11 @@ class TestGapsAndWeights:
         row, _ = await _row(db, tenant, c, judged["id"])
         assert row["verdict"] == "agent"
         assert row["mode"] == "blocked_judgment"
-        assert coverage.gap_kind(row) is None
-        assert await coverage.gaps(db, tenant.id, c.id) == []
+        # HRP-1280: not automatable, so people do it - and nobody is on it.
+        assert coverage.gap_kind(row) == "unassigned"
+        assert [g["kind"] for g in await coverage.gaps(db, tenant.id, c.id)] == [
+            "unassigned"
+        ]
 
     async def test_hourly_rate_travels_with_the_coverage(
         self, db, tenant, user, seeded

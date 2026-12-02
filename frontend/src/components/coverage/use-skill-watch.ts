@@ -88,9 +88,9 @@ export function useSkillWatch(): SkillWatch {
             if (stopped || skill.status === "generating") return;
             ended.push(stepId);
             if (skill.status === "ready") {
-              toast.success(t("skillReadyToast", { position }));
+              toast.success(t("instructionReadyToast", { position }));
             } else {
-              const reason = generationErrorText(t, skill.error_code, skill.error_message, "skillFailed");
+              const reason = generationErrorText(t, skill.error_code, skill.error_message, "instructionFailed");
               toast.error(t("skillFailedToast", { position, reason }));
             }
           } catch (err) {

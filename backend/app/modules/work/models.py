@@ -255,6 +255,10 @@ class WorkStep(BaseModel, TenantMixin):
         default="system_suggested",
         server_default="system_suggested",
     )
+    # HRP-1280: the stage of the process the step belongs to - named by the
+    # breakdown, editable by hand; the process screen groups by it. Null on
+    # a breakdown made before, which then shows no group headers.
+    phase: Mapped[str | None] = mapped_column(String(80), nullable=True)
     # Set on the gaps report; falls back to the container's default.
     gap_label: Mapped[str | None] = mapped_column(String(10), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)

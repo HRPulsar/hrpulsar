@@ -5,8 +5,8 @@
 // not hold the reader while it runs - starting one closes it, and the
 // process page follows the step (use-skill-watch) until the file is ready.
 //
-// Used from the Coverage tab and from the To do tab's second section, so
-// it takes the smallest shape both rows have rather than a whole row.
+// Used from the step panel and from the AI roles guide, so it takes the
+// smallest shape both have rather than a whole row.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -81,7 +81,7 @@ export function SkillDialog({
         setSkill(existing);
         if (existing.error_code || existing.error_message) {
           setError(
-            generationErrorText(t, existing.error_code, existing.error_message, "skillFailed"),
+            generationErrorText(t, existing.error_code, existing.error_message, "instructionFailed"),
           );
         }
         setConfirmed(true);
@@ -94,13 +94,13 @@ export function SkillDialog({
       cancelled = true;
     };
   }, [probing, step.step_id, t]);
-  // The same price the bulk confirmation on the To do tab names.
+  // The same unit price To finish's Create all multiplies.
   const { cost } = useCostConfirmation(SKILL_ACTION);
 
   // Queued, not awaited: the page follows the step from here (HRP-1202),
   // so the reader goes back to the process instead of a progress bar.
   const leaveRunning = useCallback(() => {
-    toast.success(t("skillQueuedToast", { position: step.position }));
+    toast.success(t("instructionQueuedToast", { position: step.position }));
     onChanged();
     onClose();
   }, [step.position, t, onChanged, onClose]);
@@ -112,7 +112,7 @@ export function SkillDialog({
       await workApi.generateSkill(step.step_id);
       leaveRunning();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("skillFailed"));
+      setError(err instanceof Error ? err.message : t("instructionFailed"));
       onChanged();
     } finally {
       setStarting(false);
@@ -134,14 +134,14 @@ export function SkillDialog({
           setSkill(existing);
           if (existing.status === "failed" && (existing.error_code || existing.error_message)) {
             setError(
-              generationErrorText(t, existing.error_code, existing.error_message, "skillFailed"),
+              generationErrorText(t, existing.error_code, existing.error_message, "instructionFailed"),
             );
           }
           if (existing.content) return;
           // Ready but with nothing to show: a silent regeneration here is a
           // charge nobody asked for. Say so and leave it to Regenerate.
           if (existing.status === "ready") {
-            setError(t("skillEmpty"));
+            setError(t("instructionEmpty"));
             return;
           }
         } catch {
@@ -177,10 +177,10 @@ export function SkillDialog({
       <ConfirmDialog
         open
         onOpenChange={(open) => !open && onClose()}
-        title={t("skillTitle", { title: step.title })}
-        description={cost === null ? t("skillConfirm") : t("skillConfirmCost", { cost })}
+        title={t("instructionTitle", { title: step.title })}
+        description={cost === null ? t("instructionConfirm") : `${t("instructionConfirm")} ${t("costNote", { cost })}`}
         onConfirm={() => setConfirmed(true)}
-        confirmLabel={t("getSkill")}
+        confirmLabel={t("createInstruction")}
         confirmVariant="default"
         confirmTestId="coverage-skill-confirm-btn-confirm"
         cancelTestId="coverage-skill-confirm-btn-cancel"
@@ -192,9 +192,9 @@ export function SkillDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-3xl" data-testid="coverage-modal-skill">
         <DialogHeader>
-          <DialogTitle>{t("skillTitle", { title: step.title })}</DialogTitle>
+          <DialogTitle>{t("instructionTitle", { title: step.title })}</DialogTitle>
           <DialogDescription data-testid="coverage-skill-text">
-            {t(isDemo ? "skillTextDemo" : "skillText")}
+            {t(isDemo ? "instructionTextDemo" : "instructionText")}
           </DialogDescription>
         </DialogHeader>
         {/* HRP-912: the file follows the workspace's AI content language,

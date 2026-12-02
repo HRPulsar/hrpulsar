@@ -109,31 +109,30 @@ const ROUTES: Record<Route, Step[]> = {
       on: ["decomposition_applied"],
     },
     {
-      text: "demoGuideCoverageHireNeed",
-      // "Go" opens To do of the process just broken down (HRP-1234) - the
-      // page alone opens on Coverage, and the visitor stays with the steps
-      // they made. A hire need opened anywhere counts.
+      text: "demoGuideCoverageHireNeedMap",
+      // "Go" opens the map of the process just broken down (HRP-1234), with
+      // the steps that need a person lit (HRP-1280) - the visitor stays with
+      // the steps they made. A hire need opened anywhere counts.
       href: (s) => {
         const process = s.back ?? s.gap;
-        return process && `${process}?tab=gaps`;
+        return process && `${process}?focus=people`;
       },
       // A fresh breakdown may leave no step without an owner - only the
-      // demo's prepared one promises it (HRP-1208): once that tab has
-      // loaded with nothing to hand over, or the process is gone, "Go"
-      // leads to a process that has such a step.
+      // demo's prepared one promises it (HRP-1208): once the map has loaded
+      // with nothing to hand over, or the process is gone, "Go" leads to a
+      // process that has such a step.
       elsewhere: {
-        href: (s) => (s.gap && s.gap !== s.back ? `${s.gap}?tab=gaps` : null),
+        href: (s) => (s.gap && s.gap !== s.back ? `${s.gap}?focus=people` : null),
         loaded:
-          '[data-testid="coverage-gaps-empty"], [data-testid^="coverage-todo-"], ' +
+          '[data-testid="coverage-map"], [data-testid="coverage-coverage-empty"], ' +
           '[data-testid="coverage-detail-not-found"]',
       },
-      // The text's own order: check a step, press the button, confirm.
-      // With nothing checked the button is off, and a step handed over
-      // already cannot be checked.
+      // The text's own order: open a Nobody yet step not handed over yet,
+      // press Open a hire need in its panel, confirm.
       targets: [
         "coverage-btn-hire-submit",
-        `[data-testid="coverage-gap-btn-hire-need"]${ON}`,
-        `[data-testid^="coverage-gap-row-"][data-testid$="-checkbox"]${ON}:not([data-checked])`,
+        `[data-testid^="coverage-btn-hire-"]${ON}`,
+        '[data-testid^="coverage-match-row-"][data-verdict="gap"]:not([data-hire-need])',
       ],
       on: ["hire_need_created"],
     },

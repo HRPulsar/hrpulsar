@@ -13,8 +13,8 @@ const ERROR_KEYS: Record<string, string> = {
   parse_error: "genErrorParse",
   wrong_language: "genErrorLanguage",
   reaped_stuck: "genErrorNotFinished",
-  work_skill_not_applicable: "genErrorNotApplicable",
-  work_skill_pack_unavailable: "genErrorPackUnavailable",
+  work_skill_not_applicable: "genErrorNotAiStep",
+  work_skill_pack_unavailable: "genErrorRoleUnavailable",
 };
 
 /** The failure line in the reader's locale: a known code renders from the

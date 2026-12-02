@@ -39,7 +39,8 @@ URL = "/api/public-check/checks"
 # Five steps, one per outcome: strong codes only (an agent alone), a draft
 # code (an AI draft to check), a regulatory signature over a strong code
 # (review by responsibility, no code decides), a judgement code (stays with
-# people) and a boundary code alone (out of scope). An hour, monthly each.
+# people) and a boundary code alone (out of scope, and since HRP-1280 people's
+# hours too). An hour, monthly each.
 _STEPS = [
     ("Read the request", ["P1", "P3"], "none", "draft"),
     ("Draft the reply", ["P4"], "none", "draft"),
@@ -163,8 +164,12 @@ class TestCheckFlow:
             "Draft the reply",
             "File the return",
         ]
-        assert [s["title"] for s in buckets["stays"]] == ["Decide on the exception"]
-        assert [s["title"] for s in result["out_of_scope"]] == ["Carry the box"]
+        # HRP-1280: the box is carried by people - their hours, not a list apart.
+        assert [s["title"] for s in buckets["stays"]] == [
+            "Decide on the exception",
+            "Carry the box",
+        ]
+        assert result["out_of_scope"] == []
         reasons = {
             s["title"]: s["reason"]
             for s in [*sum(buckets.values(), []), *result["out_of_scope"]]
@@ -188,23 +193,23 @@ class TestCheckFlow:
             "responsibility": "none",
             "output_type": "draft",
         }
-        # Four steps in scope, 12 h a year each; half of a reviewed step's
+        # Five steps in a bucket, 12 h a year each; half of a reviewed step's
         # hours stays with its checker.
         assert result["hours"] == {
-            "total": 48.0,
+            "total": 60.0,
             "moves": 12.0,
             "to_review": 24.0,
-            "stays": 12.0,
+            "stays": 24.0,
             "to_review_after": 12.0,
             "freed": 24.0,
             "unestimated": 0,
         }
-        assert result["shares"] == {"moves": 25.0, "to_review": 50.0, "stays": 25.0}
+        assert result["shares"] == {"moves": 20.0, "to_review": 40.0, "stays": 40.0}
         assert result["money"] == {
-            "total": 2400.0,
+            "total": 3000.0,
             "moves": 600.0,
             "to_review": 1200.0,
-            "stays": 600.0,
+            "stays": 1200.0,
             "to_review_after": 600.0,
             "freed": 1200.0,
             "currency": "EUR",
@@ -251,7 +256,7 @@ class TestCheckFlow:
         token, check = await _start(client, db)
         await _run(session_factory, check.id)
         result = (await client.get(f"{URL}/{token}")).json()["result"]
-        assert result["money"] is None and result["hours"]["total"] == 48.0
+        assert result["money"] is None and result["hours"]["total"] == 60.0
 
     async def test_the_breakdown_runs_in_the_language_of_the_request(
         self, client, db, seeded, enabled, session_factory

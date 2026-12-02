@@ -155,6 +155,7 @@ async def _move_one(
             position=position,
             title=step.title,
             description=step.description,
+            phase=step.phase,
             responsibility=step.reason.responsibility,
             output_type=step.reason.output_type,
             hours_per_run=(

@@ -88,6 +88,8 @@ NON_CONTENT_FIELDS = (
         {
             "executor_employee_ids",
             "gap_label",
+            # HRP-1280: a stage name groups the step, it is not what it is.
+            "phase",
             "hours_per_run",
             "runs_per_year",
             "review_human_share",
@@ -102,6 +104,7 @@ NON_CONTENT_FIELDS = (
 STEP_FIELDS = (
     "title",
     "description",
+    "phase",
     "responsibility",
     "reversibility",
     "hours_per_run",
@@ -1061,10 +1064,38 @@ async def delete_step(
     db: AsyncSession, tenant_id: uuid.UUID, step_id: uuid.UUID
 ) -> None:
     """Reject is delete: a rejected step is indistinguishable from one that
-    never existed (§4.3)."""
-    step, container = await _writable_step(db, tenant_id, step_id)
+    never existed (§4.3). HRP-1280: the steps after it close up to 1..N, in
+    the order they are read in - the process screen numbers by position,
+    the Steps tab by order, and a gap made the two disagree. Order is not
+    content, as for ``reorder_steps``: states stay as they are. Under the
+    container's row lock, like every writer that renumbers: an append at the
+    same time would read the old ``max(position)``."""
+    step = await _get_step(db, tenant_id, step_id)
+    container = await _locked_container(db, tenant_id, step.container_id)
+    # Read again under the lock: a delete of the same step that held it
+    # first took the step away, and this one answers 404 for it.
+    step = await _get_step(db, tenant_id, step_id)
     await db.delete(step)
     await db.flush()
+    ranked = (
+        select(
+            WorkStep.id,
+            func.row_number()
+            .over(order_by=(WorkStep.position, WorkStep.created_at, WorkStep.id))
+            .label("position"),
+        )
+        .where(WorkStep.container_id == container.id)
+        .subquery()
+    )
+    await db.execute(
+        update(WorkStep)
+        .where(
+            WorkStep.id == ranked.c.id,
+            WorkStep.container_id == container.id,
+            WorkStep.position != ranked.c.position,
+        )
+        .values(position=ranked.c.position)
+    )
     await _prune_hire_needs(db, tenant_id, container.id)
     await _derive_status(db, container)
     await db.commit()

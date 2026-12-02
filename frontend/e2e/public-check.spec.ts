@@ -147,23 +147,24 @@ test.describe("Public check — result, share, preview", () => {
 
     await expect(page.getByTestId("check-result")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId("check-result-preliminary")).toBeVisible();
-    await expect(page.getByTestId("check-result-headline")).toHaveAttribute("data-share", "25");
-    await expect(page.getByTestId("check-share-to-review")).toHaveAttribute("data-share", "50");
+    await expect(page.getByTestId("check-result-headline")).toHaveAttribute("data-share", "20");
+    await expect(page.getByTestId("check-share-to-review")).toHaveAttribute("data-share", "40");
     await expect(page.getByTestId("check-figure-total")).toBeVisible();
     for (const [list, steps] of [
       ["moves", [1]],
       ["to-review", [2, 3]],
-      ["stays", [4]],
+      ["stays", [4, 5]],
     ] as const) {
       const block = page.getByTestId(`check-list-${list}`);
       for (const position of steps) {
         await expect(block.getByTestId(`check-step-${position}-reason`)).not.toBeEmpty();
       }
     }
-    // The physical step is out of every figure but not lost.
-    const outOfScope = page.getByTestId("check-out-of-scope");
-    await outOfScope.locator("summary").click();
-    await expect(outOfScope.getByTestId("check-step-5")).toContainText("Carry the box");
+    // HRP-1280: the physical step is people's work, counted in their hours.
+    await expect(page.getByTestId("check-list-stays").getByTestId("check-step-5")).toContainText(
+      "Carry the box",
+    );
+    await expect(page.getByTestId("check-out-of-scope")).toHaveCount(0);
     await expect(page.getByTestId("check-result-expires")).toBeVisible();
     await expect(page.getByTestId("check-save")).toBeVisible();
 
@@ -183,7 +184,7 @@ test.describe("Public check — result, share, preview", () => {
     );
     expect(xHref.origin + xHref.pathname).toBe("https://x.com/intent/tweet");
     expect(xHref.searchParams.get("url")).toBe(canonical);
-    expect(xHref.searchParams.get("text")).toMatch(/^AI takes 1 of my 4 steps in “.+”$/);
+    expect(xHref.searchParams.get("text")).toMatch(/^AI takes 1 of my 5 steps in “.+”$/);
 
     await page.getByTestId("check-social-copy").click();
     await expect(page.getByTestId("check-social-copy")).toHaveText(/copied/i);
@@ -206,7 +207,7 @@ test.describe("Public check — result, share, preview", () => {
     const meta = (attr: string, name: string) =>
       head.match(new RegExp(`<meta ${attr}="${name}" content="([^"]*)"`))?.[1] ?? null;
     expect(meta("property", "og:title")).toMatch(
-      /^AI takes 1 of my 4 steps in (“|&quot;|&#x201C;)?Supplier invoices/,
+      /^AI takes 1 of my 5 steps in (“|&quot;|&#x201C;)?Supplier invoices/,
     );
     expect(meta("property", "og:url")).toBe(canonical);
     expect(meta("name", "twitter:card")).toBe("summary_large_image");

@@ -123,7 +123,7 @@ it("opens the form in a window, not inline", async () => {
   await open();
 
   const dialog = byId("use-dialog")!;
-  expect(dialog.textContent).toContain(enMessages.coverage.useAgentTitle);
+  expect(dialog.textContent).toContain(enMessages.coverage.botUseTitle);
   expect(dialog.contains(byId("use-input"))).toBe(true);
   expect(container.contains(byId("use-input"))).toBe(false);
 });
@@ -131,7 +131,7 @@ it("opens the form in a window, not inline", async () => {
 it("offers the agents named before and binds the picked one to the step", async () => {
   await open();
 
-  expect(byId("use-known")!.textContent).toContain(enMessages.coverage.agentPickExisting);
+  expect(byId("use-known")!.textContent).toContain(enMessages.coverage.botPickExisting);
   expect(byId("use-agent-a-2")!.textContent).toBe("Cursor");
   await act(async () => {
     byId("use-agent-a-1")!.click();
@@ -143,7 +143,7 @@ it("offers the agents named before and binds the picked one to the step", async 
     { code: "P5", mode: "add" },
   ]);
   expect(registerAgent).not.toHaveBeenCalled();
-  expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.agentLinked);
+  expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.botLinked);
   expect(onRegistered).toHaveBeenCalled();
   expect(byId("use-dialog")).toBeNull();
 });
@@ -164,7 +164,7 @@ it("registers a new name as before", async () => {
   await type("Claude");
 
   expect(registerAgent).toHaveBeenCalledWith({ name: "Claude", pack_id: "pack-drafting" });
-  expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.agentRegistered);
+  expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.botRegistered);
 });
 
 it("offers only the named pack's agents where the company named the pack", async () => {

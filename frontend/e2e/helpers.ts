@@ -885,3 +885,12 @@ export async function signCandidateConsent(
   }
   return (await resp.json()).token;
 }
+
+/** HRP-1280: open a step's panel on the process map or table - every action
+ * on a step (assign, instruction, AI role, override) lives in it. */
+export async function openCoverageStep(page: Page, stepId: string) {
+  await page.getByTestId(`coverage-match-row-${stepId}`).click();
+  await expect(page.getByTestId("coverage-step-panel")).toHaveAttribute("data-step", stepId, {
+    timeout: 10000,
+  });
+}

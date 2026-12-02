@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-02
+
+### Changed
+- Coverage: a process opens on people's time before and after AI and a To finish list, shows its steps as a map by phase in three lanes or as a table, with one panel per step; on-site and accountability-only steps count in people's hours (HRP-1280)
+
 ## [2.7.1] - 2026-12-01
 
 ### Fixed

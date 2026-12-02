@@ -7,7 +7,7 @@
 // breakdown. The word "primitive" never reaches the screen: chips show
 // reference.primitive.{key}.label.
 
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Check, ChevronRight, GripVertical, Plus, Sparkles, Trash2, X } from "lucide-react";
@@ -58,6 +58,7 @@ import {
 import { BADGE_COLOR } from "@/lib/badge-tones";
 import { EECreditCostBadge } from "@/lib/ee-hooks";
 import {
+  PHASE_MAX,
   HOURS_PER_RUN_MAX,
   HOURS_PER_RUN_MIN,
   RECLASSIFY_ACTION,
@@ -110,6 +111,19 @@ export function mergeReordered(prev: WorkStep[], fresh: WorkStep[]): WorkStep[] 
   return fresh.map((row) => {
     const local = byId.get(row.id);
     return local ? { ...local, position: row.position } : row;
+  });
+}
+
+/** HRP-1280: the phase to name above each step - only where a run of one
+ * phase starts. A step without a phase stays in the run before it, the rule
+ * of the process map's headers (`phaseGroups`). */
+function phaseCaptions(steps: WorkStep[]): (string | null)[] {
+  let run: string | null = null;
+  return steps.map((s) => {
+    const phase = s.phase?.trim() || null;
+    if (phase === null || phase === run) return null;
+    run = phase;
+    return phase;
   });
 }
 
@@ -214,6 +228,7 @@ export function StepsEditor({
   }
 
   const allAccepted = steps.length > 0 && steps.every((s) => s.state === "accepted");
+  const captions = phaseCaptions(steps);
 
   return (
     <div className="space-y-4">
@@ -230,17 +245,36 @@ export function StepsEditor({
         <SortableContext items={steps.map((s) => s.id)} strategy={verticalListSortingStrategy}>
           <ol className="space-y-3" data-testid="coverage-steps-list">
             {steps.map((step, index) => (
-              <StepRow
-                key={step.id}
-                step={step}
-                index={index}
-                canEdit={canEdit}
-                primitives={primitives}
-                labelOf={labelOf}
-                t={t}
-                onChange={replace}
-                onDeleted={() => onStepsChange((prev) => prev.filter((s) => s.id !== step.id))}
-              />
+              <Fragment key={step.id}>
+                {captions[index] && (
+                  // A caption, not a step: screen readers do not count it
+                  // (each step's own Phase field says the same).
+                  <li
+                    role="presentation"
+                    aria-hidden="true"
+                    className="pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+                    data-testid={`coverage-steps-phase-${step.id}`}
+                  >
+                    {captions[index]}
+                  </li>
+                )}
+                <StepRow
+                  step={step}
+                  index={index}
+                  canEdit={canEdit}
+                  primitives={primitives}
+                  labelOf={labelOf}
+                  t={t}
+                  onChange={replace}
+                  // The backend closes the positions up after a delete; so
+                  // does the copy, or every reader of `position` lags.
+                  onDeleted={() =>
+                    onStepsChange((prev) =>
+                      prev.filter((s) => s.id !== step.id).map((s, i) => ({ ...s, position: i + 1 })),
+                    )
+                  }
+                />
+              </Fragment>
             ))}
           </ol>
         </SortableContext>
@@ -281,6 +315,7 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
     useSortable({ id: step.id, disabled: !canEdit });
   const [title, setTitle] = useState(step.title);
   const [description, setDescription] = useState(step.description ?? "");
+  const [phase, setPhase] = useState(step.phase ?? "");
   const [hours, setHours] = useState(() => draftOf(step));
   // What the last PATCH carried. Both hour inputs commit on blur, and
   // tabbing from one to the other fires the second before the first
@@ -296,6 +331,7 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
   const [synced, setSynced] = useState({
     title: step.title,
     description: step.description,
+    phase: step.phase,
     hours_per_run: step.hours_per_run,
     runs_per_year: step.runs_per_year,
   });
@@ -308,6 +344,10 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
   if (synced.description !== step.description) {
     setSynced((prev) => ({ ...prev, description: step.description }));
     setDescription(step.description ?? "");
+  }
+  if (synced.phase !== step.phase) {
+    setSynced((prev) => ({ ...prev, phase: step.phase }));
+    setPhase(step.phase ?? "");
   }
   if (synced.hours_per_run !== step.hours_per_run) {
     setSynced((prev) => ({ ...prev, hours_per_run: step.hours_per_run }));
@@ -463,6 +503,31 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
               </label>
             ) : (
               <p className="font-medium" data-testid={`${testId}-title`}>{step.title}</p>
+            )}
+            {/* HRP-1280: the stage the step belongs to; a reader sees it as
+                text, where there is one. */}
+            {canEdit ? (
+              <label className="flex w-40 flex-col gap-1 text-xs text-muted-foreground">
+                <span>{t("stepPhase")}</span>
+                <Input
+                  value={phase}
+                  onChange={(e) => setPhase(e.target.value)}
+                  onBlur={() => {
+                    const next = phase.trim() || null;
+                    if (next !== (step.phase ?? null)) void patch({ phase: next });
+                  }}
+                  maxLength={PHASE_MAX}
+                  placeholder={t("stepPhasePlaceholder")}
+                  className="text-foreground"
+                  data-testid={`coverage-step-input-phase-${step.id}`}
+                />
+              </label>
+            ) : (
+              step.phase && (
+                <span className="text-xs text-muted-foreground" data-testid={`coverage-step-phase-${step.id}`}>
+                  {t("stepPhaseValue", { phase: step.phase })}
+                </span>
+              )
             )}
             <Badge
               className={`${STATE_COLOR[step.state]} ${canEdit ? "mb-1.5" : ""}`}

@@ -28,6 +28,7 @@ const STEP: WorkStep = {
   position: 1,
   title: "Draft the offer",
   description: "The first draft",
+  phase: null,
   responsibility: "none",
   reversibility: null,
   hours_per_run: null,

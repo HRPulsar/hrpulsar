@@ -13,7 +13,7 @@ const t = (key: string) => coverage[key];
 describe("generationErrorText", () => {
   it("renders a known code from the catalog, not the stored en message", () => {
     expect(
-      generationErrorText(t, "credits_limit_reached", "Action unavailable...", "skillFailed"),
+      generationErrorText(t, "credits_limit_reached", "Action unavailable...", "instructionFailed"),
     ).toBe(coverage.genErrorCredits);
     expect(generationErrorText(t, "reaped_stuck", null, "generationFailed")).toBe(
       coverage.genErrorNotFinished,
@@ -36,16 +36,16 @@ describe("generationErrorText", () => {
   });
 
   it("reads an unknown code as the surface's generic failure", () => {
-    expect(generationErrorText(t, "service_error", "TypeError", "skillFailed")).toBe(
-      coverage.skillFailed,
+    expect(generationErrorText(t, "service_error", "TypeError", "instructionFailed")).toBe(
+      coverage.instructionFailed,
     );
   });
 
   it("falls back to the stored text on a row without a code", () => {
-    expect(generationErrorText(t, null, "Legacy English text", "skillFailed")).toBe(
+    expect(generationErrorText(t, null, "Legacy English text", "instructionFailed")).toBe(
       "Legacy English text",
     );
-    expect(generationErrorText(t, null, null, "skillFailed")).toBe(coverage.skillFailed);
+    expect(generationErrorText(t, null, null, "instructionFailed")).toBe(coverage.instructionFailed);
   });
 
   it("has a catalog entry behind every mapped code", () => {
@@ -60,8 +60,8 @@ describe("generationErrorText", () => {
       "genErrorParse",
       "genErrorLanguage",
       "genErrorNotFinished",
-      "genErrorNotApplicable",
-      "genErrorPackUnavailable",
+      "genErrorNotAiStep",
+      "genErrorRoleUnavailable",
     ]) {
       expect(coverage[key], key).toBeTruthy();
     }

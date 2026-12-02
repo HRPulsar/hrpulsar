@@ -78,6 +78,11 @@ test.describe("Coverage — AI decomposition UI", () => {
     await page.getByTestId("coverage-btn-generate").click();
 
     const banner = page.getByTestId("coverage-banner-generating");
+    // HRP-1280: a run with a credit price (SaaS) is confirmed first, the
+    // price said there and nowhere else; on-prem it starts at once.
+    const confirm = page.getByTestId("coverage-generate-confirm");
+    await expect(confirm.or(banner)).toBeVisible({ timeout: 10000 });
+    if (await confirm.isVisible()) await confirm.click();
     await expect(banner).toBeVisible({ timeout: 10000 });
     // The POST answers with the run queued, model or no model: that much is
     // deterministic, and the banner renders exactly what it answered.
@@ -111,6 +116,11 @@ test.describe("Coverage — AI decomposition UI", () => {
     ).json();
     await page.goto(`/coverage/${fresh.id}`);
     await page.getByTestId("coverage-btn-generate").click();
+    const confirm = page.getByTestId("coverage-generate-confirm");
+    await expect(confirm.or(page.getByTestId("coverage-banner-generating"))).toBeVisible({
+      timeout: 10000,
+    });
+    if (await confirm.isVisible()) await confirm.click();
     // §5.5: nothing to replace, so there is no Apply button to press - the
     // run applies itself and the steps are simply there.
     await expect(page.getByTestId("coverage-match-list")).toBeVisible({ timeout: 180000 });
@@ -121,8 +131,9 @@ test.describe("Coverage — AI decomposition UI", () => {
     await expect(page.locator('li[data-testid^="coverage-step-row-"]').first()).toBeVisible();
 
     // §5.13: a regeneration does gate, and shows what it would overwrite.
-    await page.getByTestId("coverage-btn-generate").click();
-    await page.getByTestId("confirm-dialog-btn-confirm").click();
+    await page.getByTestId("coverage-btn-actions").click();
+    await page.getByTestId("coverage-btn-regenerate").click();
+    await page.getByTestId("coverage-generate-confirm").click();
     await expect(page.getByTestId("coverage-btn-apply-generation")).toBeVisible({
       timeout: 180000,
     });
@@ -130,6 +141,35 @@ test.describe("Coverage — AI decomposition UI", () => {
     await expect(page.getByTestId("coverage-draft-current")).toBeVisible();
     await expect(page.getByTestId("coverage-draft-proposed")).toBeVisible();
     await page.getByTestId("coverage-btn-discard-generation").click();
+  });
+
+  // HRP-1280: with steps, a new breakdown sits in the kebab and always asks
+  // first - it replaces the steps.
+  test("Regenerate is in the kebab and asks first; Cancel starts nothing", async ({ page }) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const withSteps = await (
+      await page.request.post(`${API_BASE}/work/containers`, {
+        headers,
+        data: {
+          type: "process",
+          title: `Payroll run ${Date.now()}`,
+          description: "Payroll checks the hours, runs the payroll and pays out.",
+        },
+      })
+    ).json();
+    await page.request.post(`${API_BASE}/work/containers/${withSteps.id}/steps`, {
+      headers,
+      data: { title: "Check the hours", primitive_codes: ["P2"] },
+    });
+    await page.goto(`/coverage/${withSteps.id}`);
+    await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("coverage-btn-generate")).toHaveCount(0);
+    await page.getByTestId("coverage-btn-actions").click();
+    await page.getByTestId("coverage-btn-regenerate").click();
+    await expect(page.getByTestId("coverage-generate-confirm")).toBeVisible();
+    await page.getByTestId("confirm-dialog-btn-cancel").click();
+    await expect(page.getByTestId("coverage-generate-confirm")).toHaveCount(0);
+    await expect(page.getByTestId("coverage-banner-generating")).toHaveCount(0);
   });
 
   test("reclassify dialog opens for a step and closes without a comment", async ({

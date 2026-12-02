@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { Archive, Lock, MoreVertical, Pencil, Trash2 } from "lucide-react";
+import { Archive, Lock, MoreVertical, Pencil, Sparkles, Trash2 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccessDialog } from "@/components/coverage/access-dialog";
@@ -37,6 +37,7 @@ export function ContainerActions({
   onChanged,
   onDeleted,
   onBusyChange,
+  onRegenerate,
 }: {
   container: WorkContainer;
   /** `coverage-btn` on the page, `coverage-row-{id}-btn` on a row of the list. */
@@ -50,6 +51,9 @@ export function ContainerActions({
   /** Archiving or deleting is on its way: the page holds its own buttons,
    * so no breakdown starts on a process about to be archived. */
   onBusyChange?: (busy: boolean) => void;
+  /** HRP-1280: a new breakdown of a process that has steps - in the menu,
+   * not a button on the screen; the page asks before it runs. */
+  onRegenerate?: () => void;
 }) {
   const t = useTranslations("coverage");
   const [open, setOpen] = useState<"edit" | "access" | "delete" | null>(null);
@@ -108,6 +112,16 @@ export function ContainerActions({
           <MoreVertical />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {onRegenerate && !archived && (
+            <DropdownMenuItem
+              disabled={busy || disabled}
+              data-testid={`${testIdPrefix}-regenerate`}
+              onClick={onRegenerate}
+            >
+              <Sparkles />
+              {t("regenerateSteps")}
+            </DropdownMenuItem>
+          )}
           {!archived && (
             <DropdownMenuItem data-testid={`${testIdPrefix}-edit`} onClick={() => setOpen("edit")}>
               <Pencil />

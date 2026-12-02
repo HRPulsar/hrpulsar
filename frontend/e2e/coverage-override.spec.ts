@@ -1,19 +1,20 @@
 import { test, expect, type Page } from "./fixtures";
-import { API_BASE, registerUser, setAuthTokens } from "./helpers";
+import { API_BASE, openCoverageStep, registerUser, setAuthTokens } from "./helpers";
 
 /**
  * HRP-863 — the company overrules the computed mode and agent type of a
- * step, right on its Coverage row.
+ * step, from the step's panel (HRP-1280: every per-step action lives there).
  *
- * Five estimated steps: 400 h move to an agent, 200 h go to review, 300 h
- * stay with people. Moving a judgement step (200 h) to "automatable" by hand
- * moves its hours and the shares with it, marks the row "Set manually" and
- * makes it a step a skill can be written for; "Return to computed" undoes
- * all of it. A step no single agent type covers becomes an agent's once the
- * company names the type.
+ * Five estimated steps, 900 h a year. Moving a judgement step (200 h) to
+ * "AI does it" by hand moves its card to the AI lane and takes its hours off
+ * people's time after AI, and makes it a step a bot instruction can be
+ * written for; "Return to computed" undoes all of it. A step no single AI
+ * role covers becomes an agent's once the company names the role.
  */
-const share = async (page: Page, bucket: string) =>
-  Number(await page.getByTestId(`coverage-summary-${bucket}`).getAttribute("data-share"));
+const hours = async (page: Page, side: "before" | "after") =>
+  Number(await page.getByTestId("coverage-hours").getAttribute(`data-${side}`));
+const count = async (page: Page, key: string) =>
+  Number(await page.getByTestId(`coverage-to-finish-${key}`).getAttribute("data-count"));
 
 test.describe("Coverage — manual mode and agent type", () => {
   test("override, return to computed, name an agent type", async ({ page }) => {
@@ -41,47 +42,64 @@ test.describe("Coverage — manual mode and agent type", () => {
     const uncovered = await step("Build and word the report", ["P5", "P9"], 1, 100);
 
     await page.goto(`/coverage/${container.id}`);
-    await expect(page.getByTestId("coverage-match-list")).toBeVisible({ timeout: 10000 });
-    await expect.poll(() => share(page, "automatable")).toBeCloseTo(44.4, 1);
+    await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "900");
+    const afterComputed = await hours(page, "after");
+    await expect(page.getByTestId("coverage-lane-ai")).toHaveAttribute("data-steps", "1");
+    const card = page.getByTestId(`coverage-match-row-${judged.id}`);
+    await expect(card).toHaveAttribute("data-lane", "people");
+    await openCoverageStep(page, judged.id);
     await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toHaveCount(0);
 
-    // The mode, from its badge.
-    await page.getByTestId(`coverage-btn-change-mode-${judged.id}`).click();
+    // The mode, from the folded "Change the split by hand".
+    const changeMode = page.getByTestId(`coverage-btn-change-mode-${judged.id}`);
+    await page
+      .getByTestId("coverage-step-panel")
+      .locator("details", { has: changeMode })
+      .locator("summary")
+      .click();
+    await changeMode.click();
     await page.getByTestId(`coverage-btn-change-mode-${judged.id}-option-automatable`).click();
-    await expect(page.getByTestId("coverage-summary-automatable")).toContainText("Decide on the exceptions", {
-      timeout: 10000,
-    });
-    await expect.poll(() => share(page, "automatable")).toBeCloseTo(66.7, 1);
-    await expect.poll(() => share(page, "blocked")).toBeCloseTo(11.1, 1);
-    await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toBeVisible();
-    // The row does not argue with the company while no agent is named.
-    await expect(page.getByTestId(`coverage-verdict-${judged.id}`)).toHaveCount(0);
+    await expect(card).toHaveAttribute("data-lane", "ai", { timeout: 10000 });
+    await expect(page.getByTestId("coverage-lane-ai")).toHaveAttribute("data-steps", "2");
+    // An automatable step is freed whole: its 200 h leave people's time.
+    await expect.poll(() => hours(page, "after")).toBe(afterComputed - 200);
+    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "900");
+    // No AI role covers P6: the step waits for one (HRP-863). The panel does
+    // not argue with the company meanwhile - no quality light on an AI nobody
+    // picked (decision 2026-09-21), no instruction before a role - and asks
+    // for the role right there.
     await expect(page.getByTestId(`coverage-quality-${judged.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toHaveCount(0);
+    await expect(card).toHaveAttribute("data-todo", /\bbots\b/);
+    await expect(page.getByTestId(`coverage-btn-change-pack-${judged.id}`)).toBeVisible();
 
     // Back to what the catalog says.
-    await page.getByTestId(`coverage-btn-change-mode-${judged.id}`).click();
+    await changeMode.click();
     await page.getByTestId(`coverage-btn-change-mode-${judged.id}-reset`).click();
-    await expect.poll(() => share(page, "automatable")).toBeCloseTo(44.4, 1);
-    await expect(page.getByTestId("coverage-summary-blocked")).toContainText("Decide on the exceptions");
-    await expect(page.getByTestId(`coverage-quality-${judged.id}`)).toBeVisible();
+    await expect(card).toHaveAttribute("data-lane", "people", { timeout: 10000 });
+    await expect.poll(() => hours(page, "after")).toBe(afterComputed);
+    await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`coverage-quality-${judged.id}`)).toHaveAttribute("data-quality", "no");
 
-    // The agent type, where no single one covered the step.
-    await expect(page.getByTestId(`coverage-verdict-${uncovered.id}`)).toHaveAttribute("data-verdict", "gap");
+    // The AI role, where no single one covered the step.
+    const uncoveredCard = page.getByTestId(`coverage-match-row-${uncovered.id}`);
+    await expect(uncoveredCard).toHaveAttribute("data-verdict", "gap");
+    await expect(uncoveredCard).toHaveAttribute("data-todo", /\bpeople\b/);
+    const peopleOpen = await count(page, "people");
+    await openCoverageStep(page, uncovered.id);
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}`).click();
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}-option-drafting`).click();
-    await expect(page.getByTestId(`coverage-verdict-${uncovered.id}`)).toHaveAttribute(
-      "data-verdict",
-      "agent",
-      { timeout: 10000 },
-    );
+    await expect(uncoveredCard).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
     // Set by hand: its menu offers the computed value back.
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}`).click();
     await expect(page.getByTestId(`coverage-btn-change-pack-${uncovered.id}-reset`)).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // To do re-reads on open: the step left "nobody covers this".
-    await page.getByTestId("coverage-tab-gaps").click();
-    await expect(page.getByTestId(`coverage-todo-row-${uncovered.id}`)).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId(`coverage-gap-row-${uncovered.id}`)).toHaveCount(0);
+    // To finish re-reads: the step left "Put people on their steps" for
+    // the bot's work.
+    await expect(uncoveredCard).not.toHaveAttribute("data-todo", /\bpeople\b/);
+    await expect(uncoveredCard).toHaveAttribute("data-todo", /\binstructions\b/);
+    await expect.poll(() => count(page, "people")).toBe(peopleOpen - 1);
   });
 });

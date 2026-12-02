@@ -104,10 +104,12 @@ async function goTo(href: string) {
 /** A button of the current page, put on screen the way a list that has
  * loaded or a tab that was opened does it: after the strip rendered.
  * `off` is the kit's mark of a control that cannot be pressed. */
-async function show(testId: string, off = false) {
+async function show(testId: string, off = false, data: Record<string, string> = {}) {
   const el = document.createElement("button");
   el.dataset.testid = testId;
   if (off) el.dataset.disabled = "";
+  // Set before it lands: the guide watches the page for nodes, not attributes.
+  Object.assign(el.dataset, data);
   await act(async () => {
     page.appendChild(el);
   });
@@ -433,55 +435,43 @@ describe("the route strip", () => {
     await goTo(EMPTY);
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
     expect(strip()?.textContent).toBe(
-      "Step 2 of 2: Open the To do tab, select a step under Nobody does this yet, " +
-        "click Open hire need and confirm.Go",
+      "Step 2 of 2: On the map, open a step marked Nobody yet, click Open a hire need " +
+        "and confirm.Go",
     );
-    // "Go" opens To do of the process just broken down (HRP-1234): the
-    // visitor stays with the steps they made.
-    expect(go()).toBe(`${EMPTY}?tab=gaps`);
+    // "Go" opens the map of the process just broken down (HRP-1234), the
+    // steps that need a person lit: the visitor stays with the steps they made.
+    expect(go()).toBe(`${EMPTY}?focus=people`);
     // From anywhere else it is the way back to that tab, too...
     await goTo(PROCESS);
-    expect(go()).toBe(`${EMPTY}?tab=gaps`);
+    expect(go()).toBe(`${EMPTY}?focus=people`);
     // ...but on the prepared process "Go" stays there: it never sends the
     // visitor to the other process and back.
-    for (const tab of ["", "?tab=coverage", "?tab=steps"]) {
+    for (const tab of ["", "?tab=table", "?tab=steps"]) {
       await goTo(`${GAP}${tab}`);
-      expect(go()).toBe(`${GAP}?tab=gaps`);
+      expect(go()).toBe(`${GAP}?focus=people`);
     }
 
-    // On that tab the page is open: nowhere to go while the list loads...
-    await goTo(`${EMPTY}?tab=gaps`);
+    // On that map the page is open: nowhere to go while it loads...
+    await goTo(`${EMPTY}?focus=people`);
     expect(go()).toBeNull();
     // ...and once it has loaded with no step to hand over - a fresh
     // breakdown promises none - "Go" knows a process that has one.
-    await show("coverage-gaps-empty");
-    expect(go()).toBe(`${GAP}?tab=gaps`);
-    await goTo(`${GAP}?tab=gaps`);
+    await show("coverage-map");
+    expect(go()).toBe(`${GAP}?focus=people`);
+    await goTo(`${GAP}?focus=people`);
     expect(go()).toBeNull();
-    await show("coverage-todo-no-owner");
+    await show("coverage-map");
     expect(go()).toBeNull();
 
-    // Nothing checked: the button is off. The ring follows the step's own
-    // order - a step to check (not one handed over already), the button
-    // once it is on, the window's confirm.
-    const hire = await show("coverage-gap-btn-hire-need", true);
-    await show("coverage-gap-row-s1-checkbox", true);
-    expect(ringed()).toEqual([]);
-    const box = await show("coverage-gap-row-s2-checkbox");
-    await show("coverage-gap-row-s3-checkbox");
-    expect(ringed()).toEqual(["coverage-gap-row-s2-checkbox"]);
-    await act(async () => {
-      box.dataset.checked = "";
-      hire.removeAttribute("data-disabled");
-    });
-    expect(ringed()).toEqual(["coverage-gap-btn-hire-need"]);
-    // Off again while the tab is busy: the ring is not on the box
-    // already checked.
-    await act(async () => {
-      hire.dataset.disabled = "";
-    });
-    expect(ringed()).toEqual(["coverage-gap-row-s3-checkbox"]);
+    // The ring follows the step's own order - a Nobody yet step not handed
+    // over already, its panel's hire button, the window's confirm.
+    await show("coverage-match-row-s1", false, { verdict: "gap", hireNeed: "" });
+    await show("coverage-match-row-s2", false, { verdict: "gap" });
+    expect(ringed()).toEqual(["coverage-match-row-s2"]);
+    const hire = await show("coverage-btn-hire-s2", true);
+    expect(ringed()).toEqual(["coverage-match-row-s2"]);
     await act(async () => hire.removeAttribute("data-disabled"));
+    expect(ringed()).toEqual(["coverage-btn-hire-s2"]);
     await show("coverage-btn-hire-submit");
     expect(ringed()).toEqual(["coverage-btn-hire-submit"]);
 
@@ -515,10 +505,10 @@ describe("the route strip", () => {
     render();
     await pick("coverage");
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
-    await goTo(`${EMPTY}?tab=gaps`);
-    await show("coverage-todo-no-owner");
-    await show("coverage-gap-row-s1-checkbox");
-    expect(ringed()).toEqual(["coverage-gap-row-s1-checkbox"]);
+    await goTo(`${EMPTY}?focus=people`);
+    await show("coverage-map");
+    await show("coverage-match-row-s1", false, { verdict: "gap" });
+    expect(ringed()).toEqual(["coverage-match-row-s1"]);
     expect(go()).toBeNull();
   });
 
@@ -528,16 +518,16 @@ describe("the route strip", () => {
     await goTo(PROCESS);
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
     expect(strip()?.dataset.step).toBe("2");
-    expect(go()).toBe(`${PROCESS}?tab=gaps`);
+    expect(go()).toBe(`${PROCESS}?focus=people`);
     await goTo(EMPTY);
-    expect(go()).toBe(`${PROCESS}?tab=gaps`);
+    expect(go()).toBe(`${PROCESS}?focus=people`);
     // Nothing to hand over there: on to the prepared process, and no
     // further.
-    await goTo(`${PROCESS}?tab=gaps`);
-    await show("coverage-gaps-empty");
-    expect(go()).toBe(`${GAP}?tab=gaps`);
-    await goTo(`${GAP}?tab=gaps`);
-    await show("coverage-gaps-empty");
+    await goTo(`${PROCESS}?focus=people`);
+    await show("coverage-map");
+    expect(go()).toBe(`${GAP}?focus=people`);
+    await goTo(`${GAP}?focus=people`);
+    await show("coverage-map");
     expect(go()).toBeNull();
   });
 
@@ -550,7 +540,7 @@ describe("the route strip", () => {
     await goTo(another);
     mutate({ path: "/work/decomposition/sessions/s2/apply" });
     expect(strip()?.dataset.step).toBe("2");
-    expect(go()).toBe(`${another}?tab=gaps`);
+    expect(go()).toBe(`${another}?focus=people`);
   });
 
   it("Go leads to the process the answer names, not the page open when it came", async () => {
@@ -562,7 +552,7 @@ describe("the route strip", () => {
       data: { created_steps: [], container_id: PROCESS.split("/").at(-1) },
     });
     expect(strip()?.dataset.step).toBe("2");
-    expect(go()).toBe(`${PROCESS}?tab=gaps`);
+    expect(go()).toBe(`${PROCESS}?focus=people`);
   });
 
   it("broken down on the prepared process, Go never leads to the anchor", async () => {
@@ -570,11 +560,11 @@ describe("the route strip", () => {
     await pick("coverage");
     await goTo(GAP);
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
-    expect(go()).toBe(`${GAP}?tab=gaps`);
+    expect(go()).toBe(`${GAP}?focus=people`);
     await goTo(EMPTY);
-    expect(go()).toBe(`${GAP}?tab=gaps`);
-    await goTo(`${GAP}?tab=gaps`);
-    await show("coverage-gaps-empty");
+    expect(go()).toBe(`${GAP}?focus=people`);
+    await goTo(`${GAP}?focus=people`);
+    await show("coverage-map");
     expect(go()).toBeNull();
   });
 
@@ -582,10 +572,10 @@ describe("the route strip", () => {
     render();
     await pick("coverage");
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
-    await goTo(`${EMPTY}?tab=gaps`);
+    await goTo(`${EMPTY}?focus=people`);
     expect(go()).toBeNull();
     await show("coverage-detail-not-found");
-    expect(go()).toBe(`${GAP}?tab=gaps`);
+    expect(go()).toBe(`${GAP}?focus=people`);
   });
 
   it("with no page to go back to, Go never links to the tab it stands on", async () => {
@@ -595,11 +585,11 @@ describe("the route strip", () => {
     // Reached on the list, the hire step has no process to stay with.
     mutate({ path: "/work/decomposition/sessions/s1/apply" });
     expect(strip()?.textContent).toContain("Step 3 of 3:");
-    expect(go()).toBe(`${GAP}?tab=gaps`);
+    expect(go()).toBe(`${GAP}?focus=people`);
     await goTo(GAP);
-    expect(go()).toBe(`${GAP}?tab=gaps`);
-    await goTo(`${GAP}?tab=gaps`);
-    await show("coverage-gaps-empty");
+    expect(go()).toBe(`${GAP}?focus=people`);
+    await goTo(`${GAP}?focus=people`);
+    await show("coverage-map");
     expect(go()).toBeNull();
   });
 

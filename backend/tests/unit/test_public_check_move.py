@@ -39,10 +39,12 @@ DESCRIPTION = "Pay supplier invoices\nfrom the shared inbox to the bank run"
 
 
 def _step(position, title, codes, *, mode="draft_then_review", hours=2.0, runs=12,
-          responsibility="none", output_type="draft"):  # fmt: skip
+          responsibility="none", output_type="draft", phase=None):  # fmt: skip
     return {
         "position": position,
         "title": title,
+        # HRP-1280: a result frozen before phases carries no key at all.
+        **({"phase": phase} if phase else {}),
         "description": f"{title}, step by step",
         "codes": codes,
         "hours_per_run": hours,
@@ -74,8 +76,12 @@ RESULT = CheckResult.model_validate(
         },
         "money": None,
         "buckets": {
-            "moves": [_step(2, "Match invoices", ["P1"], mode="automatable")],
-            "to_review": [_step(1, "Collect invoices", ["P4", "P13", "P4"])],
+            "moves": [
+                _step(2, "Match invoices", ["P1"], mode="automatable", phase="Intake")
+            ],
+            "to_review": [
+                _step(1, "Collect invoices", ["P4", "P13", "P4"], phase="Intake")
+            ],
             "stays": [
                 _step(
                     4,
@@ -86,6 +92,7 @@ RESULT = CheckResult.model_validate(
                     runs=52,
                     responsibility="formal",
                     output_type="external_change",
+                    phase="Payment",
                 )
             ],
         },
@@ -260,6 +267,7 @@ class TestOnApproval:
             steps = await _steps(db, container.id)
             assert [s.title for s, _ in steps] == ORDER
             assert [s.position for s, _ in steps] == [1, 2, 3, 4]
+            assert [s.phase for s, _ in steps] == ["Intake", "Intake", None, "Payment"]
             assert {s.state for s, _ in steps} == {"system_suggested"}
             collect, match, paper, approve = steps
             assert await _codes(db, collect[1]) == {"P4", "P13"}

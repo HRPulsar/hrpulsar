@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.modules.work import coverage, service
-from app.modules.work.schemas import StepUpdate
+from app.modules.work.schemas import StepCreate, StepUpdate
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
@@ -244,7 +244,8 @@ class TestStoredSummary:
         await _step(db, tenant, c, STAYS, **_hours(50))
         await _agent(db, tenant, user, "extraction")
         result = await coverage.compute(db, tenant.id, c.id)
-        assert coverage.summary_of(result) == {
+        summary = coverage.summary_of(result)
+        assert summary == {
             "hours": {
                 "total": 200.0,
                 "moves": 60.0,
@@ -257,7 +258,89 @@ class TestStoredSummary:
             },
             "shares": {"moves": 30.0, "to_review": 20.0, "stays": 50.0},
             "automated_share": 30.0,
+            # HRP-1280: counts, not names - one summary for every reader.
+            "steps": 4,
+            "open": summary["open"],
         }
+        assert set(summary["open"]) == {"people", "checkers", "bots", "instructions"}
+
+    async def test_the_summary_counts_what_is_left_to_finish(self, db, tenant, user):
+        """HRP-1280: the list's Next column reads the process screen's To
+        finish off the stored summary - the same four counts, by the same
+        rules as ``process-lanes.ts::toFinish``."""
+        from tests.unit.test_coverage_matching import _employee
+
+        c = await _container(db, tenant, user)
+        # Both an extraction pack's, nobody's bot yet, no instruction written.
+        await _step(db, tenant, c, MOVES, **_hours(10))
+        await _step(db, tenant, c, MOVES, responsibility="formal", **_hours(10))
+        await _step(db, tenant, c, STAYS, **_hours(10))  # nobody can: a gap
+        on_site = await _step(db, tenant, c, ["B2"], **_hours(10))  # nobody on it
+        # Counted among the steps, in no item: nobody classified it yet.
+        await service.create_step(
+            db, tenant.id, c.id, StepCreate(title="Not classified yet")
+        )
+
+        def open_of(result):
+            return coverage.summary_of(result)["open"]
+
+        result = await coverage.compute(db, tenant.id, c.id)
+        assert coverage.summary_of(result)["steps"] == 5
+        # people: the gap and the step on site; checkers: the formal step;
+        # bots: one AI role for both; instructions: both agent steps.
+        assert open_of(result) == {
+            "people": 2,
+            "checkers": 1,
+            "bots": 1,
+            "instructions": 2,
+        }
+
+        doer = await _employee(db, tenant)
+        await service.update_step(
+            db, tenant.id, on_site["id"], StepUpdate(executor_employee_ids=[doer.id])
+        )
+        await _agent(db, tenant, user, "extraction")
+        assert open_of(await coverage.compute(db, tenant.id, c.id)) == {
+            "people": 1,
+            "checkers": 1,
+            "bots": 0,
+            "instructions": 2,
+        }
+
+    async def test_a_demo_waits_on_no_bot(self, db, tenant, user):
+        """HRP-1201: a demo visitor has no bot of their own to name."""
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, MOVES, **_hours(10))
+        tenant.is_demo = True
+        await db.commit()
+        open_ = coverage.summary_of(await coverage.compute(db, tenant.id, c.id))
+        assert open_["open"]["bots"] == 0
+        assert open_["open"]["instructions"] == 1
+
+    async def test_a_step_put_in_an_ai_lane_waits_for_an_ai_role(
+        self, db, tenant, user
+    ):
+        """HRP-1280: put in an AI lane by hand where no AI role matches yet,
+        a step waits for a role and a bot of it, not for people - one bot
+        each, on top of the roles that wait for theirs."""
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, MOVES, **_hours(10))  # extraction, no bot yet
+        # A judgement no built-in role covers, moved to an AI lane by hand.
+        await _step_with(db, tenant, c, STAYS, {"manual_mode": "automatable"})
+        await _step_with(db, tenant, c, STAYS, {"manual_mode": "draft_then_review"})
+        result = await coverage.compute(db, tenant.id, c.id)
+        assert [r["agent"] for r in result["steps"][1:]] == [None, None]
+        assert coverage.summary_of(result)["open"] == {
+            "people": 0,
+            "checkers": 1,  # the drafted one needs someone to check it
+            "bots": 3,
+            "instructions": 1,
+        }
+        # A demo waits on no bot (HRP-1201): the two steps are left to people.
+        tenant.is_demo = True
+        await db.commit()
+        demo = coverage.summary_of(await coverage.compute(db, tenant.id, c.id))
+        assert (demo["open"]["people"], demo["open"]["bots"]) == (2, 0)
 
     async def test_no_estimated_hours_means_no_share(self, db, tenant, user):
         c = await _container(db, tenant, user)
@@ -518,6 +601,8 @@ class TestMoney:
             "hours",
             "shares",
             "automated_share",
+            "steps",
+            "open",
         }
 
     async def test_the_route_carries_the_money(self, db, tenant, user, auth_client):
@@ -527,6 +612,78 @@ class TestMoney:
         res = await auth_client.get(f"/api/work/containers/{c.id}/coverage")
         assert res.status_code == 200, res.text
         assert res.json()["money"]["freed"] == 500
+
+
+class TestPeopleDoIt:
+    """HRP-1280: a classified step with no cognitive code - work on site, or
+    only someone answering for it - is people's work. It stays out of scope
+    for the match, and its hours are in ``stays`` with everything else
+    people keep. A step typed in and never classified stays out."""
+
+    async def test_an_on_site_step_counts_in_peoples_hours(self, db, tenant, user):
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, MOVES, **_hours(10))
+        await _step(db, tenant, c, REVIEW, **_hours(10))
+        await _step(db, tenant, c, STAYS, **_hours(10))
+        on_site = await _step(db, tenant, c, ["B2"], **_hours(10))
+        result = await coverage.compute(db, tenant.id, c.id)
+        row = next(s for s in result["steps"] if s["step_id"] == on_site["id"])
+        assert (row["verdict"], row["in_scope"]) == ("out_of_scope", False)
+        assert coverage.bucket_of(row) == "stays"
+        assert result["hours"]["stays"] == 20
+        assert result["hours"]["total"] == 40
+        # The fourth counted step opens the percentages.
+        assert result["shares"] == {"moves": 25.0, "to_review": 25.0, "stays": 50.0}
+        # Quality is about what an agent could do: still the three in scope.
+        assert sum(result["quality"].values()) == 3
+
+    async def test_an_accountability_only_step_counts_too(self, db, tenant, user):
+        await _tenant_rate(db, tenant, "50")
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, MOVES, **_hours(10))
+        signed = await _step(db, tenant, c, [], responsibility="formal", **_hours(4))
+        # No estimate: counted among the people's steps without hours.
+        await _step(db, tenant, c, [])
+        result = await coverage.compute(db, tenant.id, c.id)
+        row = next(s for s in result["steps"] if s["step_id"] == signed["id"])
+        assert (row["verdict"], row["mode"]) == ("out_of_scope", None)
+        assert result["hours"]["stays"] == 4
+        assert result["hours"]["total"] == 14
+        assert result["hours"]["unestimated"] == 1
+        assert result["money"]["stays"] == 200.0
+        assert result["money"]["total"] == 700.0
+
+    async def test_an_unclassified_step_adds_nothing(self, db, tenant, user):
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, MOVES, **_hours(10))
+        typed = await service.create_step(
+            db, tenant.id, c.id, StepCreate(title="Approve the budget", **_hours(6))
+        )
+        result = await coverage.compute(db, tenant.id, c.id)
+        row = next(s for s in result["steps"] if s["step_id"] == typed["id"])
+        assert row["verdict"] == "unclassified"
+        assert coverage.bucket_of(row) is None
+        assert result["hours"]["total"] == 10
+        assert result["hours"]["unestimated"] == 0
+        assert row["todo"] is None
+
+    async def test_nobody_on_it_is_a_step_to_put_people_on(self, db, tenant, user):
+        from tests.unit.test_coverage_matching import _employee
+
+        c = await _container(db, tenant, user)
+        on_site = await _step(db, tenant, c, ["B2"], **_hours(10))
+        row = (await coverage.compute(db, tenant.id, c.id))["steps"][0]
+        assert row["todo"] == "unassigned"
+        assert [g["step_id"] for g in await coverage.gaps(db, tenant.id, c.id)] == [
+            on_site["id"]
+        ]
+        doer = await _employee(db, tenant)
+        await service.update_step(
+            db, tenant.id, on_site["id"], StepUpdate(executor_employee_ids=[doer.id])
+        )
+        row = (await coverage.compute(db, tenant.id, c.id))["steps"][0]
+        assert row["verdict"] == "out_of_scope"
+        assert row["todo"] is None
 
 
 class TestTheModeOfTheRow:

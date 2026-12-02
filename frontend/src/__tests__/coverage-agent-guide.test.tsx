@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 //
-// HRP-866 (W6-10) - the agent setup guide of the Coverage tab: the steps an
-// agent takes, folded by agent type and ordered by the hours behind them.
-// No step for an agent - no section; no ready skill - the download is
-// disabled and says why.
+// HRP-866 (W6-10) - the AI roles of a process: the steps a bot takes,
+// folded by AI role and ordered by the hours behind them. No step for a
+// bot - no section. HRP-1280: folded by default under the map, in the
+// screen's words; the bot kit downloads from To finish now
+// (coverage-process-screen.test.tsx).
 
 import { NextIntlClientProvider } from "next-intl";
 import { act } from "react";
@@ -15,15 +16,12 @@ import type { CoverageStep } from "@/lib/api/work";
 
 vi.mock("@/lib/api/work", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/work")>()),
-  workApi: { downloadAgentBundle: vi.fn(), registerAgent: vi.fn() },
+  workApi: { registerAgent: vi.fn() },
 }));
 vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-const { AgentGuide, BUNDLE_FILE_NAME, agentGroups } = await import(
-  "@/components/coverage/agent-guide"
-);
-const { workApi } = await import("@/lib/api/work");
+const { AgentGuide, agentGroups } = await import("@/components/coverage/agent-guide");
 
 function step(position: number, pack: string | null, patch: Partial<CoverageStep> = {}): CoverageStep {
   return {
@@ -127,7 +125,6 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  vi.mocked(workApi.downloadAgentBundle).mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -145,7 +142,6 @@ async function render(steps: CoverageStep[], props: { canEdit?: boolean; canRegi
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <AgentGuide
-          containerId="c-1"
           steps={steps}
           canEdit={props.canEdit ?? true}
           canRegisterAgent={props.canRegisterAgent ?? true}
@@ -166,13 +162,20 @@ describe("AgentGuide", () => {
     expect(byId("coverage-guide")).toBeNull();
   });
 
-  it("counts the agent types and lists them by hours", async () => {
+  it("is folded until the reader opens it (HRP-1280)", async () => {
+    await render([step(1, "extraction")]);
+    const guide = byId("coverage-guide") as HTMLDetailsElement;
+    expect(guide.tagName).toBe("DETAILS");
+    expect(guide.open).toBe(false);
+  });
+
+  it("counts the AI roles and lists them by hours", async () => {
     await render([
       step(1, "extraction", { hours_per_year: 1200 }),
       step(2, "drafting", { hours_per_year: 3000.4 }),
     ]);
 
-    expect(byId("coverage-guide-title")!.textContent).toBe("This work needs 2 agent types");
+    expect(byId("coverage-guide-title")!.textContent).toBe("AI roles in this process (2)");
     const groups = [...container.querySelectorAll('[data-testid^="coverage-guide-group-"]')]
       .map((el) => el.getAttribute("data-testid"))
       .filter((id) => /group-[a-z_]+$/.test(id!));
@@ -181,62 +184,38 @@ describe("AgentGuide", () => {
       "coverage-guide-group-extraction",
     ]);
     expect(byId("coverage-guide-group-drafting")!.textContent).toContain("pack:drafting");
-    expect(byId("coverage-guide-group-drafting-hours")!.textContent).toBe("≈ 3,000 h/year");
-    // HRP-866 REDO: a type is not numbered, a step says it is a step.
+    expect(byId("coverage-guide-group-drafting-hours")!.textContent).toBe("takes over 3,000 h a year");
+    // HRP-866 REDO: a role is not numbered, a step carries its own number.
     expect(byId("coverage-guide-group-drafting")!.textContent).not.toMatch(/^1/);
-    expect(byId("coverage-guide-group-drafting")!.textContent).toContain("Step 2. ");
+    expect(byId("coverage-guide-group-drafting")!.textContent).toContain("2. Step 2");
   });
 
-  it("says hours are not estimated rather than showing zero", async () => {
+  it("says hours are not set rather than showing zero", async () => {
     await render([step(1, "extraction")]);
     expect(byId("coverage-guide-group-extraction-hours")!.textContent).toBe(
-      enMessages.coverage.agentGuideHoursUnknown,
+      enMessages.coverage.rolesGuideHoursUnknown,
     );
   });
 
-  it("keeps the download disabled, with the reason in sight, until a skill is ready", async () => {
-    await render([step(1, "extraction")]);
+  it("counts the ready instructions and carries no download of its own", async () => {
+    await render([step(1, "extraction"), step(2, "extraction", { skill_status: "ready" })]);
 
-    expect((byId("coverage-guide-download") as HTMLButtonElement).disabled).toBe(true);
-    expect(byId("coverage-guide-download-hint")!.textContent).toBe(
-      enMessages.coverage.agentGuideDownloadEmpty,
-    );
-    expect(byId("coverage-guide-group-extraction-skills")!.textContent).toBe(
-      "Skills ready: 0 of 1",
-    );
+    expect(byId("coverage-guide-group-extraction-skills")!.textContent).toBe("Instructions: 1 of 2");
+    // HRP-1280: the bot kit downloads from To finish.
+    expect(byId("coverage-guide-download")).toBeNull();
   });
 
-  it("downloads the bundle under its file name once a skill is ready", async () => {
-    vi.mocked(workApi.downloadAgentBundle).mockResolvedValue(new Blob(["zip"]));
-    const createObjectURL = vi.fn(() => "blob:bundle");
-    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
-    const saved: string[] = [];
-    const click = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(function (this: HTMLAnchorElement) {
-        saved.push(this.download);
-      });
-    await render([step(1, "extraction", { skill_status: "ready" })]);
-
-    const button = byId("coverage-guide-download") as HTMLButtonElement;
-    expect(button.disabled).toBe(false);
-    await act(async () => button.click());
-
-    expect(workApi.downloadAgentBundle).toHaveBeenCalledWith("c-1");
-    expect(saved).toEqual([BUNDLE_FILE_NAME]);
-    click.mockRestore();
-  });
-
-  it("opens the step's own skill dialog - the existing generation, not a second one", async () => {
+  it("opens the step's own instruction dialog - the existing generation, not a second one", async () => {
     const target = step(1, "extraction");
     await render([target]);
 
+    expect(byId("coverage-guide-skill-s-1")!.textContent).toBe(enMessages.coverage.createInstruction);
     await act(async () => byId("coverage-guide-skill-s-1")!.click());
 
     expect(onSkill).toHaveBeenCalledWith(target);
   });
 
-  it("offers the registration only where no agent is registered and the viewer may", async () => {
+  it("offers the registration only where no bot is connected and the viewer may", async () => {
     const registered = step(2, "drafting", {
       agent: { pack_id: "p-d", pack_code: "drafting", agent_id: "a-1", agent_name: "Claude Code" },
     });
@@ -244,20 +223,24 @@ describe("AgentGuide", () => {
 
     expect(byId("coverage-guide-group-extraction-use-agent")).not.toBeNull();
     expect(byId("coverage-guide-group-drafting-use-agent")).toBeNull();
-    expect(byId("coverage-guide-group-drafting-agent")!.textContent).toBe("Agent: Claude Code");
+    expect(byId("coverage-guide-group-drafting-agent")!.textContent).toBe("Your bot: Claude Code");
+    expect(byId("coverage-guide-group-extraction-agent")!.textContent).toBe(
+      enMessages.coverage.rolesGuideNoBot,
+    );
 
     await render([step(1, "extraction"), registered], { canRegisterAgent: false });
     expect(byId("coverage-guide-group-extraction-use-agent")).toBeNull();
   });
 
-  it("lets a reader open a ready skill but not start a generation", async () => {
+  it("lets a reader open a ready instruction but not start one", async () => {
     await render(
       [step(1, "extraction"), step(2, "extraction", { skill_status: "ready" })],
       { canEdit: false },
     );
 
     expect((byId("coverage-guide-skill-s-1") as HTMLButtonElement).disabled).toBe(true);
-    expect(byId("coverage-guide-skill-s-1")!.title).toBe(enMessages.coverage.skillReadOnlyHint);
+    expect(byId("coverage-guide-skill-s-1")!.title).toBe(enMessages.coverage.instructionReadOnlyHint);
     expect((byId("coverage-guide-skill-s-2") as HTMLButtonElement).disabled).toBe(false);
+    expect(byId("coverage-guide-skill-s-2")!.textContent).toBe(enMessages.coverage.openInstruction);
   });
 });

@@ -1,19 +1,18 @@
 import { test, expect } from "./fixtures";
-import { API_BASE, registerUser, setAuthTokens } from "./helpers";
+import { API_BASE, openCoverageStep, registerUser, setAuthTokens } from "./helpers";
 
 /**
  * HRP-762 — a gap handed to Recruitment (REFACTOR_PLAN §6, §7.6).
  *
  * A step that needs a judgement (P6) fits no agent pack and, on a fresh
- * tenant, no person: a gap. The To do tab opens a hire need for it, the row
- * links to the draft vacancy, and the vacancy is listed in Recruitment.
+ * tenant, no person: a gap. Its panel opens a hire need for it, then links
+ * to the draft vacancy, and the vacancy is listed in Recruitment.
  *
- * W6 (§5.10): the same tab has a second section for the work an agent type
- * could take that nobody has automated - and that section is not offered
- * for hiring, on the screen or on the server.
+ * W6 (§5.10): the work an AI role could take that nobody has automated is a
+ * bot instruction to write, not a person to hire - its panel offers no hire
+ * route.
  *
- * HRP-801 (QA 23.10): the selection opens the same hire window as a row,
- * and the vacancy names the process it was opened from.
+ * HRP-801 (QA 23.10): the vacancy names the process it was opened from.
  */
 test.describe("Coverage — gap to hire need", () => {
   test("gap step → hire need → draft vacancy in Recruitment", async ({ page }) => {
@@ -37,7 +36,7 @@ test.describe("Coverage — gap to hire need", () => {
         data: { title: "Decide on the credit hold", primitive_codes: ["P6"] },
       })
     ).json();
-    // Covered by an agent type, automated by nobody: the second section.
+    // Covered by an AI role, automated by nobody.
     const extraction = await (
       await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
         headers,
@@ -46,44 +45,40 @@ test.describe("Coverage — gap to hire need", () => {
     ).json();
 
     await page.goto(`/coverage/${container.id}`);
-    await expect(page.getByTestId("coverage-detail")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
 
-    // W6 (§5.9): the same handoff is offered on the Coverage row itself,
-    // with the three routes the question actually has. Opened and closed
-    // here - the flow below is what creates the vacancy.
-    await expect(page.getByTestId("coverage-match-list")).toBeVisible({ timeout: 10000 });
+    // The automatable step: a bot instruction to write, no hire route.
+    await expect(page.getByTestId(`coverage-match-row-${extraction.id}`)).not.toHaveAttribute(
+      "data-todo",
+      /\bpeople\b/,
+    );
+    await openCoverageStep(page, extraction.id);
+    await expect(page.getByTestId(`coverage-btn-get-skill-${extraction.id}`)).toBeVisible();
+    await expect(page.getByTestId(`coverage-btn-hire-${extraction.id}`)).toHaveCount(0);
+
+    // The gap: nobody on it, and the hire window with the three routes the
+    // question actually has (W6 §5.9).
+    const card = page.getByTestId(`coverage-match-row-${step.id}`);
+    await expect(card).toHaveAttribute("data-verdict", "gap");
+    await expect(card).not.toHaveAttribute("data-hire-need");
+    await openCoverageStep(page, step.id);
+    await expect(page.getByTestId(`coverage-nobody-${step.id}`)).toBeVisible();
     await page.getByTestId(`coverage-btn-hire-${step.id}`).click();
     await expect(page.getByTestId("coverage-modal-hire")).toBeVisible();
     await expect(page.getByTestId("coverage-hire-route-internal_first")).toBeVisible();
     await expect(page.getByTestId("coverage-hire-route-external")).toBeVisible();
     await expect(page.getByTestId("coverage-hire-route-agency")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("coverage-modal-hire")).toBeHidden();
-
-    await page.getByTestId("coverage-tab-gaps").click();
-    const row = page.getByTestId(`coverage-gap-row-${step.id}`);
-    await expect(row).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId(`coverage-gap-row-${step.id}-capability-P6`)).toBeVisible();
-    await expect(page.getByTestId("coverage-gap-btn-hire-need")).toBeDisabled();
-
-    // The automatable step is on the other list: a skill to write, not a
-    // person to hire - so it has no checkbox and no hire route at all.
-    const todo = page.getByTestId(`coverage-todo-row-${extraction.id}`);
-    await expect(todo).toBeVisible();
-    await expect(page.getByTestId(`coverage-todo-row-${extraction.id}-btn-skill`)).toBeVisible();
-    await expect(page.getByTestId(`coverage-gap-row-${extraction.id}`)).toHaveCount(0);
-
-    await page.getByTestId(`coverage-gap-row-${step.id}-checkbox`).click();
-    await expect(page.getByTestId("coverage-gap-btn-hire-need")).toBeEnabled();
-    await page.getByTestId("coverage-gap-btn-hire-need").click();
-    await expect(page.getByTestId("coverage-modal-hire")).toBeVisible();
     // Straight outside: the draft stays in Recruitment whatever the library
     // holds ("look inside first" would land on the talent market).
     await page.getByTestId("coverage-hire-route-external").click();
     await page.getByTestId("coverage-btn-hire-submit").click();
+    await expect(page.getByTestId("coverage-modal-hire")).toBeHidden({ timeout: 10000 });
 
-    const link = page.getByTestId(`coverage-gap-row-${step.id}-link-vacancy`);
+    const link = page.getByTestId(`coverage-link-vacancy-${step.id}`);
     await expect(link).toBeVisible({ timeout: 15000 });
+    // Handed over once: the panel no longer offers a second hire need.
+    await expect(page.getByTestId(`coverage-btn-hire-${step.id}`)).toHaveCount(0);
+    await expect(card).toHaveAttribute("data-hire-need");
     const href = await link.getAttribute("href");
     expect(href).toMatch(/\/recruitment\/requisitions\/[0-9a-f-]+$/);
     const vacancyId = href!.split("/").pop()!;

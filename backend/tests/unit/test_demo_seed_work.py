@@ -16,6 +16,7 @@ import pytest
 from app.modules.ai_workforce import service as agents_service
 from app.modules.ai_workforce.models import AIAgent
 from app.modules.competence.models import Competence
+from app.modules.demo import seed_i18n
 from app.modules.demo.seed import clone_seed_into_demo_tenant
 from app.modules.demo.seed_data_work import (
     COMPETENCE_PRIMITIVES,
@@ -98,6 +99,25 @@ def test_fixture_codes_exist_in_the_catalog():
     assert used <= _CATALOG_CODES, sorted(used - _CATALOG_CODES)
 
 
+@pytest.mark.parametrize("locale", ["en", "de", "ru"])
+def test_every_step_names_its_phase_in_every_locale(locale):
+    """HRP-1280: the process screen groups the steps by phase - a demo step
+    without one would read as a breakdown made before phases, and one the
+    catalog misses would stay English beside a translated title."""
+    catalog = seed_i18n._load_catalog(locale) if locale != "en" else {}
+    if locale != "en" and not catalog:
+        pytest.skip(f"no {locale} seed catalog in this build")
+    for spec in WORK_CONTAINERS:
+        local = localize(spec, locale)
+        steps = [*spec["steps"], *spec.get("preset_steps", [])]
+        local_steps = [*local["steps"], *local.get("preset_steps", [])]
+        for step, local_step in zip(steps, local_steps, strict=True):
+            assert step["phase"], step["title"]
+            if locale != "en":
+                assert step["phase"] in catalog, (locale, step["phase"])
+                assert local_step["phase"] == catalog[step["phase"]]
+
+
 def test_every_step_is_estimated():
     """A step without both numbers falls out of the shares and the ROI
     panel (``coverage.step_hours``), which is the panel these fixtures
@@ -148,6 +168,7 @@ async def test_seed_creates_the_containers_and_the_mapping(
             .all()
         )
         assert [s.title for s in steps] == [s["title"] for s in spec["steps"]]
+        assert [s.phase for s in steps] == [s["phase"] for s in spec["steps"]]
         assert [s.position for s in steps] == list(range(1, len(spec["steps"]) + 1))
         expected_state = (
             "accepted" if spec["status"] == "active" else "system_suggested"
@@ -274,8 +295,8 @@ async def test_coverage_answers_with_agents_people_and_gaps(
     assert "human" in verdicts, "no step falls to a named person"
     assert "gap" in verdicts, "no step is left open"
     # The boundary step of the customer-requests process (B4, showing the
-    # customer the fix hands on) carries no cognitive code and is therefore
-    # out of the arithmetic entirely.
+    # customer the fix hands on) carries no cognitive code: out of the match,
+    # its hours people's (HRP-1280).
     assert "out_of_scope" in verdicts
     assert named_people, "the human layer named nobody — the mapping is dead"
     # ``hire`` from the legal judgement in the customer-requests process,
@@ -570,6 +591,10 @@ async def test_the_applied_onboarding_preset_gives_a_working_coverage(
     )
     verdicts = {row["verdict"] for row in report["steps"]}
     assert len(report["steps"]) == len(spec["preset_steps"])
+    # HRP-1280: the preset's phases land with its steps.
+    assert [row["phase"] for row in report["steps"]] == [
+        s["phase"] for s in spec["preset_steps"]
+    ]
     assert "unclassified" not in verdicts
     assert {"agent", "human", "gap"} <= verdicts, verdicts
     # HRP-1208 REDO: the route's hire step is done on these steps - one of

@@ -1,11 +1,8 @@
 "use client";
 
-// W6 (§5.9): open a hire need for one step straight from its Coverage
-// row, without a detour through the To do tab. Three routes, one call -
-// the same create_hire_need the tab uses, which already pre-fills the
-// draft vacancy with the step's competences. HRP-801 (QA 23.10, e): the
-// To do tab opens the same window for one row or for its selection - one
-// component, the title says which.
+// W6 (§5.9): open a hire need for one step straight from its panel
+// (HRP-1280). Three routes, one call - create_hire_need, which pre-fills
+// the draft vacancy with the step's competences.
 //
 // "Look inside first" opens a talent-market card and nothing in Recruitment
 // (HRP-801, QA 12.11); without a library competence to match on, or when the
@@ -44,26 +41,24 @@ const BODY: Record<Route, { label: "hire" | "agency"; internal_search_allowed: b
 
 export function HireFromStepDialog({
   containerId,
-  steps,
+  step,
   onClose,
   onCreated,
 }: {
   containerId: string;
-  /** One step from its row, or the To do tab's selection. */
-  steps: { id: string; title: string }[];
+  step: { id: string; title: string };
   onClose: () => void;
   onCreated: () => void;
 }) {
   const t = useTranslations("coverage");
   const [route, setRoute] = useState<Route>("internal_first");
   const [saving, setSaving] = useState(false);
-  const one = steps.length === 1;
 
   async function submit() {
     setSaving(true);
     try {
       const need = await workApi.createHireNeed(containerId, {
-        step_ids: steps.map((s) => s.id),
+        step_ids: [step.id],
         label: BODY[route].label,
         internal_search_allowed: BODY[route].internal_search_allowed,
       });
@@ -87,9 +82,9 @@ export function HireFromStepDialog({
       <DialogContent data-testid="coverage-modal-hire">
         <DialogHeader>
           <DialogTitle>
-            {one ? t("hireFromStepTitle", { title: steps[0].title }) : t("hireFromStepsTitle")}
+            {t("hireFromStepTitle", { title: step.title })}
           </DialogTitle>
-          <DialogDescription>{t(one ? "hireFromStepText" : "hireFromStepsText")}</DialogDescription>
+          <DialogDescription>{t("hireFromStepText")}</DialogDescription>
         </DialogHeader>
         <RadioGroup
           value={route}

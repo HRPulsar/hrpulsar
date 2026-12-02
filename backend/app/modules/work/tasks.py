@@ -411,7 +411,8 @@ def _in_content_language(
     not know is answered in English, so it reads as a Latin one here."""
     titles = [step.get("title") or "" for step in steps]
     descriptions = [step.get("description") or "" for step in steps]
-    texts = titles + descriptions
+    # HRP-1280: a phase is written text too, judged with the rest.
+    texts = titles + descriptions + [step.get("phase") or "" for step in steps]
     if language in CYRILLIC_LANGUAGES:
         return all(
             share is None or share >= MIN_CYRILLIC_SHARE_IN_CYRILLIC

@@ -39,6 +39,11 @@ for a title "as in the source", and nothing said that this stops at the
 wording: Russian leaked into the steps of companies whose content language
 is another. Both phrases are gone; a title names the work the source
 describes. The worker checks the answer all the same (``tasks.split_steps``).
+
+Since ``v2work.v13`` (HRP-1280) the first call also names each step's
+``phase``, the stage of the process it belongs to, in the same answer - the
+process screen groups the steps by it. The examples carry phases; the
+second call's schema does not ask for them.
 """
 
 from __future__ import annotations
@@ -54,7 +59,8 @@ from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
 # Bumped on every change of this text; stamped on each session row.
 # v12 (HRP-913): requirements and specifications are a document (P5), not
 # the artifact built from them (P9) - the shared conventions block.
-PROMPT_VERSION = "v2work.v12"
+# v13 (HRP-1280): a phase per step.
+PROMPT_VERSION = "v2work.v13"
 
 # HRP-1239: follows the tenant's language directive on the first call - the
 # one that writes prose - so "the language named above" is the directive's.
@@ -85,6 +91,7 @@ Step attributes:
 - `reversibility` (`reversible`, `costly`, `irreversible`): only when the description states it, otherwise null. The company knows it; you do not.
 - `hours_per_run` and `runs_per_year`: always give both, as numbers - your estimate of the person-hours one execution of the step takes and of how many times a year the step runs, for a typical company of this kind. Take what the description states (a monthly close runs 12 times a year; a step that happens only on a discrepancy runs less often than the rest) and estimate the remainder from the kind of work. The company will correct the numbers. The estimate is separate from the tagging: list every capability the step exercises exactly as you would without it.
 - `title`: a short phrase naming the work the source describes; `description`: one sentence only when the title is not enough.
+- `phase`: a short name, one to three words, of the stage of the process the step belongs to, in the language of the titles. Consecutive steps of one stage share the same phase; 2 to 6 phases per breakdown; a breakdown of three steps or fewer may use one phase.
 
 Catalog:"""
 
@@ -93,7 +100,7 @@ _CLASSIFY_TASK = """Task of this call:
 - The steps of the process are already fixed and listed in the request. Do not split, merge, rename or reorder them: return exactly one entry per step, in the order given.
 - For every step give its `primitives` (every capability the step exercises, by the rules and boundaries above), `responsibility` and `output_type`. Use the whole description and the neighbouring steps as context: a capability exercised by a neighbouring step is not exercised by this one.
 - When the request names a single step to classify, classify only that one. A comment from the company on that step is authoritative about what the step really is: classify by the comment, not by the title alone.
-- The examples above show the answer of the first call. This call's answer has no `hours_per_run` or `runs_per_year`, and it carries `evidence` on every step - an answer without `evidence` is rejected.
+- The examples above show the answer of the first call. This call's answer has no `hours_per_run`, `runs_per_year` or `phase`, and it carries `evidence` on every step - an answer without `evidence` is rejected.
 - For every code in `primitives` add one entry to `evidence`: the code, a verbatim fragment of the description (the `quote`) that shows the step exercises that capability, and your `confidence` from 0 to 1 that the code belongs on the step. A code you cannot tie to a fragment of the description gets confidence 0.5 or lower. `primitives` and `evidence` list the same codes.
 - A doubtful code stays in `primitives` with a low confidence; do not drop it. A missing capability costs more than a doubtful one: it lets a step look coverable by an agent that cannot do it."""
 

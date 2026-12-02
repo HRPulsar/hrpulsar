@@ -5,7 +5,9 @@ per step, and is left with the question none of them answers: which agents
 to set up for this work, in what order, and what to do with the files. The
 bundle is that answer as a download - every ready ``SKILL.md`` of the steps
 an agent takes, plus a ``README.md`` naming the agent types, the steps
-behind each and the order of actions.
+behind each and the order of actions. HRP-1280: the README speaks the
+screen's words - an agent type is an AI role, a ``SKILL.md`` a bot
+instruction, the registered agent "your bot" - and keeps the file names.
 
 Nothing here calls a model or writes a row: the README is assembled from
 the coverage the screen already shows (``coverage.compute``), so the two
@@ -139,11 +141,11 @@ def build_readme(
     locale: str,
 ) -> str:
     lines = [
-        "# " + translate("work_bundle.title", locale, title=title),
+        "# " + translate("work_bundle.guide_title", locale, title=title),
         "",
-        translate("work_bundle.intro", locale, count=len(groups)),
+        translate("work_bundle.roles_intro", locale, count=len(groups)),
         "",
-        translate("work_bundle.pack_note", locale),
+        translate("work_bundle.role_note", locale),
     ]
     for number, group in enumerate(groups, start=1):
         code = group["pack_code"]
@@ -153,9 +155,9 @@ def build_readme(
         lines.append(
             "- "
             + (
-                translate("work_bundle.agent_registered", locale, name=names)
+                translate("work_bundle.your_bot", locale, name=names)
                 if names
-                else translate("work_bundle.agent_missing", locale)
+                else translate("work_bundle.your_bot_missing", locale)
             )
         )
         lines.append(
@@ -169,7 +171,7 @@ def build_readme(
         lines.append("- " + translate("work_bundle.steps", locale))
         for row in group["steps"]:
             bucket = coverage.BUCKET_OF_MODE[row["mode"]]
-            mode = translate(f"work_bundle.mode_{bucket}", locale)
+            mode = translate(f"work_bundle.lane_{bucket}", locale)
             path = paths.get(row["step_id"])
             lines.append(
                 "  - "
@@ -184,7 +186,7 @@ def build_readme(
                     )
                     if path
                     else translate(
-                        "work_bundle.step_missing",
+                        "work_bundle.step_no_instruction",
                         locale,
                         position=str(row["position"]),
                         title=row["title"],
@@ -194,17 +196,17 @@ def build_readme(
             )
 
     steps = [row for group in groups for row in group["steps"]]
-    todo = ["order", "install", "register"]
+    todo = ["roles_order", "install_instructions", "name_bot"]
     if any(coverage.BUCKET_OF_MODE[row["mode"]] == "to_review" for row in steps):
-        todo.append("review")
+        todo.append("name_checker")
     if any(row["step_id"] not in paths for row in steps):
-        todo.append("missing")
+        todo.append("missing_instructions")
     lines += ["", "## " + translate("work_bundle.todo_heading", locale), ""]
     lines += [
         f"{number}. " + translate(f"work_bundle.todo_{item}", locale)
         for number, item in enumerate(todo, start=1)
     ]
-    lines += ["", translate("work_bundle.footer", locale), ""]
+    lines += ["", translate("work_bundle.instructions_footer", locale), ""]
     return "\n".join(lines)
 
 

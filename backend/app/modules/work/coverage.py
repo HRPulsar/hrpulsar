@@ -19,12 +19,16 @@ Pure arithmetic over the annotation, no LLM. Three queries and sets:
   regulatory signature or an external change needs review, and only a
   step made of strong codes alone is automatable.
 
-Boundary codes leave the arithmetic through one function,
+Boundary codes leave the match through one function,
 ``count_toward_coverage``: a step with no cognitive code is out of scope -
-it gets no executor verdict and no share of the percentages. The shares
-are yearly hours (W6, decision 2026-09-11): a step without an estimate is
-in no bucket and is counted as ``unestimated``; the percentages stay
-``None`` on a breakdown shorter than four steps in scope (the 2026-08-31
+it gets no executor verdict, no quality and no agent. Its hours are still
+people's (HRP-1280): work on site, or a step someone only answers for, is
+in the ``stays`` bucket like a judgement, and To finish asks for the
+people who do it. ``bucket_of`` is the one rule every sum reads; only a
+step typed in and never classified is in no bucket. The shares are yearly
+hours (W6, decision 2026-09-11): a counted step without an estimate is in
+no bucket and is counted as ``unestimated``; the percentages stay ``None``
+on a breakdown of fewer than four counted steps (the 2026-08-31
 reservation kept) and while no candidate step carries an estimate.
 """
 
@@ -88,13 +92,14 @@ DEFAULT_PASSING_SCORE = 75
 MIN_STEPS_FOR_SHARES = 4
 # §5.1: rare work nobody answers for is an outsourcing candidate.
 AGENCY_RUNS_PER_YEAR = 12
-# W6 (§5.10): the To do tab is everything unclosed, not only "nobody does
-# this". A step an agent type covers but the tenant has not actually
+# W6 (§5.10): the open items are everything unclosed, not only "nobody
+# does this". A step an agent type covers but the tenant has not actually
 # automated - no agent of its own registered, or no skill file written -
 # is work not started, and it belongs on the same list. HRP-1198: so is a
 # step people do where nobody is assigned yet (``unassigned``) - the match
 # found someone, or someone this reader may not see, and the company has
-# not confirmed them.
+# not confirmed them. HRP-1280: or any step of people's hours (``stays``)
+# with nobody on it. The process screen lists them under To finish.
 GAP_KINDS = ("no_owner", "not_automated_yet", "unassigned")
 STRONG_VERDICTS = ("strong", "better_than_human")
 # W6 (§5.3): the quality traffic light of a step - how well an agent does
@@ -153,9 +158,10 @@ def effective_mode(step: WorkStep, primitives: Sequence[Primitive]) -> str | Non
     """HRP-863: the company's word outranks the computed mode, the way a
     named executor outranks the match (HRP-809). Every reader of a step's
     mode goes through here - the coverage row, the skill gate and the skill
-    task - so the buckets, the To do list and the skill button cannot
-    disagree. Only on a step in scope: one with no cognitive capability is
-    in no bucket, and there is nothing for the override to move."""
+    task - so the buckets, the open items and the skill button cannot
+    disagree. Only on a step in scope: one with no cognitive capability
+    stays with people (``bucket_of``), and there is nothing for the
+    override to move."""
     if step.manual_mode and any(count_toward_coverage(p) for p in primitives):
         return step.manual_mode
     return automation_mode(
@@ -182,6 +188,16 @@ def step_quality(primitives: Sequence[Primitive]) -> str | None:
     if not cognitive:
         return None
     return min(cognitive, key=lambda p: QUALITY_ORDER.index(p.ai_verdict)).ai_verdict
+
+
+def bucket_of(row: Mapping[str, Any]) -> str | None:
+    """HRP-1280: the hours bucket of a coverage row - the mode's for a step
+    in scope, ``stays`` for one out of scope (on site, or only answered
+    for: people do it), None for a step nobody classified yet. Hours,
+    money and the shares gate all read it, so they cannot disagree."""
+    if row["in_scope"]:
+        return BUCKET_OF_MODE[row["mode"]]
+    return "stays" if row["verdict"] == "out_of_scope" else None
 
 
 def step_hours(step: WorkStep) -> float | None:
@@ -237,7 +253,9 @@ def money_of(
     money = dict.fromkeys(("moves", "to_review", "to_review_after", "stays"), 0.0)
     for r, rate in priced:
         amount = r["hours_per_year"] * rate
-        money[BUCKET_OF_MODE[r["mode"]]] += amount
+        bucket = bucket_of(r)
+        assert bucket is not None  # the callers pass the rows in a bucket
+        money[bucket] += amount
         if r["review_human_share"] is not None:
             money["to_review_after"] += amount * r["review_human_share"] / 100
     # Clamped: at a share of 100 on fractional hours the subtraction lands
@@ -1058,8 +1076,8 @@ async def compute(
         matches: list[dict[str, Any]] = []
         if cognitive:
             # The named pack only counts in a mode where an agent produces
-            # the work: on a blocked step it would take the row out of To do
-            # while its hours stay with people - covered by nobody.
+            # the work: on a blocked step it would take the row out of the
+            # open items while its hours stay with people - covered by nobody.
             agent = _match_agent(
                 codes,
                 packs,
@@ -1100,6 +1118,8 @@ async def compute(
                 "title": step.title,
                 # HRP-1196: the Steps tab's text, shown on the coverage row too.
                 "description": step.description,
+                # HRP-1280: the stage the process screen groups it under.
+                "phase": step.phase,
                 "state": step.state,
                 "codes": [p.code for p in primitives],
                 "required_codes": cognitive,
@@ -1156,10 +1176,15 @@ async def compute(
 
     in_scope = [r for r in result_rows if r["in_scope"]]
     candidates = [r for r in in_scope if r["mode"] in CANDIDATE_MODES]
-    estimated = [r for r in in_scope if r["hours_per_year"] is not None]
+    # HRP-1280: in scope plus the steps people do with no capability to
+    # match - everything but a step nobody classified.
+    counted = [r for r in result_rows if bucket_of(r) is not None]
+    estimated = [r for r in counted if r["hours_per_year"] is not None]
     hours = dict.fromkeys(("moves", "to_review", "stays"), 0.0)
     for r in estimated:
-        hours[BUCKET_OF_MODE[r["mode"]]] += r["hours_per_year"]
+        bucket = bucket_of(r)
+        assert bucket is not None  # ``estimated`` is of the counted rows
+        hours[bucket] += r["hours_per_year"]
     total = sum(hours.values())
     # HRP-861: "before" is ``to_review``, untouched; this is "after" - what
     # the checkers keep - and the difference is freed like the agent bucket.
@@ -1188,7 +1213,7 @@ async def compute(
     )
     shares = None
     if (
-        len(in_scope) >= MIN_STEPS_FOR_SHARES
+        len(counted) >= MIN_STEPS_FOR_SHARES
         and total > 0
         and any(r["hours_per_year"] is not None for r in candidates)
     ):
@@ -1204,8 +1229,8 @@ async def compute(
 
     # The one rate the ROI is priced at (§5.2); no GEO benchmark behind it.
     tenant = await db.get(Tenant, tenant_id)
-    # HRP-1198/1206: the To do group of every row, so the tab's count comes
-    # with the coverage the page loads anyway - one rule with the tab itself.
+    # HRP-1198/1206: the open item of every row, so To finish counts come
+    # with the coverage the page loads anyway - one rule with the screen.
     agent_required = not (tenant is not None and tenant.is_demo)
     for r in result_rows:
         r["todo"] = gap_kind(r, agent_required=agent_required)
@@ -1267,7 +1292,7 @@ async def compute(
                 0.0, hours["moves"] + hours["to_review"] - to_review_after
             ),  # clamped like the money, see ``money_of``
             "automated": automated,
-            "unestimated": len(in_scope) - len(estimated),
+            "unestimated": len(counted) - len(estimated),
         },
         "review_human_share_default": DEFAULT_REVIEW_HUMAN_SHARE,
         "quality": quality_counts,
@@ -1278,19 +1303,49 @@ async def compute(
         ),
         "hourly_rate_currency": tenant.hourly_rate_currency if tenant else None,
         "money": money,
+        # For ``summary_of`` (HRP-1280); not on the wire, ``CoverageRead``
+        # has no such field.
+        "agent_required": agent_required,
         "steps": result_rows,
     }
 
 
 def summary_of(result: dict[str, Any]) -> dict[str, Any]:
-    """HRP-862: what the list page shows of a computed coverage. Hours and
-    shares only - no money and nobody's name: one summary is stored for
-    every reader of the list, whatever each of them may see on the process.
-    Rounded, so the same breakdown always compares equal to what is stored.
-    ``automated_share`` has the denominator of every other share here, the
-    estimated hours, and follows the same gate: a breakdown the process page
-    shows no percentages for shows none in the list either."""
-    hours, shares = result["hours"], result["shares"]
+    """HRP-862: what the list page shows of a computed coverage. Hours,
+    shares and counts only - no money and nobody's name: one summary is
+    stored for every reader of the list, whatever each of them may see on
+    the process. Rounded, so the same breakdown always compares equal to
+    what is stored. ``automated_share`` has the denominator of every other
+    share here, the estimated hours, and follows the same gate: a breakdown
+    the process page shows no percentages for shows none in the list either.
+
+    HRP-1280: ``steps`` and ``open``, the process screen's To finish as
+    counts - steps that need people, a checker, an instruction, and the AI
+    roles that wait for a bot (none on a demo, HRP-1201). A step put in an
+    AI lane by hand that no AI role matches yet waits for a role, not for
+    people: one bot each - on a demo, for people. The frontend's
+    ``process-lanes.ts::toFinish`` is the same rule; change both."""
+    hours, shares, rows = result["hours"], result["shares"], result["steps"]
+    candidates = set(result["candidate_step_ids"])
+    # The AI roles of the steps an agent produces work on, no bot named yet.
+    waiting = {
+        r["agent"]["pack_id"]
+        for r in rows
+        if r["verdict"] == "agent"
+        and r["mode"] in CANDIDATE_MODES
+        and r["agent"]["agent_id"] is None
+    }
+    # On a demo nobody waits on a bot (HRP-1201): such a step stays with
+    # people, whose open item it already is (``todo``).
+    awaiting_role = {
+        r["step_id"]
+        for r in rows
+        if r["mode_manual"]
+        and r["mode"] in CANDIDATE_MODES
+        and not r["executors"]
+        and r["agent"] is None
+        and result["agent_required"]
+    }
     return {
         "hours": {key: round(value, 2) for key, value in hours.items()},
         "shares": shares and {key: round(value, 2) for key, value in shares.items()},
@@ -1299,6 +1354,25 @@ def summary_of(result: dict[str, Any]) -> dict[str, Any]:
             if shares is None
             else round(hours["automated"] * 100 / hours["total"], 2)
         ),
+        "steps": len(rows),
+        "open": {
+            "people": sum(
+                r["todo"] in ("no_owner", "unassigned")
+                and r["step_id"] not in awaiting_role
+                for r in rows
+            ),
+            "checkers": sum(r["needs_accountable"] for r in rows),
+            "bots": (
+                len(waiting) + len(awaiting_role) if result["agent_required"] else 0
+            ),
+            # A step the company gave to a person needs no bot instruction.
+            "instructions": sum(
+                r["verdict"] == "agent"
+                and r["step_id"] in candidates
+                and r["skill_status"] != "ready"
+                for r in rows
+            ),
+        },
     }
 
 
@@ -1310,7 +1384,7 @@ async def remember_summary(
 ) -> bool:
     """Store ``summary_of(result)`` on the container, for the list; True when
     it was written. The one writer: the coverage read calls it, ``gaps``
-    - the same computation, for the To do tab and the hire guard - does not.
+    - the same computation, for the open items and the hire guard - does not.
 
     Written only when the figures changed, and without moving ``updated_at``:
     the list is ordered by it, and a figure recomputed on somebody's read is
@@ -1462,15 +1536,19 @@ def redact_people(
 
 
 def gap_kind(row: dict[str, Any], *, agent_required: bool = True) -> str | None:
-    """Which To do section a coverage row belongs to, or None when it
-    belongs to none (§5.10). ``agent_required=False`` (the demo sandbox,
-    HRP-1201) closes an agent's step on its skill file alone: a visitor has
-    no agent of their own to register, and the step must not wait on one.
-    HRP-1198: a step people do stays until the company names who does it -
-    a match is not an assignment."""
+    """Which open item a coverage row is, or None when it is none (§5.10).
+    ``agent_required=False`` (the demo sandbox, HRP-1201) closes an agent's
+    step on its skill file alone: a visitor has no agent of their own to
+    register, and the step must not wait on one. HRP-1198: a step people do
+    stays until the company names who does it - a match is not an
+    assignment. HRP-1280: so does every step whose hours are people's (the
+    ``stays`` bucket) - out of scope, or kept with people by its mode while
+    an AI role still matches it."""
     if row["verdict"] == "gap":
         return "no_owner"
-    if row["verdict"] == "human" and not row["executors"]:
+    if not row["executors"] and (
+        row["verdict"] in ("human", "out_of_scope") or bucket_of(row) == "stays"
+    ):
         return "unassigned"
     # The mode has to agree, not only the pack match: a tenant may add any
     # catalog code to its own agent, including a judgement or a boundary

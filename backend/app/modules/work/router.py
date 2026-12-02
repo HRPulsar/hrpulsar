@@ -497,7 +497,8 @@ async def generate_step_skill(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.edit_step),
 ):
-    """Queued (W6, §5.12): the row comes back ``generating`` and the
+    """Create the step's bot instruction (``SKILL.md``) for the AI role on
+    it. Queued (W6, §5.12): the row comes back ``generating`` and the
     screen polls ``GET`` until it is ready. Prechecked before the row is
     claimed, so a tenant without credits is refused rather than left with
     a row that blocks the button for three minutes."""
@@ -515,8 +516,8 @@ async def generate_step_skill(
     from app.modules.work.tasks import generate_step_skill as task
 
     try:
-        # HRP-547 hold for the minute the worker takes (§5.11): the To do
-        # tab queues a whole section at once, and without a hold every one
+        # HRP-547 hold for the minute the worker takes (§5.11): To finish
+        # queues a whole batch at once, and without a hold every one
         # of those requests would pass the same balance check before the
         # first worker deducted anything - a tenant with credit for one
         # skill could queue twelve and end up overdrawn.
@@ -578,6 +579,7 @@ async def get_step_skill(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.read_step),
 ):
+    """The step's bot instruction and where its generation stands."""
     return await service.get_step_skill(db, actor.tenant_id, step_id)
 
 
@@ -587,8 +589,9 @@ async def download_step_skill(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.read_step),
 ):
-    """The same text as a file. The name is fixed ASCII (the Agent Skills
-    format wants ``SKILL.md``), so no RFC 5987 encoding is needed."""
+    """The step's bot instruction as a file. The name is fixed ASCII (the
+    Agent Skills format wants ``SKILL.md``), so no RFC 5987 encoding is
+    needed."""
     skill = await service.get_step_skill(db, actor.tenant_id, step_id)
     if skill.content is None:
         raise AppError("work_skill_not_found", 404)
@@ -605,10 +608,11 @@ async def download_agent_bundle(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.read_container),
 ):
-    """HRP-866: every ready ``SKILL.md`` of the steps an agent takes plus a
-    README naming the agent types and the order of actions, as one zip.
-    Whoever reads the container downloads a single skill, so they download
-    the set; a read - nothing is generated and nothing is billed."""
+    """HRP-866: every ready bot instruction (``SKILL.md``) of the steps AI
+    takes, plus a README naming the AI roles and the order of actions, as
+    one zip. Whoever reads the container downloads a single bot instruction,
+    so they download the set; a read - nothing is generated and nothing is
+    billed."""
     return Response(
         content=await bundle.build(db, actor.tenant_id, container_id),
         media_type="application/zip",
@@ -748,8 +752,8 @@ async def apply_session(
     force: bool = Query(
         False,
         description=(
-            "Replace steps that carry a generated skill or the tenant's own "
-            "edits; without it such a container answers 409."
+            "Replace steps that carry a generated bot instruction or the "
+            "tenant's own edits; without it such a container answers 409."
         ),
     ),
     db: AsyncSession = Depends(get_db),

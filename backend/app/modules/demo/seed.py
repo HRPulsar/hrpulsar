@@ -2330,6 +2330,7 @@ async def _seed_work(
                 position=position,
                 title=step_spec["title"],
                 description=step_spec["description"],
+                phase=step_spec["phase"],
                 responsibility=step_spec["responsibility"],
                 hours_per_run=Decimal(str(step_spec["hours_per_run"])),
                 runs_per_year=step_spec["runs_per_year"],

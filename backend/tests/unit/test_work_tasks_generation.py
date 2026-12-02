@@ -705,6 +705,17 @@ class TestContentLanguage:
         assert tasks._in_content_language([], "en")
         assert tasks._in_content_language(_titled("2026"), "ru")
 
+    def test_a_phase_answers_to_the_language_too(self):
+        """HRP-1280: a phase is written text like a title - a Russian one on
+        an English breakdown is the leak this check is for."""
+        steps = [
+            {"title": "Intake of the invoice", "phase": _RU_INTAKE},
+            {"title": "Approval by the CFO", "phase": "Approval"},
+        ]
+        assert not tasks._in_content_language(steps, "en")
+        translated = [{**step, "phase": "Intake"} for step in steps]
+        assert tasks._in_content_language(translated, "en")
+
     def test_a_quoted_name_passes_an_untranslated_step_does_not(self):
         """Review of HRP-1239: a breakdown has few descriptions, so one
         sentence naming a Russian document is most of their letters; and a

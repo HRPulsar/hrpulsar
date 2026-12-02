@@ -1,11 +1,9 @@
 "use client";
 
-// HRP-864: what a coverage row lets the reader follow - a person's name to
-// the employee card, a step title in a summary bucket to the step's row, an
-// agent type to what an agent of that type does, a handed-over gap to its
+// HRP-864: what a step lets the reader follow - a person's name to the
+// employee card, an AI role to what it does, a step handed to hiring to its
 // vacancy (HRP-801).
 
-import type { ReactNode } from "react";
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { EmployeeName } from "@/components/employees/employee-name";
@@ -17,24 +15,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-
-// A character no name or label contains, to find where a sentence puts it.
-const MARK = "";
-
-/** A translated sentence with a node where its argument goes. The messages
- * keep their plain `{name}` / `{pack}` argument - their wording is not this
- * component's to change - so the node lands where the marker does, in any
- * locale's word order. */
-export function around(sentence: (arg: string) => string, node: ReactNode): ReactNode {
-  const [before, after = ""] = sentence(MARK).split(MARK);
-  return (
-    <>
-      {before}
-      {node}
-      {after}
-    </>
-  );
-}
 
 /** A person's name as a link to the employee card where the reader may open
  * it (HRP-829 REDO, `EmployeeName`) - a colleague outside the reader's HR
@@ -95,29 +75,7 @@ export function MorePeople({
   );
 }
 
-export const stepRowId = (stepId: string) => `coverage-step-${stepId}`;
-
-/** A step title in a summary bucket: scrolls to the step's row on the same
- * tab and focuses it, so the row is marked until the reader moves on. No
- * routing and no hash left in the URL. */
-export function StepJump({ stepId, children, testId }: { stepId: string; children: ReactNode; testId: string }) {
-  return (
-    <button
-      type="button"
-      className="block w-full truncate text-left underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none"
-      onClick={() => {
-        const row = document.getElementById(stepRowId(stepId));
-        row?.scrollIntoView({ behavior: "smooth", block: "center" });
-        row?.focus({ preventScroll: true });
-      }}
-      data-testid={testId}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** An agent type's label; a click says what an agent of this type does. A
+/** An AI role's label; a click says what the role does. A
  * pack the interface catalog does not describe - the tenant's own - is plain
  * text: no description, no popover, never a raw message path. */
 export function PackChip({ code, label, testId }: { code: string | null; label: string; testId: string }) {

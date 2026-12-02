@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { API_BASE, registerUser, setAuthTokens } from "./helpers";
+import { API_BASE, openCoverageStep, registerUser, setAuthTokens } from "./helpers";
 
 /** The generation is one live LLM call (30 credits); opt in locally with
  * E2E_LLM=1 against a backend that has a key. CI runs the negative case and
@@ -64,26 +64,32 @@ test.describe("Coverage — agent skill", () => {
     await setAuthTokens(page, accessToken, refreshToken);
     await page.goto(`/coverage/${containerId}`);
     await expect(page.getByTestId("coverage-detail")).toBeVisible({ timeout: 10000 });
-    await page.getByTestId("coverage-tab-coverage").click();
+    await page.getByTestId("coverage-tab-map").click();
     await expect(page.getByTestId("coverage-match-list")).toBeVisible({ timeout: 10000 });
   });
 
   test("Get the skill only where an agent can perform the step", async ({ page }) => {
-    await expect(page.getByTestId(`coverage-verdict-${agentStepId}`)).toHaveAttribute(
+    await expect(page.getByTestId(`coverage-match-row-${agentStepId}`)).toHaveAttribute(
       "data-verdict",
       "agent",
     );
+    await openCoverageStep(page, agentStepId);
     await expect(page.getByTestId(`coverage-btn-get-skill-${agentStepId}`)).toBeVisible();
     await expect(page.getByTestId(`coverage-skill-status-${agentStepId}`)).toHaveAttribute(
       "data-status",
       "none",
     );
-    // Blocked by judgement: no button, the catalog says no agent performs it.
-    await expect(page.getByTestId(`coverage-mode-${blockedStepId}`)).toBeVisible();
+    // Blocked by judgement: People do it, no button - no AI role performs it.
+    await expect(page.getByTestId(`coverage-match-row-${blockedStepId}`)).toHaveAttribute(
+      "data-lane",
+      "people",
+    );
+    await openCoverageStep(page, blockedStepId);
     await expect(page.getByTestId(`coverage-btn-get-skill-${blockedStepId}`)).toHaveCount(0);
   });
 
   test("Get the skill asks first; Cancel starts nothing (HRP-960)", async ({ page }) => {
+    await openCoverageStep(page, agentStepId);
     await page.getByTestId(`coverage-btn-get-skill-${agentStepId}`).click();
     await expect(page.getByTestId("coverage-skill-confirm-btn-confirm")).toBeVisible();
     await expect(page.getByTestId("coverage-modal-skill")).toHaveCount(0);
@@ -98,6 +104,7 @@ test.describe("Coverage — agent skill", () => {
 
   test("live: generate, preview and download SKILL.md", async ({ page }) => {
     test.skip(!LIVE_LLM, "needs a live model: run with E2E_LLM=1");
+    await openCoverageStep(page, agentStepId);
     await page.getByTestId(`coverage-btn-get-skill-${agentStepId}`).click();
     // HRP-960: the generation is a charge - it starts once confirmed.
     await page.getByTestId("coverage-skill-confirm-btn-confirm").click();

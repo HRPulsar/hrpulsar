@@ -1,48 +1,51 @@
 "use client";
 
-// HRP-756: one work container — a process or a project — with its
-// breakdown into steps (Steps tab) and, per step, who covers it (Coverage
-// tab, HRP-760) and what nobody covers yet (Gaps tab, HRP-759).
+// HRP-756: one work container - a process or a project. HRP-1280: the
+// answer first (people's time before and after AI, and what is left To
+// finish), then the steps as a Map (default) or a Table with one step panel,
+// and the Steps tab to edit them. The To do tab and the "What's next" popup
+// are folded into To finish; an old `?tab=gaps` link opens the Map.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, ChevronUp, Signpost, Sparkles } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LoadErrorState } from "@/components/load-error-state";
 import { useSectionTab } from "@/components/section-tabs";
+import { AgentGuide } from "@/components/coverage/agent-guide";
 import { ContainerActions } from "@/components/coverage/container-actions";
-import { CoverageTab } from "@/components/coverage/coverage-tab";
-import { GapsTab } from "@/components/coverage/gaps-tab";
+import { ProcessView, useCoverage } from "@/components/coverage/coverage-tab";
 import { generationErrorText } from "@/components/coverage/generation-errors";
 import { GenerationProgress } from "@/components/coverage/generation-progress";
+import { ProcessHours } from "@/components/coverage/process-hours";
+import { type TodoContext, toFinish } from "@/components/coverage/process-lanes";
+import { SkillDialog } from "@/components/coverage/skill-dialog";
+import { usePackLabel } from "@/components/coverage/step-meta";
 import { StepsEditor } from "@/components/coverage/steps-editor";
+import { ToFinish } from "@/components/coverage/to-finish";
 import { useSkillWatch } from "@/components/coverage/use-skill-watch";
-import {
-  WhatNextDialog,
-  markWhatNextShown,
-  whatNextShown,
-  whenDemoIsClear,
-} from "@/components/coverage/what-next-dialog";
 import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
 import { BADGE_COLOR } from "@/lib/badge-tones";
-import { trimLongText } from "@/lib/long-text";
 import { newClientId } from "@/lib/utils";
-import { EECreditCostBadge } from "@/lib/ee-hooks";
 import { ApiError } from "@/lib/api";
 import {
   APPLY_WOULD_DISCARD,
-  type Coverage,
+  type CoverageStep,
   DECOMPOSITION_ACTION,
   type DecompositionSession,
   type Primitive,
+  TODO_KEYS,
+  type TodoKey,
   type WorkContainer,
   type WorkStep,
   isSessionRunning,
@@ -57,8 +60,8 @@ const STATUS_COLOR: Record<WorkContainer["status"], string> = {
   archived: BADGE_COLOR.neutral,
 };
 
-/** The first one is what a bare address opens. */
-const TABS = ["coverage", "steps", "gaps"] as const;
+/** The first one is what a bare address - or an old `?tab=` - opens. */
+const TABS = ["map", "table", "steps"] as const;
 
 export default function ContainerPage() {
   const { id } = useParams<{ id: string }>();
@@ -68,84 +71,71 @@ export default function ContainerPage() {
   return <ContainerView key={id} id={id} />;
 }
 
+/** Writes one query parameter without a round trip to the server. */
+function setParam(name: string, value: string | null) {
+  const params = new URLSearchParams(window.location.search);
+  if (value === null) params.delete(name);
+  else params.set(name, value);
+  const query = params.toString();
+  window.history.replaceState(null, "", query ? `?${query}` : window.location.pathname);
+}
+
 function ContainerView({ id }: { id: string }) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
   const router = useRouter();
-  // The open tab rides in `?tab=`, as on the section lists, so a link can
-  // open one: the demo route's "Go" leads to To do (HRP-1234).
+  const searchParams = useSearchParams();
   const tab = useSectionTab(TABS);
   // HRP-830: a hire need drafts a vacancy - `manage` on recruitment.
   const canRunHiring = usePermissions().canManageSection("recruitment");
-  // HRP-1192: one poll for the skills being written, whichever tab is open.
+  // HRP-1192: one poll for the bot instructions being written.
   const skillWatch = useSkillWatch();
+  const isDemo = !!useAuth().user?.tenant_is_demo;
+  const packLabel = usePackLabel();
+  const { cost: generationCost } = useCostConfirmation(DECOMPOSITION_ACTION);
 
   const [container, setContainer] = useState<WorkContainer | null>(null);
   const [steps, setSteps] = useState<WorkStep[]>([]);
   const [primitives, setPrimitives] = useState<Primitive[]>([]);
   const [session, setSession] = useState<DecompositionSession | null>(null);
   const [failed, setFailed] = useState(false);
-  // HRP-853: a 404 - hidden by the access rules or deleted - is "not found",
-  // not a failure worth a retry.
+  // HRP-853: a 404 - hidden by the access rules or deleted - is "not found".
   const [notFound, setNotFound] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [confirmGenerate, setConfirmGenerate] = useState(false);
   // M3: the apply came back 409 - the draft would throw away steps that
-  // carry a generated skill or the company's edits.
+  // carry a generated instruction or the company's edits.
   const [confirmForceApply, setConfirmForceApply] = useState(false);
-  // The Coverage tab is mounted by default and loads /coverage once: an
-  // apply replaces the steps under it, so remount it to refetch.
-  const [appliedCount, setAppliedCount] = useState(0);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [hoursOpen, setHoursOpen] = useState(false);
+  const [guideSkill, setGuideSkill] = useState<CoverageStep | null>(null);
   // One key per session: a retried Apply must not create the steps twice.
   const applyKeys = useRef<Map<string, string>>(new Map());
   // W6 (§5.5): the first generation applies itself, once per session.
   const autoApplied = useRef<string | null>(null);
-  // HRP-1205: "What's next" reads what the Coverage tab last loaded. In a
-  // demo sandbox it also opens by itself, once per process, when a breakdown
-  // finishes in front of the visitor: a run seen in flight on this page,
-  // then applied, then its coverage computed - never on opening a process
-  // that was broken down before.
-  const isDemo = !!useAuth().user?.tenant_is_demo;
-  const [coverage, setCoverage] = useState<Coverage | null>(null);
-  const [whatNextOpen, setWhatNextOpen] = useState(false);
-  const [whatNextDue, setWhatNextDue] = useState(false);
-  const runSeen = useRef(false);
-  const finishedLive = useRef(false);
-  // HRP-1206: "To do (N)" - the rows the tab lists, known on opening the page
-  // from the coverage the Coverage tab loads, then from every load of the tab
-  // itself after an action there. Null until either arrives.
-  const [todoCount, setTodoCount] = useState<number | null>(null);
-  const onCoverage = useCallback(
-    (fresh: Coverage) => {
-      setCoverage(fresh);
-      setTodoCount(fresh.steps.filter((s) => s.todo).length);
-      if (!finishedLive.current || fresh.mapping_pending) return;
-      finishedLive.current = false;
-      if (isDemo && !whatNextShown(id)) setWhatNextDue(true);
+
+  const { coverage, failed: coverageFailed, load: reloadCoverage, refining } = useCoverage(id, skillWatch);
+
+  // HRP-1280: which To finish item lights its steps, and which step's panel
+  // is open - both in the address, so a link (the list's Next) opens them.
+  const [focus, setFocusState] = useState<TodoKey | null>(() => {
+    const asked = searchParams.get("focus");
+    return TODO_KEYS.includes(asked as TodoKey) ? (asked as TodoKey) : null;
+  });
+  const [selected, setSelectedState] = useState<string | null>(() => searchParams.get("step"));
+  const setFocus = useCallback(
+    (key: TodoKey | null) => {
+      setFocusState(key);
+      setParam("focus", key);
+      // To finish points at the steps: from the Steps tab, go to the map.
+      if (key && tab === "steps") setParam("tab", "map");
     },
-    [id, isDemo],
+    [tab],
   );
-  // The Coverage tab is unmounted while another tab is open: what changes
-  // there (steps edited, people confirmed on To do) reaches the count and
-  // "What's next" only through a fetch of its own.
-  const refreshCoverage = useCallback(
-    () => workApi.getCoverage(id).then(onCoverage).catch(() => undefined),
-    [id, onCoverage],
-  );
-  // Opened straight on another tab (`?tab=`), so is the page itself: the
-  // Coverage tab has not loaded the count and "What's next" for it.
-  const openedOn = useRef(tab);
-  useEffect(() => {
-    if (openedOn.current !== TABS[0]) void refreshCoverage();
-  }, [refreshCoverage]);
-  useEffect(() => {
-    if (!whatNextDue) return;
-    return whenDemoIsClear(() => {
-      markWhatNextShown(id);
-      setWhatNextDue(false);
-      setWhatNextOpen(true);
-    });
-  }, [whatNextDue, id]);
+  const setSelected = useCallback((stepId: string | null) => {
+    setSelectedState(stepId);
+    setParam("step", stepId);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -177,9 +167,6 @@ function ContainerView({ id }: { id: string }) {
   const sessionId = session?.id;
   const sessionStatus = session?.status;
   useEffect(() => {
-    if (isSessionRunning(session)) runSeen.current = true;
-  }, [session]);
-  useEffect(() => {
     if (!sessionId || !sessionStatus || !["pending", "running"].includes(sessionStatus)) {
       return;
     }
@@ -203,33 +190,29 @@ function ContainerView({ id }: { id: string }) {
   // HRP-810: the process says what this caller may do with it.
   const access = container?.my_access ?? "read";
   const canEdit = access !== "read" && container?.status !== "archived";
-  const canAccept = canEdit;
-  // The agent registry and the hire handoff stay with the section's roles.
+  // The bot registry and the hire handoff stay with the section's roles.
   const canManageSection = access === "manage";
 
   // §5.5: on the first generation there is nothing to replace, so the
-  // Apply gate is a question with one answer. It applies itself and the
-  // reader lands on Coverage with a number instead of on "9 steps
-  // drafted". The gate survives only on a regeneration, where the
-  // existing steps are about to be overwritten.
+  // Apply gate is a question with one answer: it applies itself. The gate
+  // survives only on a regeneration, where the steps are about to go.
   const readyId = session?.status === "ready" ? session.id : null;
   useEffect(() => {
     if (readyId === null) return;
     // Decided once, when the run becomes ready - not re-evaluated as the
-    // step list changes. Otherwise deleting the last remaining step while
-    // a draft sits unapplied would apply that draft behind the user.
+    // step list changes, or deleting the last step would apply a draft
+    // behind the user.
     if (autoApplied.current === readyId) return;
     autoApplied.current = readyId;
     if (steps.length > 0 || !canEdit) return;
     void applyGeneration();
-    // ``applyGeneration`` is a hoisted declaration below, re-created on
-    // every render; listing it would re-run the effect for no reason, and
-    // the ref above already makes this fire once per session.
+    // ``applyGeneration`` is re-created on every render; the ref above
+    // already makes this fire once per session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readyId, steps.length, canEdit]);
 
   async function generate() {
-    setConfirmReplace(false);
+    setConfirmGenerate(false);
     setBusy(true);
     try {
       setSession(await workApi.startDecomposition(id));
@@ -238,6 +221,13 @@ function ContainerView({ id }: { id: string }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Asks first when steps would be replaced or the run costs credits -
+   * the price is said there and nowhere else on the screen. */
+  function askToGenerate() {
+    if (steps.length > 0 || generationCost !== null) setConfirmGenerate(true);
+    else void generate();
   }
 
   async function applyGeneration(force = false) {
@@ -258,8 +248,8 @@ function ContainerView({ id }: { id: string }) {
       setContainer(c);
       setSteps(s);
       setSession(latest);
-      finishedLive.current = runSeen.current;
-      setAppliedCount((n) => n + 1);
+      setSelected(null);
+      void reloadCoverage();
       setConfirmForceApply(false);
       toast.success(t("appliedToast", { count: s.length }));
     } catch (err) {
@@ -286,6 +276,18 @@ function ContainerView({ id }: { id: string }) {
       setBusy(false);
     }
   }
+
+  const ctx: TodoContext | null = useMemo(
+    () => coverage && { candidates: new Set(coverage.candidate_step_ids), botsRequired: !isDemo },
+    [coverage, isDemo],
+  );
+  const items = useMemo(() => (coverage && ctx ? toFinish(coverage.steps, ctx) : []), [coverage, ctx]);
+  // An item closed while it is lit lights nothing: the focus goes with it,
+  // in the address too, or every card would stay faded.
+  const activeFocus = items.find((i) => i.key === focus)?.stepIds.length ? focus : null;
+  useEffect(() => {
+    if (coverage && focus && !activeFocus) setFocus(null);
+  }, [coverage, focus, activeFocus, setFocus]);
 
   if (notFound) {
     return (
@@ -314,14 +316,98 @@ function ContainerView({ id }: { id: string }) {
   const showBanner =
     session !== null && ["pending", "running", "ready", "error"].includes(session.status);
   const draftedCount = session?.payload?.steps.length ?? 0;
+  const hasCoverage = !!coverage && coverage.steps.length > 0 && !!ctx;
+  const openItems = items.reduce((sum, i) => sum + i.stepIds.length, 0);
+  const readyInstructions = coverage?.steps.filter((s) => s.skill_status === "ready").length ?? 0;
+  // The instruction item's steps that can start now: one being written
+  // would be refused (409) and over-quote the total.
+  const instructionSteps = new Set(items.find((i) => i.key === "instructions")?.stepIds);
+  const pendingInstructions = (coverage?.steps ?? [])
+    .filter((s) => instructionSteps.has(s.step_id) && s.skill_status !== "generating")
+    .map((s) => s.step_id);
+  const owner = container.owner?.name;
+  const goal = container.goal?.trim() || container.description?.trim() || "";
+
+  const view = (kind: "map" | "table") =>
+    coverageFailed ? (
+      <LoadErrorState onRetry={reloadCoverage} testIdPrefix="coverage-coverage" />
+    ) : !coverage ? (
+      <div className="py-12 text-center text-muted-foreground">{tc("loading")}</div>
+    ) : !hasCoverage || !ctx ? (
+      <div className="rounded-lg border border-dashed p-8 text-center" data-testid="coverage-coverage-empty">
+        <p className="font-medium">{t("noStepsTitle")}</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {container.description
+            ? t(canEdit ? "coverageEmptyGenerate" : "coverageEmptyText")
+            : t("noStepsNoDescription")}
+        </p>
+      </div>
+    ) : (
+      <div className="space-y-4">
+        <ProcessView
+          view={kind}
+          containerId={id}
+          coverage={coverage}
+          ctx={ctx}
+          steps={steps}
+          primitives={primitives}
+          canEdit={canEdit}
+          canOpenHireNeed={canEdit && canManageSection && canRunHiring}
+          canRegisterAgent={canEdit && canManageSection}
+          focus={activeFocus}
+          openItems={openItems}
+          selected={selected}
+          onSelect={setSelected}
+          onStepsChanged={setSteps}
+          onReload={() => void reloadCoverage()}
+          hoursOpen={hoursOpen}
+          onHoursOpen={setHoursOpen}
+        />
+        <AgentGuide
+          steps={coverage.steps}
+          canEdit={canEdit}
+          canRegisterAgent={canEdit && canManageSection}
+          packLabel={packLabel}
+          onSkill={setGuideSkill}
+          onChanged={() => void reloadCoverage()}
+        />
+      </div>
+    );
 
   return (
     <div className="space-y-6" data-testid="coverage-detail">
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-semibold" data-testid="coverage-detail-title">
+      <div className="space-y-1.5">
+        <div className="flex items-start gap-3">
+          <h1 className="min-w-0 flex-1 text-2xl font-semibold tracking-tight" data-testid="coverage-detail-title">
             {container.title}
           </h1>
+          {/* HRP-1228: Edit, Access, Archive and Delete behind a kebab; HRP-1280:
+              a new breakdown too. */}
+          <ContainerActions
+            container={container}
+            testIdPrefix="coverage-btn"
+            disabled={busy}
+            onChanged={(updated) => (updated ? setContainer(updated) : void load())}
+            onDeleted={() => router.push("/coverage")}
+            onBusyChange={setBusy}
+            onRegenerate={canEdit && !showBanner && steps.length > 0 && container.description ? askToGenerate : undefined}
+          />
+        </div>
+        {/* The goal in one line, the rest behind a link. */}
+        <p className="flex items-baseline gap-2 text-sm text-muted-foreground" data-testid="coverage-detail-goal">
+          <span className="line-clamp-2 min-w-0 sm:line-clamp-1">{goal || "—"}</span>
+          {(container.description || container.goal) && (
+            <button
+              type="button"
+              className="shrink-0 whitespace-nowrap text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline"
+              onClick={() => setAboutOpen(true)}
+              data-testid="coverage-detail-description-toggle"
+            >
+              {t("fullDescription")}
+            </button>
+          )}
+        </p>
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <Badge variant="outline">{t(`type_${container.type}`)}</Badge>
           <Badge
             className={STATUS_COLOR[container.status]}
@@ -330,64 +416,28 @@ function ContainerView({ id }: { id: string }) {
           >
             {t(`status_${container.status}`)}
           </Badge>
-          {coverage?.steps.some((s) => s.in_scope) && (
-            // HRP-1182 (QA 20.11): filled, like the other buttons that matter.
-            <Button
-              size="sm"
-              onClick={() => void refreshCoverage().then(() => setWhatNextOpen(true))}
-              data-testid="coverage-btn-what-next"
+          {owner && <span>{t("metaOwner", { name: owner })}</span>}
+          {steps.length > 0 && <span>{t("metaSteps", { count: steps.length })}</span>}
+          {/* A draft keeps every step preliminary until it is accepted, and
+              accepting lives on the Steps tab: say where. */}
+          {container.status === "draft" && steps.length > 0 && canEdit && tab !== "steps" && (
+            <button
+              type="button"
+              className="text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300"
+              onClick={() => setParam("tab", "steps")}
+              data-testid="coverage-detail-accept-hint"
             >
-              <Signpost className="size-4" />
-              {t("whatNextButton")}
-            </Button>
+              {t("acceptStepsHint")}
+            </button>
           )}
-          {/* HRP-1228: Edit, Access, Archive and Delete, behind a kebab on
-              the right - as on a vacancy. */}
-          <div className="ml-auto">
-            <ContainerActions
-              container={container}
-              testIdPrefix="coverage-btn"
-              // A run in flight kept Archive and Delete off before, too.
-              disabled={busy}
-              onChanged={(updated) => (updated ? setContainer(updated) : void load())}
-              onDeleted={() => router.push("/coverage")}
-              onBusyChange={setBusy}
-            />
-          </div>
-        </div>
-        {/* HRP-1229: the goal and the description side by side, the goal
-            first, always both - an empty one reads a dash; a long one
-            folds, as on a vacancy. */}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <LongText
-            testId="coverage-detail-goal"
-            title={t("goalTitle")}
-            text={container.goal ?? ""}
-          />
-          <LongText
-            testId="coverage-detail-description"
-            title={t("fieldDescription")}
-            text={container.description ?? ""}
-          />
-        </div>
+        </p>
       </div>
 
-      {/* The run is about the whole container, not about one tab: the
-          button and the banner sit above them, so a generation started
-          from Coverage can be watched from Coverage. */}
-      {canEdit && !showBanner && container.description && (
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => (steps.length > 0 ? setConfirmReplace(true) : void generate())}
-            data-testid="coverage-btn-generate"
-          >
-            <Sparkles className="size-4" />
-            {steps.length > 0 ? t("regenerateSteps") : t("generateSteps")}
-            <EECreditCostBadge action={DECOMPOSITION_ACTION} />
-          </Button>
-        </div>
+      {canEdit && !showBanner && container.description && steps.length === 0 && (
+        <Button disabled={busy} onClick={askToGenerate} data-testid="coverage-btn-generate">
+          <Sparkles className="size-4" />
+          {t("generateSteps")}
+        </Button>
       )}
 
       {showBanner && session && (
@@ -404,84 +454,48 @@ function ContainerView({ id }: { id: string }) {
                   phase={session.phase === "classifying" ? 2 : 1}
                   phases={2}
                   startedAt={session.created_at}
-                  caption={t(
-                    session.phase === "classifying" ? "generatingClassifying" : "generating",
-                  )}
+                  caption={t(session.phase === "classifying" ? "generatingClassifying" : "generating")}
                   testId="coverage-generation-progress"
                 />
               )}
-              {session.status === "ready" && (
-                <span>{t("generationReady", { count: draftedCount })}</span>
-              )}
+              {session.status === "ready" && <span>{t("generationReady", { count: draftedCount })}</span>}
               {session.status === "error" && (
                 <span className="text-destructive" data-testid="coverage-banner-error">
-                  {generationErrorText(
-                    t,
-                    session.error_code,
-                    session.error_message,
-                    "generationFailed",
-                  )}
+                  {generationErrorText(t, session.error_code, session.error_message, "generationFailed")}
                 </span>
               )}
             </div>
-              {canEdit && (
-                <div className="flex gap-2">
-                  {session.status === "ready" && (
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void applyGeneration()}
-                      data-testid="coverage-btn-apply-generation"
-                    >
-                      {t("applyGeneration")}
-                    </Button>
-                  )}
-                  {session.status === "error" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={generate}
-                      data-testid="coverage-btn-retry-generation"
-                    >
-                      {t("tryAgain")}
-                    </Button>
-                  )}
-                  {session.status !== "error" && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={discardGeneration}
-                      data-testid="coverage-btn-discard-generation"
-                    >
-                      {t("discardGeneration")}
-                    </Button>
-                  )}
-                  {session.status === "error" && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={discardGeneration}
-                      data-testid="coverage-btn-dismiss-generation"
-                    >
-                      {t("dismiss")}
-                    </Button>
-                  )}
-                </div>
-              )}
+            {canEdit && (
+              <div className="flex gap-2">
+                {session.status === "ready" && (
+                  <Button size="sm" disabled={busy} onClick={() => void applyGeneration()} data-testid="coverage-btn-apply-generation">
+                    {t("applyGeneration")}
+                  </Button>
+                )}
+                {session.status === "error" && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={generate} data-testid="coverage-btn-retry-generation">
+                    {t("tryAgain")}
+                  </Button>
+                )}
+                {session.status !== "error" && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={discardGeneration} data-testid="coverage-btn-discard-generation">
+                    {t("discardGeneration")}
+                  </Button>
+                )}
+                {session.status === "error" && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={discardGeneration} data-testid="coverage-btn-dismiss-generation">
+                    {t("dismiss")}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* §5.13: the gate only survives on a regeneration, and that is
-              exactly where "what am I about to lose" needs an answer.
-              Titles side by side - two breakdowns of the same process
-              cannot be diffed line by line, the wording changes wholesale. */}
+              exactly where "what am I about to lose" needs an answer. */}
           {session.status === "ready" && steps.length > 0 && (
             <details className="group" data-testid="coverage-draft-preview">
-              {/* HRP-949 REDO: the chevron says the line opens, as on the
-                  step details (HRP-904). */}
-              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-sm text-primary underline-offset-4 hover:underline [&::-webkit-details-marker]:hidden">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-sm text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline [&::-webkit-details-marker]:hidden">
                 <ChevronRight
                   aria-hidden="true"
                   className="size-4 shrink-0 transition-transform group-open:rotate-90"
@@ -506,38 +520,62 @@ function ContainerView({ id }: { id: string }) {
         </div>
       )}
 
+      {refining && (
+        <div className="rounded-lg border bg-muted/40 p-3 text-sm" data-testid="coverage-mapping-pending">
+          {t("mappingPending")}
+        </div>
+      )}
+
+      {hasCoverage && coverage && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <ProcessHours
+            coverage={coverage}
+            onEditHours={
+              canEdit
+                ? () => {
+                    // The editor lives with the map and the table.
+                    if (tab === "steps") setParam("tab", "map");
+                    setHoursOpen(true);
+                  }
+                : undefined
+            }
+          />
+          <ToFinish
+            containerId={id}
+            items={items}
+            focus={activeFocus}
+            onFocus={setFocus}
+            readyInstructions={readyInstructions}
+            pendingInstructions={canEdit ? pendingInstructions : []}
+            onQueued={() => void reloadCoverage()}
+          />
+        </div>
+      )}
+
       <Tabs
         defaultValue={TABS[0]}
         value={tab}
         // The History API, not the router: all three tabs are on the page
         // already, and a switch must not wait for the server.
-        onValueChange={(next) => window.history.replaceState(null, "", `?tab=${next}`)}
+        onValueChange={(next) => setParam("tab", next)}
       >
         <TabsList>
-          <TabsTrigger value="coverage" data-testid="coverage-tab-coverage">
-            {t("tabCoverage")}
+          <TabsTrigger value="map" data-testid="coverage-tab-map">
+            {t("tabMap")}
+          </TabsTrigger>
+          <TabsTrigger value="table" data-testid="coverage-tab-table">
+            {t("tabTable")}
           </TabsTrigger>
           <TabsTrigger value="steps" data-testid="coverage-tab-steps">
             {t("tabStepsCount", { count: steps.length })}
           </TabsTrigger>
-          <TabsTrigger value="gaps" data-testid="coverage-tab-gaps" data-count={todoCount ?? undefined}>
-            {todoCount === null ? t("tabGaps") : t("tabGapsCount", { count: todoCount })}
-          </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="coverage" className="pt-4">
-          <CoverageTab
-            key={appliedCount}
-            containerId={id}
-            skillWatch={skillWatch}
-            steps={steps}
-            primitives={primitives}
-            canEdit={canEdit}
-            canOpenHireNeed={canEdit && canManageSection && canRunHiring}
-            canRegisterAgent={canEdit && canManageSection}
-            onStepsChanged={setSteps}
-            onCoverage={onCoverage}
-          />
+        <TabsContent value="map" className="pt-4">
+          {tab === "map" && view("map")}
+        </TabsContent>
+        <TabsContent value="table" className="pt-4">
+          {tab === "table" && view("table")}
         </TabsContent>
 
         <TabsContent value="steps" className="space-y-4 pt-4">
@@ -555,52 +593,70 @@ function ContainerView({ id }: { id: string }) {
             steps={steps}
             primitives={primitives}
             canEdit={canEdit}
-            canAccept={canAccept}
+            canAccept={canEdit}
             onStepsChange={(update) => {
               setSteps(update);
-              void refreshCoverage();
+              void reloadCoverage();
             }}
             onAccepted={() => {
               void load();
-              void refreshCoverage();
+              void reloadCoverage();
             }}
-          />
-        </TabsContent>
-
-        <TabsContent value="gaps" className="pt-4">
-          <GapsTab
-            key={appliedCount}
-            containerId={id}
-            skillWatch={skillWatch}
-            primitives={primitives}
-            canEdit={canEdit}
-            canOpenHireNeed={canEdit && canManageSection && canRunHiring}
-            canRegisterAgent={canEdit && canManageSection}
-            onStepsChanged={setSteps}
-            onLoaded={setTodoCount}
           />
         </TabsContent>
       </Tabs>
 
-      {whatNextOpen && coverage && (
-        <WhatNextDialog steps={coverage.steps} onClose={() => setWhatNextOpen(false)} />
+      {aboutOpen && (
+        <Dialog open onOpenChange={setAboutOpen}>
+          <DialogContent className="sm:max-w-2xl" data-testid="coverage-detail-about">
+            <DialogHeader>
+              <DialogTitle>{container.title}</DialogTitle>
+            </DialogHeader>
+            <div className="max-h-[70vh] space-y-4 overflow-y-auto text-sm">
+              <section data-testid="coverage-detail-about-goal">
+                <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide">{t("goalTitle")}</h2>
+                <p className="whitespace-pre-line break-words text-muted-foreground">{container.goal?.trim() || "—"}</p>
+              </section>
+              <section data-testid="coverage-detail-description">
+                <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide">{t("fieldDescription")}</h2>
+                <p className="whitespace-pre-line break-words text-muted-foreground">{container.description?.trim() || "—"}</p>
+              </section>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {guideSkill && (
+        <SkillDialog
+          key={guideSkill.step_id}
+          step={guideSkill}
+          canEdit={canEdit}
+          onClose={() => setGuideSkill(null)}
+          onChanged={() => void reloadCoverage()}
+        />
       )}
 
       <ConfirmDialog
-        open={confirmReplace}
-        onOpenChange={setConfirmReplace}
-        title={t("regenerateSteps")}
-        description={t("regenerateConfirm", { count: steps.length })}
+        open={confirmGenerate}
+        onOpenChange={setConfirmGenerate}
+        title={steps.length > 0 ? t("regenerateSteps") : t("generateSteps")}
+        description={[
+          steps.length > 0 ? t("regenerateConfirm", { count: steps.length }) : t("generateConfirm"),
+          generationCost !== null ? t("costNote", { cost: generationCost }) : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         onConfirm={generate}
         confirmLabel={t("generateSteps")}
         confirmVariant="default"
+        confirmTestId="coverage-generate-confirm"
       />
 
       <ConfirmDialog
         open={confirmForceApply}
         onOpenChange={setConfirmForceApply}
         title={t("applyForceTitle")}
-        description={t("applyForceText")}
+        description={t("applyForceInstructions")}
         onConfirm={() => void applyGeneration(true)}
         loading={busy}
         confirmLabel={t("applyGeneration")}
@@ -611,63 +667,7 @@ function ContainerView({ id }: { id: string }) {
   );
 }
 
-/** How many lines of a folded text show: a description pasted as a list is
- * short in characters and long on the screen. */
-const FOLDED_LINES = 4;
-
-/** A text of the process in its own card (HRP-1229): a long one shows its
- * beginning and unfolds - the vacancy's own limit and wording, plus a limit
- * on lines, since this text keeps its line breaks. An empty one reads a
- * dash, as an empty field of a vacancy. */
-function LongText({ testId, title, text }: { testId: string; title: string; text: string }) {
-  const t = useTranslations("coverage");
-  const [expanded, setExpanded] = useState(false);
-  const trimmed = trimLongText(text, expanded);
-  const lines = trimmed.visible.split("\n");
-  const tall = text.split("\n").length > FOLDED_LINES;
-  // Empty is judged on the trimmed text, and so is long: a goal of line
-  // breaks alone is a dash, with nothing to unfold.
-  const filled = !!text.trim();
-  const isLong = filled && (trimmed.isLong || tall);
-  const visible =
-    expanded || lines.length <= FOLDED_LINES
-      ? trimmed.visible
-      : `${lines.slice(0, FOLDED_LINES).join("\n")}…`;
-  return (
-    <div className="rounded-md bg-muted/50 p-3" data-testid={testId}>
-      <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide">{title}</h2>
-      {filled ? (
-        <>
-          <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{visible}</p>
-          {isLong && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              aria-expanded={expanded}
-              className="mt-2 inline-flex items-center gap-1 text-sm text-primary hover:underline"
-              data-testid={`${testId}-toggle`}
-            >
-              {expanded ? t("showLess") : t("showMore")}
-              {expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-            </button>
-          )}
-        </>
-      ) : (
-        <p className="text-sm italic text-muted-foreground/70">—</p>
-      )}
-    </div>
-  );
-}
-
-function DraftColumn({
-  title,
-  titles,
-  testId,
-}: {
-  title: string;
-  titles: string[];
-  testId: string;
-}) {
+function DraftColumn({ title, titles, testId }: { title: string; titles: string[]; testId: string }) {
   return (
     <div data-testid={testId}>
       <p className="text-xs font-medium text-muted-foreground">{title}</p>

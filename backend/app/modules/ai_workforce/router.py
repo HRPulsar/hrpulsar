@@ -69,8 +69,8 @@ async def list_packs(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Agent packs visible to the workspace: the built-in nine plus the
-    tenant's own. Reference data — readable under every role."""
+    """AI roles (agent packs) visible to the workspace: the built-in nine
+    plus the tenant's own. Reference data — readable under every role."""
     return await service.list_packs(db, current_user.tenant_id)
 
 
@@ -108,6 +108,8 @@ async def create_agent(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage),
 ):
+    """Register your bot - one the company already runs - under an AI role
+    (``pack_id``); the Coverage page's "I have a bot for this" writes it."""
     return await service.create_agent(
         db,
         current_user.tenant_id,
@@ -151,7 +153,7 @@ async def delete_agent(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage),
 ):
-    """Soft delete: deactivates the agent and revokes its open assignments."""
+    """Soft delete: deactivates the bot and revokes its open assignments."""
     return await service.delete_agent(
         db,
         current_user.tenant_id,

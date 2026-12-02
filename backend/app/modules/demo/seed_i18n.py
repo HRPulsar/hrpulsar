@@ -122,6 +122,9 @@ TRANSLATABLE_KEYS = frozenset(
         # HRP-746 — the work container's goal line, display copy beside
         # its title and description. No other fixture carries the key.
         "goal",
+        # HRP-1280 — the stage a work step belongs to, a group header on the
+        # process screen. No other fixture carries the key.
+        "phase",
         # HRP-1003 — the vacancy profile's competence card: its group and
         # subgroup, why it matters, how it shows, the indicators and the
         # interview questions with their answers (``seed_data_profiles``),
