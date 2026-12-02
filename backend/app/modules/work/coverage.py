@@ -63,7 +63,7 @@ from app.modules.primitives.models import (
     CompetencePrimitive,
     Primitive,
 )
-from app.modules.work import service
+from app.modules.work import fit_service, service
 from app.modules.work.models import (
     WorkContainer,
     WorkHireNeed,
@@ -711,7 +711,55 @@ def _match_agent(
     return None
 
 
-def _match_human(codes: set[str], people) -> list[dict[str, Any]]:
+def _fit_candidates(
+    steps: Sequence[tuple[WorkStep, Sequence[Primitive]]], people
+) -> dict[uuid.UUID, set[uuid.UUID]]:
+    """HRP-1278: per step, the assessed competences that grant someone one
+    of its cognitive codes - the pairs the match counts. ``compute`` adds,
+    for a reader who may start the run, the ones a hire need or a SKILL.md
+    of the step would draw from (``fit_service.pool``). A competence the
+    grade only expects confirms no code: a verdict on it changes no match,
+    and the picker's "expected" mark and the details read it as before."""
+    out: dict[uuid.UUID, set[uuid.UUID]] = {}
+    for step, primitives in steps:
+        cognitive = {p.code for p in primitives if count_toward_coverage(p)}
+        found = {
+            g["competence_id"]
+            for person in people
+            for g in person["grounds"]
+            if g["state"] == "assessed" and cognitive.intersection(g["codes"])
+        }
+        if found:
+            out[step.id] = found
+    return out
+
+
+def _counts(ground: Mapping[str, Any], unfit: set[uuid.UUID]) -> bool:
+    """HRP-1278: whether a ground stands for this step. Only an assessment
+    off the step's subject falls: an expectation confirms nothing either
+    way, and every reader sees it the same, whichever pairs were read."""
+    return ground["state"] != "assessed" or ground["competence_id"] not in unfit
+
+
+def _held(person: Mapping[str, Any], unfit: set[uuid.UUID]) -> dict[str, str]:
+    """HRP-1278: the person's codes for one step - what ``_human_layer``
+    resolved, less what only a competence off the step's subject confirmed.
+    The grounds carry every code the person holds, by the same cascade."""
+    if not unfit:
+        return person["codes"]
+    codes: dict[str, str] = {}
+    for g in person["grounds"]:
+        if not _counts(g, unfit):
+            continue
+        for code in g["codes"]:
+            if g["state"] == "assessed" or code not in codes:
+                codes[code] = g["state"]
+    return codes
+
+
+def _match_human(
+    codes: set[str], people, unfit: set[uuid.UUID] | None = None
+) -> list[dict[str, Any]]:
     """HRP-913: everyone who can take the step - every one of its codes
     confirmed by a completed assessment - in the order of ``people``, by
     name, which is the executor picker's order among full matches. A code
@@ -719,10 +767,13 @@ def _match_human(codes: set[str], people) -> list[dict[str, Any]]:
     27.11): such a step is a gap, as if no one held it. Each candidate
     carries ``score``, the mean of the assessed percents behind the step's
     codes; ``compute`` adds the load, ``redact_people`` cuts the list to
-    ``CANDIDATES_SHOWN``."""
+    ``CANDIDATES_SHOWN``. HRP-1278: an assessed competence in ``unfit`` is
+    off the step's subject - it confirms nothing here and is no ground."""
+    unfit = unfit or set()
     out = []
     for person in people:
-        if any(person["codes"].get(c) != "assessed" for c in codes):
+        held = _held(person, unfit)
+        if any(held.get(c) != "assessed" for c in codes):
             continue
         # HRP-871: the competences behind this step's codes, confirmed ones
         # first; a set is unordered, so the order is made here.
@@ -730,7 +781,7 @@ def _match_human(codes: set[str], people) -> list[dict[str, Any]]:
             (
                 {**g, "codes": [c for c in g["codes"] if c in codes]}
                 for g in person["grounds"]
-                if codes.intersection(g["codes"])
+                if codes.intersection(g["codes"]) and _counts(g, unfit)
             ),
             key=lambda g: (
                 g["state"] != "assessed",
@@ -786,11 +837,21 @@ async def step_people(
         .join(WorkStepPrimitive, WorkStepPrimitive.primitive_id == Primitive.id)
         .where(WorkStepPrimitive.step_id == step_id)
     )
-    cognitive = {p.code for p in rows.scalars() if count_toward_coverage(p)}
+    primitives = list(rows.scalars())
+    cognitive = {p.code for p in primitives if count_toward_coverage(p)}
     held: dict[uuid.UUID, dict[str, str]] = {}
     if cognitive:
         layer, _ = await _human_layer(db, tenant_id, cognitive)
-        held = {p["id"]: p["codes"] for p in layer}
+        # HRP-1278: the percent counts what the match counts.
+        verdicts = await fit_service.read_verdicts(
+            db,
+            tenant_id,
+            await get_container(db, tenant_id, step.container_id),
+            [step],
+            _fit_candidates([(step, primitives)], layer),
+        )
+        unfit = verdicts.unfit.get(step.id, set())
+        held = {p["id"]: _held(p, unfit) for p in layer}
 
     def seen(employee_id: uuid.UUID) -> bool:
         return visible is None or employee_id in visible
@@ -933,29 +994,58 @@ async def compute(
         )
 
     assignees = await _assignees(db, tenant_id, [s for s, _ in steps], executor_ids)
-    codes_of_person = {p["id"]: p["codes"] for p in people_layer}
+    person_of = {p["id"]: p for p in people_layer}
+    # HRP-1278: which competences are off each step's subject, and which
+    # pairs the model has yet to be asked about - the match's, and, for a
+    # reader who may start the run, the ones a hire need or a SKILL.md of
+    # the step would name. Not on a step people are assigned to: no hire
+    # need is opened for it, and its pairs would be paid for again on every
+    # rewrite of the process text; a SKILL.md made for one anyway reads its
+    # competences unjudged, with the prompt's subject rule as the guard. The pool never changes the match: an
+    # assessed competence is a match pair already, and one no one holds
+    # assessed confirms nothing either way (``_counts``).
+    fit_pairs = _fit_candidates(steps, people_layer)
+    if schedule_mapping and people:
+        extra = await fit_service.pool(
+            db,
+            tenant_id,
+            {
+                s.id: {p.code for p in ps if count_toward_coverage(p)}
+                for s, ps in steps
+                if not executor_ids[s.id]
+            },
+        )
+        for step_id, ids in extra.items():
+            fit_pairs.setdefault(step_id, set()).update(ids)
+    verdicts = await fit_service.read_verdicts(
+        db, tenant_id, container, [s for s, _ in steps], fit_pairs
+    )
 
     result_rows: list[dict[str, Any]] = []
     for step, primitives in steps:
         codes = {p.code for p in primitives}
         cognitive = [p.code for p in primitives if count_toward_coverage(p)]
         mode = effective_mode(step, primitives)
+        unfit = verdicts.unfit.get(step.id, set())
         accountable = assignees.get(step.accountable_employee_id)
         # HRP-809: the company's word outranks the match, an agent's
         # included; the agent stays on the row as what could take it.
         # HRP-1197: several people may do the step, each with what they
         # lack; ``human`` is the first of them by name. Without them it is
         # the only candidate of the match, if there is one (HRP-913).
+        # HRP-913: what no assessment confirms, as in the match; HRP-1278:
+        # what only a competence off the step's subject confirms, too.
+        held_by = {
+            e: _held(person_of[e], unfit) if e in person_of else {}
+            for e in executor_ids[step.id]
+        }
         executors = sorted(
             (
                 {
                     **assignees[e],
                     "label": "assigned",
-                    # HRP-913: what no assessment confirms, as in the match.
                     "missing_codes": [
-                        c
-                        for c in cognitive
-                        if codes_of_person.get(e, {}).get(c) != "assessed"
+                        c for c in cognitive if held_by[e].get(c) != "assessed"
                     ],
                 }
                 for e in executor_ids[step.id]
@@ -983,7 +1073,7 @@ async def compute(
                 # assignee's ``missing_codes``: a boundary code is why the
                 # step stays with people, not something an assessment holds.
                 # HRP-913: one candidate is named, several are listed.
-                matches = _match_human(set(cognitive), matchable)
+                matches = _match_human(set(cognitive), matchable, unfit)
                 human = _sole(matches)
                 verdict = "agent" if agent else "human" if matches else "gap"
         elif not codes and step.classified_at is None:
@@ -1136,6 +1226,20 @@ async def compute(
     mapping_pending = bool(unmapped) and await _schedule_mapping(
         tenant_id, unmapped, user_id
     )
+    # HRP-1278: the subject of each pair, asked once the codes are settled -
+    # a mapping in flight changes which competences the steps reach. The
+    # banner covers both runs: either one refines the same rows. Not on a
+    # demo: it makes no live model call (HRP-276), its mapping is seeded,
+    # and an unjudged pair counts as before.
+    fit_pending = (
+        schedule_mapping
+        and not unmapped
+        and bool(verdicts.unjudged)
+        and not (tenant is not None and tenant.is_demo)
+        and await fit_service.schedule(
+            tenant_id, container.id, verdicts.unjudged, user_id
+        )
+    )
 
     logger.info(
         "coverage computed: container=%s steps=%d people=%d agents=%d in %.0f ms",
@@ -1152,7 +1256,7 @@ async def compute(
         # By id (HRP-911): the tenant's own pack may share a built-in code.
         "packs": {p["id"]: {"title": p["title"], "own": p["own"]} for p in packs},
         "status": container.status,
-        "mapping_pending": mapping_pending,
+        "mapping_pending": mapping_pending or fit_pending,
         "candidate_step_ids": [r["step_id"] for r in candidates],
         "shares": shares,
         "hours": {

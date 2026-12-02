@@ -92,13 +92,15 @@ export function MatchGroundsDrawer({
                           {t("groundsCovers", { capabilities: ground.codes.map(capabilityLabel).join(", ") })}
                         </p>
                       </div>
-                      {/* Grey "No assessment", as the Talent Market drawer says it
-                          (HRP-871 REDO); short, so the title keeps the room. */}
+                      {/* Grey, short, so the title keeps the room (HRP-871 REDO).
+                          HRP-1278: says why it is there under a title that calls
+                          every capability assessed - the grade expects it, the
+                          match did not count it. */}
                       <Badge
                         variant="secondary"
                         className={`shrink-0 ${percent ? BADGE_COLOR.green : BADGE_COLOR.neutral}`}
                       >
-                        {percent ?? t("groundsNotAssessed")}
+                        {percent ?? t("groundsExpected")}
                       </Badge>
                     </li>
                   );

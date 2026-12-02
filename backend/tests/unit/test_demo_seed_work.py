@@ -333,8 +333,9 @@ async def test_the_demo_keeps_one_boundary_step_and_one_hire_gap(
     db: AsyncSession, tenant, user
 ):
     """What the module docstring promises: exactly one step out of scope,
-    exactly one ``hire`` gap, and the ``agency`` gap still in the ISO
-    project - each verdict shown once, where a visitor can find it."""
+    exactly one ``hire`` gap, and the ``agency`` gaps all in the ISO
+    project - the internal audit and, since HRP-1278 took the sellers off
+    them, the two audit stages."""
     await _seed(db, tenant, user)
     containers = (
         (
@@ -360,7 +361,56 @@ async def test_the_demo_keeps_one_boundary_step_and_one_hire_gap(
     title_of = {spec["key"]: spec["title"] for spec in WORK_CONTAINERS}
     assert out_of_scope == [title_of["customer_requests"]]
     assert gaps["hire"] == [title_of["customer_requests"]]
-    assert gaps["agency"] == [title_of["iso27001"]]
+    assert gaps["agency"] == [title_of["iso27001"]] * 3
+
+
+def test_the_unfit_verdicts_name_mapped_competences():
+    """A typo in a key would be silently dropped by the seeder - it writes
+    ``if key in ctx.competences`` - and a competence with no code of the
+    step's could never have been matched to it in the first place."""
+    for step in _all_steps():
+        for key in step.get("unfit", ()):
+            assert key in COMPETENCE_PRIMITIVES, (step["title"], key)
+            assert set(COMPETENCE_PRIMITIVES[key]) & set(step["primitives"]), (
+                step["title"],
+                key,
+            )
+
+
+@pytest.mark.asyncio
+async def test_no_seller_checks_the_figures(
+    db: AsyncSession, tenant, user, monkeypatch
+):
+    """HRP-1278 on the demo: a seller's product knowledge checks a
+    customer's case, not the month's figures - the reporting checks are
+    an agent's with no person behind it, and nothing asks a model."""
+    from app.modules.work import fit_service
+
+    # The suite-wide stub answers False whatever happens; this one would
+    # report a run, so not being awaited is the proof.
+    schedule = AsyncMock(return_value=True)
+    monkeypatch.setattr(fit_service, "schedule", schedule)
+    await _seed(db, tenant, user)
+    title = next(
+        s["title"] for s in WORK_CONTAINERS if s["key"] == "management_reporting"
+    )
+    container = (
+        await db.execute(
+            select(WorkContainer).where(
+                WorkContainer.tenant_id == tenant.id, WorkContainer.title == title
+            )
+        )
+    ).scalar_one()
+    report = await coverage_service.compute(
+        db, tenant.id, container.id, user_id=user.id
+    )
+    reconcile = next(
+        r for r in report["steps"] if r["title"].startswith("Reconcile the figures")
+    )
+    assert reconcile["verdict"] == "agent"
+    assert reconcile["candidates"] == []
+    schedule.assert_not_awaited()
+    assert report["mapping_pending"] is False
 
 
 def test_one_process_is_left_for_the_visitor_to_break_down():
@@ -531,3 +581,80 @@ async def test_the_applied_onboarding_preset_gives_a_working_coverage(
     assert [g["gap_label"] for g in no_owner] == ["hire"], gaps
     assert report["shares"] is not None
     assert report["shares"]["moves"] > 0 and report["shares"]["stays"] > 0
+
+
+@pytest.mark.asyncio
+async def test_the_preset_gap_hires_for_what_it_is_about(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1278: the route's hire need is opened on the preset's gap, and
+    it names only the competences about that decision - the preset carries
+    its "does not fit" verdicts, the demo asks no model for them."""
+    from app.modules.recruitment.models import VacancyCompetence
+    from app.modules.work.models import WorkStepCompetenceFit
+    from app.modules.work.schemas import HireNeedCreate
+
+    await _seed(db, tenant, user)
+    spec = next(s for s in WORK_CONTAINERS if s["key"] == "customer_onboarding")
+    container = (
+        await db.execute(
+            select(WorkContainer).where(
+                WorkContainer.tenant_id == tenant.id,
+                WorkContainer.title == spec["title"],
+            )
+        )
+    ).scalar_one()
+    sess = await work_service.create_session(db, tenant.id, user.id, container.id)
+    sess.status = "ready"
+    sess.payload = preset_breakdown(
+        {"description": container.description, "goal": container.goal}, "en"
+    )
+    await db.commit()
+    await work_service.apply_session(
+        db, tenant.id, sess.id, idempotency_key="demo-preset-fits"
+    )
+    gaps = await coverage_service.gaps(
+        db, tenant.id, container.id, user_id=user.id, schedule_mapping=False
+    )
+    (gap,) = [g for g in gaps if g["kind"] == "no_owner"]
+    authored = next(s for s in spec["preset_steps"] if s.get("unfit"))
+    stored = (
+        (
+            await db.execute(
+                select(WorkStepCompetenceFit).where(
+                    WorkStepCompetenceFit.step_id == gap["step_id"]
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(stored) == len(authored["unfit"])
+    assert not any(row.fits for row in stored)
+
+    need = await work_service.create_hire_need(
+        db,
+        tenant.id,
+        container.id,
+        HireNeedCreate(step_ids=[gap["step_id"]], internal_search_allowed=False),
+        user_id=user.id,
+    )
+    named = set(
+        (
+            await db.execute(
+                select(Competence.title)
+                .join(
+                    VacancyCompetence, VacancyCompetence.competence_id == Competence.id
+                )
+                # The demo's own: shared-library rows other tests leave in
+                # this database are read by every tenant, a hire need too.
+                .where(
+                    VacancyCompetence.vacancy_id == need.vacancy_id,
+                    Competence.tenant_id == tenant.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert named == {"Product Knowledge"}, named

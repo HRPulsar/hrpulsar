@@ -147,10 +147,11 @@ from app.modules.talent_market.models import (
     TalentCardRequirement,
     TalentCardSpecialization,
 )
-from app.modules.work import coverage
+from app.modules.work import coverage, fit_service
 from app.modules.work.models import (
     WorkContainer,
     WorkStep,
+    WorkStepCompetenceFit,
     WorkStepPrimitive,
 )
 
@@ -2350,6 +2351,21 @@ async def _seed_work(
                 )
                 for code in step_spec["primitives"]
                 if code in primitives
+            )
+            # HRP-1278: the demo calls no model, so the "not about this
+            # step" verdicts are authored; fresh, so nothing asks again.
+            db.add_all(
+                WorkStepCompetenceFit(
+                    tenant_id=tenant_id,
+                    step_id=step.id,
+                    competence_id=ctx.competences[key].id,
+                    fits=False,
+                    fingerprint=fit_service.fingerprint_of(
+                        container, step, ctx.competences[key]
+                    ),
+                )
+                for key in step_spec.get("unfit", ())
+                if key in ctx.competences
             )
         # HRP-862: the list column reads the summary stored on the
         # container, and nobody has opened a freshly seeded process yet -

@@ -29,9 +29,11 @@ the steps follow those descriptions:
   call on the strategy stay with the leadership. No step of it may be left
   open: at twelve runs a year every gap would read as ``agency``.
 * ``iso27001`` - an initiative, not a process: it runs once
-  (``runs_per_year=1``) and its unclosed step (the internal audit) falls to
-  ``agency`` through the §5.1 suggestion rather than a hand-set label. A
-  certification project is what a company of this size actually outsources.
+  (``runs_per_year=1``) and its unclosed steps - the internal audit and
+  the two audit stages, which nobody here is assessed for (HRP-1278) -
+  fall to ``agency`` through the §5.1 suggestion rather than a hand-set
+  label. A certification project is what a company of this size actually
+  outsources.
 * ``customer_onboarding`` - a process with a description and no steps
   (HRP-1176): what ``/coverage/new`` leaves behind before the first
   breakdown. The Coverage start route opens it, so the visitor runs
@@ -67,7 +69,21 @@ match names only people whose completed assessments confirm every
 capability of a step (HRP-913) - a grade expectation alone names nobody -
 so the people it names are the seeded assessments' (``seed_data_assessments``):
 Kate Highmore on the leadership's judgements, Hannah Adler on the written
-steps, the sellers on the rest, several of them side by side.
+steps, the sellers on the customer's requests, several of them side by side.
+
+A step's ``unfit`` (HRP-1278) is the other half of that match: the
+competences that grant one of its codes but are not about what the step is
+about - a seller's product knowledge checks a customer's case, not the
+month's figures. Live, a model decides it per (step, competence) pair; the
+demo calls none, so the "does not fit" verdicts are authored here and
+seeded fresh, and on a demo tenant a pair not named counts as fitting. The
+self-hosted seed lands on an ordinary tenant, where the first manager's
+read asks the model about the pairs not named here. The same verdicts pick
+the competences of a hire need and of a SKILL.md, so a gap step names every
+competence of its codes that is off its subject - the hire need opened on
+it then carries only what the decision is about. The preset's steps carry
+theirs as well, written as the visitor's breakdown lands
+(``work.service._demo_preset_fits``).
 
 Hours are the author's estimate for a company of this size, as in
 ``work/_examples.py``; the point is a believable ROI panel, not a
@@ -205,6 +221,7 @@ WORK_CONTAINERS: list[dict] = [
                     "taken from the call, the email or the chat into one record."
                 ),
                 "primitives": ["P1"],
+                "unfit": ["c-user-research"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 0.1,
@@ -315,6 +332,7 @@ WORK_CONTAINERS: list[dict] = [
                     "and what the precedent costs — and the call on the money."
                 ),
                 "primitives": ["P2", "P6"],
+                "unfit": ["c-hiring", "c-okrs", "c-roadmap", "c-web-perf"],
                 "responsibility": "formal",
                 "output_type": "external_change",
                 "hours_per_run": 0.5,
@@ -327,6 +345,7 @@ WORK_CONTAINERS: list[dict] = [
                     "closing checklist, so the data is ready for analysis."
                 ),
                 "primitives": ["P1", "P3"],
+                "unfit": ["c-user-research"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 0.1,
@@ -382,6 +401,7 @@ WORK_CONTAINERS: list[dict] = [
                     "out of the system it lives in."
                 ),
                 "primitives": ["P1"],
+                "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 6,
@@ -394,6 +414,7 @@ WORK_CONTAINERS: list[dict] = [
                     "add up, no empty or duplicated rows."
                 ),
                 "primitives": ["P2"],
+                "unfit": ["c-product-knowledge"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 4,
@@ -418,6 +439,7 @@ WORK_CONTAINERS: list[dict] = [
                     "each discrepancy resolved with its owner."
                 ),
                 "primitives": ["P2"],
+                "unfit": ["c-product-knowledge"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 6,
@@ -430,6 +452,7 @@ WORK_CONTAINERS: list[dict] = [
                     "computed the way its definition says."
                 ),
                 "primitives": ["P1"],
+                "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 4,
@@ -454,6 +477,7 @@ WORK_CONTAINERS: list[dict] = [
                     "figure that moved, until the explanation holds."
                 ),
                 "primitives": ["P4"],
+                "unfit": ["c-distributed", "c-postgres"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 4,
@@ -466,6 +490,7 @@ WORK_CONTAINERS: list[dict] = [
                     "what they know happened in the month."
                 ),
                 "primitives": ["P2"],
+                "unfit": ["c-product-knowledge"],
                 "responsibility": "formal",
                 "output_type": "draft",
                 "hours_per_run": 3,
@@ -568,6 +593,7 @@ WORK_CONTAINERS: list[dict] = [
                     "vendor list."
                 ),
                 "primitives": ["P1"],
+                "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 40,
@@ -580,6 +606,7 @@ WORK_CONTAINERS: list[dict] = [
                     "company actually does today, with the gaps written down."
                 ),
                 "primitives": ["P2"],
+                "unfit": ["c-product-knowledge"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 60,
@@ -592,6 +619,7 @@ WORK_CONTAINERS: list[dict] = [
                     "wording an auditor expects."
                 ),
                 "primitives": ["P5"],
+                "unfit": ["c-written"],
                 "responsibility": "formal",
                 "output_type": "draft",
                 "hours_per_run": 80,
@@ -616,6 +644,7 @@ WORK_CONTAINERS: list[dict] = [
                     "— the ones the analysis found missing."
                 ),
                 "primitives": ["P9"],
+                "unfit": ["c-design-systems", "c-react", "c-typescript"],
                 "responsibility": "none",
                 "output_type": "external_change",
                 "hours_per_run": 120,
@@ -641,6 +670,7 @@ WORK_CONTAINERS: list[dict] = [
                     "the requirement they prove."
                 ),
                 "primitives": ["P1", "P2"],
+                "unfit": ["c-product-knowledge", "c-sales-discovery"],
                 "responsibility": "none",
                 "output_type": "draft",
                 "hours_per_run": 48,
@@ -653,6 +683,13 @@ WORK_CONTAINERS: list[dict] = [
                     "whether each control really works."
                 ),
                 "primitives": ["P2", "P6"],
+                "unfit": [
+                    "c-hiring",
+                    "c-okrs",
+                    "c-product-knowledge",
+                    "c-roadmap",
+                    "c-web-perf",
+                ],
                 "responsibility": "formal",
                 "output_type": "draft",
                 "hours_per_run": 40,
@@ -677,6 +714,7 @@ WORK_CONTAINERS: list[dict] = [
                     "and evidence, and sent with the documents."
                 ),
                 "primitives": ["P1"],
+                "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "formal",
                 "output_type": "external_change",
                 "hours_per_run": 6,
@@ -689,6 +727,13 @@ WORK_CONTAINERS: list[dict] = [
                     "we have to explain rather than recite."
                 ),
                 "primitives": ["P7"],
+                "unfit": [
+                    "c-customer-discovery",
+                    "c-hiring",
+                    "c-objection-handling",
+                    "c-sales-discovery",
+                    "c-user-research",
+                ],
                 "responsibility": "regulatory",
                 "output_type": "external_change",
                 "hours_per_run": 16,
@@ -701,6 +746,13 @@ WORK_CONTAINERS: list[dict] = [
                     "controls and looking at how the work is done."
                 ),
                 "primitives": ["P7"],
+                "unfit": [
+                    "c-customer-discovery",
+                    "c-hiring",
+                    "c-objection-handling",
+                    "c-sales-discovery",
+                    "c-user-research",
+                ],
                 "responsibility": "regulatory",
                 "output_type": "external_change",
                 "hours_per_run": 24,
@@ -902,6 +954,7 @@ WORK_CONTAINERS: list[dict] = [
                     "or the launch is extended."
                 ),
                 "primitives": ["P2", "P6"],
+                "unfit": ["c-hiring", "c-okrs", "c-roadmap", "c-web-perf"],
                 "responsibility": "formal",
                 "output_type": "draft",
                 "hours_per_run": 0.5,

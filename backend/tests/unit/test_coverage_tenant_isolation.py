@@ -113,8 +113,6 @@ async def test_other_tenants_indicator_on_a_shared_competence_stays_hidden(
     from app.modules.competence.models import Indicator, SkillLevel
     from app.modules.work import skills
 
-    from tests.unit.test_coverage_matching import _primitive_ids
-
     shared = await _competence(db, None, ["P2"])
     other = await _other_tenant(db)
     level = SkillLevel(tenant_id=None, title=f"L {uuid.uuid4().hex[:6]}")
@@ -144,8 +142,7 @@ async def test_other_tenants_indicator_on_a_shared_competence_stays_hidden(
     )
     await db.commit()
 
-    ids = await _primitive_ids(db, ["P2"])
-    loaded = dict(await skills.load_indicators(db, tenant.id, [ids["P2"]]))
+    loaded = dict(await skills.load_indicators(db, tenant.id, None, ["P2"]))
     titles = loaded[shared.title]
     assert "Ours: reconciles every line" in titles
     assert "Origin: documented in the ledger" in titles

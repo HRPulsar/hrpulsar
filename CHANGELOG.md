@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-01
+
+### Fixed
+- Coverage: a person is matched to a step, and a hire need or a SKILL.md takes its competences, only by competences about what the step is about, so a developer with a passed API review is no longer offered to qualify sales leads (HRP-1278)
+
 ## [2.7.0] - 2026-11-28
 
 ### Added

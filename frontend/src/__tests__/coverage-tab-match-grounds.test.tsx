@@ -155,7 +155,8 @@ it("lists a competence only expected by the position after the assessed one, wit
   expect(byId("coverage-grounds-drawer-text")!.textContent).toBe(enMessages.coverage.groundsAssessedText);
   const row = byId("coverage-grounds-row-k-2")!;
   expect(row.getAttribute("data-state")).toBe("expected");
-  expect(row.textContent).toContain(enMessages.coverage.groundsNotAssessed);
+  // HRP-1278: not "No assessment" under a title saying every capability is assessed.
+  expect(row.textContent).toContain(enMessages.coverage.groundsExpected);
   expect(row.textContent).not.toContain("%");
 });
 

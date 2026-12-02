@@ -168,10 +168,28 @@ async def _competence(
     return comp
 
 
+# The ``assessment_statuses`` fixture's sequences. Statuses are global rows:
+# one made here first with a wrong sequence outlives the test - an
+# ``on_review`` at 6 once made ``on_review -> done`` impossible for every
+# later test of the session (test_demo_seed, HRP-1278).
+_STATUS_SEQUENCE = {
+    "draft": 0,
+    "sent": 1,
+    "in_progress": 2,
+    "on_review": 3,
+    "done": 6,
+    "cancelled": 99,
+}
+
+
 async def _ref(db, model, **kw):
     row = (await db.execute(select(model).filter_by(**kw))).scalars().first()
     if row is None:
-        extra = {"sequence": 6} if model is AssessmentStatus else {}
+        extra = (
+            {"sequence": _STATUS_SEQUENCE[kw["code"]]}
+            if model is AssessmentStatus
+            else {}
+        )
         row = model(**kw, title=kw["code"].title(), **extra)
         db.add(row)
         await db.commit()

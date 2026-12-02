@@ -1316,6 +1316,53 @@ async def latest_session(
     return rows.scalars().first()
 
 
+async def _demo_preset_fits(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    container: WorkContainer,
+    unfit: Sequence[tuple[WorkStep, Sequence[str]]],
+) -> None:
+    """HRP-1278: the "does not fit" verdicts the demo preset's steps carry
+    (``seed_data_work``), written as the breakdown lands. The demo calls no
+    model in the background, and the preset is the one breakdown whose
+    steps the seed knows. A demo sandbox only; its competences are found by
+    the titles the seed gave them."""
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None or not tenant.is_demo:
+        return
+    from app.modules.competence.models import Competence
+    from app.modules.demo.seed_data_competences import COMPETENCES
+    from app.modules.demo.seed_i18n import localize
+    from app.modules.work import fit_service
+    from app.modules.work.models import WorkStepCompetenceFit
+
+    title_of = {spec["key"]: spec["title"] for spec in localize(COMPETENCES)}
+    by_title = {
+        c.title: c
+        for c in (
+            await db.execute(
+                select(Competence).where(
+                    Competence.tenant_id == tenant_id,
+                    Competence.title.in_(list(title_of.values())),
+                )
+            )
+        ).scalars()
+    }
+    by_key = {k: by_title[t] for k, t in title_of.items() if t in by_title}
+    db.add_all(
+        WorkStepCompetenceFit(
+            tenant_id=tenant_id,
+            step_id=step.id,
+            competence_id=by_key[key].id,
+            fits=False,
+            fingerprint=fit_service.fingerprint_of(container, step, by_key[key]),
+        )
+        for step, keys in unfit
+        for key in dict.fromkeys(keys)
+        if key in by_key
+    )
+
+
 async def demo_preset(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1555,6 +1602,7 @@ async def materialise_session(
     primitives = {p.code: p for p in active.scalars().all()}
     await db.execute(delete(WorkStep).where(WorkStep.container_id == container.id))
     created: list[uuid.UUID] = []
+    unfit: list[tuple[WorkStep, list[str]]] = []
     for position, step in enumerate(steps, start=1):
         row = WorkStep(
             tenant_id=tenant_id,
@@ -1565,6 +1613,8 @@ async def materialise_session(
         )
         db.add(row)
         await db.flush()
+        if step.get("unfit"):
+            unfit.append((row, step["unfit"]))
         evidence = _evidence_of(step)
         db.add_all(
             WorkStepPrimitive(
@@ -1579,6 +1629,8 @@ async def materialise_session(
             if code in primitives
         )
         created.append(row.id)
+    if unfit:
+        await _demo_preset_fits(db, tenant_id, container, unfit)
     await _prune_hire_needs(db, tenant_id, container.id)
     container.source = "ai"
     container.status = "draft"
@@ -1648,8 +1700,6 @@ async def create_hire_need(
     to the draft vacancy, internal search on, and the screen says so."""
     from app.core.i18n import translate
     from app.modules.ai_settings import service as ai_settings_service
-    from app.modules.competence.models import Competence
-    from app.modules.primitives.models import CompetencePrimitive
     from app.modules.recruitment import vacancy_service
     from app.modules.recruitment.models import VacancyCompetence
     from app.modules.recruitment.schemas import VacancyCreate
@@ -1706,26 +1756,21 @@ async def create_hire_need(
     # Reverse mapping primitive → competence: the competences the tenant
     # reads (its own and the shared library's) that overlap the gap, largest
     # overlap first. None is a valid answer on a cold tenant - the vacancy
-    # still carries the text.
-    overlap: dict[uuid.UUID, tuple[int, str]] = {}
-    if codes:
-        rows = await db.execute(
-            select(CompetencePrimitive.competence_id, Competence.title)
-            .join(Competence, Competence.id == CompetencePrimitive.competence_id)
-            .join(Primitive, Primitive.id == CompetencePrimitive.primitive_id)
-            .where(
-                CompetencePrimitive.visible_to(tenant_id),
-                Competence.is_active.is_(True),
-                Competence.applicable_to != "agent",
-                Primitive.code.in_(codes),
-            )
-        )
-        for competence_id, competence_title in rows.all():
-            count, _ = overlap.get(competence_id, (0, competence_title))
-            overlap[competence_id] = (count + 1, competence_title)
-    top = sorted(overlap, key=lambda cid: (-overlap[cid][0], overlap[cid][1], cid))[
-        :HIRE_NEED_COMPETENCES
-    ]
+    # still carries the text. HRP-1278: a code carries no subject, so one
+    # judged off the subject of every step of the need it was judged for is
+    # left out, and one judged to fit comes first.
+    from app.modules.work import fit_service
+
+    found = await fit_service.mapped(db, tenant_id, codes)
+    top = fit_service.ranked(
+        found,
+        await fit_service.marks(
+            db,
+            tenant_id,
+            {g["step_id"]: set(g["required_codes"]) for g in gaps},
+            found,
+        ),
+    )[:HIRE_NEED_COMPETENCES]
 
     need = WorkHireNeed(
         tenant_id=tenant_id,

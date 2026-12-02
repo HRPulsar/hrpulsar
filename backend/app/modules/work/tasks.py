@@ -36,6 +36,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
 
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -1057,7 +1058,7 @@ async def _execute_skill_body(
         tenant_settings = await ai_settings_service.get_or_default(db, row.tenant_id)
         model = await ai_settings_service.get_effective_model_async(db, tenant_settings)
         indicators = await skills.load_indicators(
-            db, row.tenant_id, [p.id for p in primitives]
+            db, row.tenant_id, step.id, [p.code for p in primitives]
         )
         # The pack's skeleton and rules in the first block, the tenant's
         # directive and context after it: the first block is what the
@@ -1191,3 +1192,48 @@ def generate_step_skill(
     return _run_with_async_session(
         lambda sf: execute_skill(sf, skill_id, claimed_at, cost)
     )
+
+
+@celery.task(
+    bind=True, max_retries=1, default_retry_delay=10, name="work.judge_step_fits"
+)
+def judge_step_fits_task(
+    self, tenant_id: str, container_id: str, pairs: dict[str, list[str]]
+) -> dict[str, int]:
+    """HRP-1278: the model's verdict on which competences fit each step's
+    subject, started by a manager's coverage read. Batches already stored
+    carry their fingerprint, so a retry asks only about the rest."""
+    from app.modules.work import fit_service
+
+    async def _run(session_factory: async_sessionmaker[AsyncSession]) -> dict:
+        ai_usage_hooks.bind(
+            tenant_id=uuid.UUID(tenant_id),
+            action="work.judge_step_fits",
+            work_unit_id=ai_usage_hooks.celery_task_uuid(self.request.id),
+        )
+        async with session_factory() as db:
+            counts = await fit_service.judge(
+                db, uuid.UUID(tenant_id), uuid.UUID(container_id), pairs
+            )
+        # The run is over: free the slot now, so the screen's "pending" ends
+        # here and not with the ten-minute window.
+        try:
+            await fit_service.release(container_id)
+        except Exception:  # noqa: BLE001 - the key expires on its own
+            logger.warning("fit run: coverage lock not released", exc_info=True)
+        return counts
+
+    try:
+        return _run_with_async_session(_run)
+    except json.JSONDecodeError as exc:
+        # The answer stopped mid-JSON: worth the single retry.
+        logger.exception("fit run: model output was not valid JSON")
+        raise self.retry(exc=exc)
+    except ValidationError:
+        # Deterministic for a given prompt: a retry would pay for the same
+        # answer. The schema is lenient, so the JSON shape itself is off.
+        logger.exception("fit run: model output failed validation")
+        raise
+    except Exception as exc:  # noqa: BLE001 — provider/network errors retry once
+        logger.exception("fit run failed, retrying once")
+        raise self.retry(exc=exc)

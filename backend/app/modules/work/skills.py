@@ -26,16 +26,18 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.ai_workforce.skill_templates import PIPELINE_PACKS, skeleton_for
-from app.modules.competence.models import Competence, Indicator
-from app.modules.primitives.models import CompetencePrimitive, Primitive
+from app.modules.competence.models import Indicator
+from app.modules.primitives.models import Primitive
 from app.modules.work.models import WorkContainer, WorkStep
 
 # v2 (2026-09-10, R7): findings beyond the reference are findings, not noise.
-PROMPT_VERSION = "v2skill.v2"
+# v3 (2026-12-01, HRP-1278): only the competences about the step's subject
+# give criteria.
+PROMPT_VERSION = "v2skill.v3"
 # Bounds on the company context in the prompt: enough to shape the
 # criteria, not the whole competence tree.
 MAX_COMPETENCES = 8
@@ -105,39 +107,32 @@ def _skeleton_body(pack_code: str) -> str:
 
 
 async def load_indicators(
-    db: AsyncSession, tenant_id: uuid.UUID, primitive_ids: Sequence[uuid.UUID]
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    step_id: uuid.UUID | None,
+    codes: Sequence[str],
 ) -> list[tuple[str, list[str]]]:
     """``(competence title, [indicator titles])`` for the active competences
     the tenant reads - its own and the shared library's - that exercise the
     step's capabilities: the company's own "done well", bounded so the
-    prompt stays small."""
-    if not primitive_ids:
-        return []
-    competences = (
-        await db.execute(
-            select(Competence.id, Competence.title)
-            .join(
-                CompetencePrimitive, CompetencePrimitive.competence_id == Competence.id
-            )
-            .where(
-                CompetencePrimitive.visible_to(tenant_id),
-                CompetencePrimitive.primitive_id.in_(list(primitive_ids)),
-                Competence.is_active.is_(True),
-                Competence.applicable_to != "agent",
-            )
-            .group_by(Competence.id, Competence.title)
-            # The competences that exercise most of the step's capabilities
-            # first; the alphabet only breaks ties.
-            .order_by(func.count().desc(), Competence.title, Competence.id)
-            .limit(MAX_COMPETENCES)
-        )
-    ).all()
-    if not competences:
+    prompt stays small. The ones that exercise most of them first, the
+    alphabet only breaking ties; HRP-1278: a competence judged off the
+    step's subject is left out and one judged to fit comes first."""
+    from app.modules.work import fit_service
+
+    found = await fit_service.mapped(db, tenant_id, codes)
+    order = fit_service.ranked(
+        found,
+        await fit_service.marks(db, tenant_id, {step_id: set(codes)}, found)
+        if step_id
+        else {},
+    )[:MAX_COMPETENCES]
+    if not order:
         return []
     rows = await db.execute(
         select(Indicator.competence_id, Indicator.title)
         .where(
-            Indicator.competence_id.in_([c.id for c in competences]),
+            Indicator.competence_id.in_(order),
             Indicator.visible_to(tenant_id),
             Indicator.is_active.is_(True),
         )
@@ -148,7 +143,7 @@ async def load_indicators(
         bucket = by_competence.setdefault(competence_id, [])
         if len(bucket) < MAX_INDICATORS_PER_COMPETENCE:
             bucket.append(title)
-    return [(c.title, by_competence.get(c.id, [])) for c in competences]
+    return [(found[cid][1], by_competence.get(cid, [])) for cid in order]
 
 
 def build_system_prompt(
@@ -173,7 +168,10 @@ def build_system_prompt(
         "the context is silent. Never invent facts about the company.\n\n"
         "Rules:\n"
         "- The criteria and checks come from the company's own indicators of "
-        "the competences involved: rewrite them as checks an agent can apply.\n"
+        "the competences involved: rewrite them as checks an agent can apply. "
+        "Use only the competences about what this step works on; one about "
+        "another matter (an API review for a sales step) gives no criteria "
+        "here, leave it out.\n"
         "- The boundaries come from the step's attributes: who answers for it, "
         "how reversible it is, what kind of output it produces.\n"
         f"{handover}"

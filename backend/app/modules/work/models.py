@@ -25,6 +25,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -384,6 +385,38 @@ class WorkStepExecutor(BaseModel, TenantMixin):
         ForeignKey("employees.id", ondelete="CASCADE"),
         nullable=False,
     )
+
+
+class WorkStepCompetenceFit(BaseModel, TenantMixin):
+    """HRP-1278: whether a competence is about what a step is about - the
+    model's verdict on one (step, competence) pair. A capability code
+    carries no subject: an API review and a lead check share P2, so the
+    match counts a code only from a competence that fits the step.
+
+    ``fingerprint`` is over the texts the verdict was given for - the
+    process, the step, the competence. A row whose texts changed since
+    keeps its verdict until the next one replaces it; a pair with no row
+    counts as before this table existed. A deleted step or competence takes
+    its rows with it."""
+
+    __tablename__ = "work_step_competence_fits"
+    __table_args__ = (
+        UniqueConstraint("step_id", "competence_id", name="uq_work_step_comp_fit"),
+        Index("ix_work_step_comp_fit_competence", "competence_id"),
+    )
+
+    step_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("work_steps.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    competence_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("competences.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    fits: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
 class WorkContainerAccessRule(BaseModel, TenantMixin):

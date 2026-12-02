@@ -261,6 +261,19 @@ def _disable_auth_rate_limit():
 
 
 @pytest.fixture(autouse=True)
+def _no_fit_run(monkeypatch):
+    """HRP-1278: a manager's coverage read that matches anyone enqueues a
+    model run over the (step, competence) pairs; the suite has no worker
+    and pays for no model. ``test_coverage_subject_fit.py`` drives the
+    trigger and the run itself."""
+    from unittest.mock import AsyncMock
+
+    from app.modules.work import fit_service
+
+    monkeypatch.setattr(fit_service, "schedule", AsyncMock(return_value=False))
+
+
+@pytest.fixture(autouse=True)
 def _clear_ai_call_context():
     """Celery-style code binds the AI call context without unbinding
     (prerun/postrun pairs, task bodies); a test that stops half-way must
