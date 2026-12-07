@@ -212,21 +212,22 @@ class TestWithKey:
     async def test_the_section_speaks_the_content_language(
         self, db, tenant, user, seeded, auth_client, monkeypatch
     ):
-        # HRP-1249: ru is offered only where AVAILABLE_LOCALES lists it.
-        monkeypatch.setattr(settings, "available_locales", "ru,en")
-        db.add(TenantAISettings(tenant_id=tenant.id, content_language="ru"))
+        # de, not ru: the ru catalog is enterprise-only, and this test runs
+        # in the public repo too, where ru would fall back to en.
+        monkeypatch.setattr(settings, "available_locales", "de,en")
+        db.add(TenantAISettings(tenant_id=tenant.id, content_language="de"))
         await db.commit()
         bot, c, draft, _pull = await _setup(db, tenant, user)
         await agents_service.issue_run_key(db, tenant.id, bot["id"], user.id)
         shown, _downloaded, archive = await _three(auth_client, c, draft)
-        heading = translate("work_runs.heading", "ru")
+        heading = translate("work_runs.heading", "de")
         assert heading != translate("work_runs.heading", "en")
         assert "## " + heading in shown
         # The address and the JSON are not translated.
         assert f"{frontend_url()}{URL}" in shown
         assert '"status": "handed_over"' in shown
         readme = archive.read("README.md").decode()
-        assert translate("work_bundle.runs_heading", "ru") in readme
+        assert translate("work_bundle.runs_heading", "de") in readme
 
 
 class TestUrl:
