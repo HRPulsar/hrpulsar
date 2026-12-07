@@ -38,6 +38,7 @@ from __future__ import annotations
 DIVISIONS: list[dict] = [
     {
         "key": "engineering",
+        "subject_area": "software_development",
         "name": "Engineering",
         "description": "Builds and operates the HRPulsar platform.",
         "parent_key": None,
@@ -62,24 +63,30 @@ DIVISIONS: list[dict] = [
     },
     {
         "key": "product",
+        "subject_area": "product_management",
         "name": "Product",
         "description": "Discovery, prioritisation, roadmap.",
         "parent_key": None,
     },
     {
         "key": "design",
+        "subject_area": "design",
         "name": "Design",
         "description": "Product design and design systems.",
         "parent_key": None,
     },
     {
         "key": "people",
+        "subject_area": "hr",
         "name": "People & Talent",
         "description": "HR ops, recruiting, L&D.",
         "parent_key": None,
     },
     {
         "key": "gtm",
+        # HRP-1281: sales, customer success and marketing in one - no single
+        # function, so no area: its people stay on every customer step.
+        "subject_area": None,
         "name": "Go-to-Market",
         "description": "Sales, customer success, marketing.",
         "parent_key": None,

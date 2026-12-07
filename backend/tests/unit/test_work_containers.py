@@ -509,6 +509,53 @@ class TestRouter:
         )
         assert typed.json()["phase"] == "Payout"
 
+    async def test_a_step_takes_a_subject_area_by_hand(
+        self, auth_client, primitives, db
+    ):
+        """HRP-1281: the business function a step needs - one of the list,
+        cleared by ``null``, and only a label: it does not reopen an
+        accepted breakdown. A hand pick is marked so a re-run of the step
+        keeps it."""
+        url = "/api/work/containers"
+        created = await auth_client.post(
+            url, json={"type": "process", "title": "Payroll", "description": "Pay"}
+        )
+        cid = created.json()["id"]
+        step = await auth_client.post(
+            f"{url}/{cid}/steps",
+            json={"title": "Collect the hours", "primitive_codes": ["P1"]},
+        )
+        assert step.status_code == 201, step.text
+        assert step.json()["subject_area"] is None
+        sid = step.json()["id"]
+        assert (await auth_client.post(f"{url}/{cid}/accept")).status_code == 200
+
+        patched = await auth_client.patch(
+            f"/api/work/steps/{sid}", json={"subject_area": "sales"}
+        )
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["subject_area"] == "sales"
+        assert patched.json()["state"] == "accepted"
+        row = await db.get(WorkStep, uuid.UUID(sid))
+        await db.refresh(row)
+        assert row.subject_area_manual is True
+        assert (await auth_client.get(f"{url}/{cid}")).json()["status"] == "active"
+
+        cleared = await auth_client.patch(
+            f"/api/work/steps/{sid}", json={"subject_area": None}
+        )
+        assert cleared.json()["subject_area"] is None
+        bad = await auth_client.patch(
+            f"/api/work/steps/{sid}", json={"subject_area": "retail"}
+        )
+        assert bad.status_code == 422
+        typed = await auth_client.post(
+            f"{url}/{cid}/steps", json={"title": "Pay out", "subject_area": "finance"}
+        )
+        assert typed.json()["subject_area"] == "finance"
+        typed_row = await db.get(WorkStep, uuid.UUID(typed.json()["id"]))
+        assert typed_row.subject_area_manual is True
+
     async def test_description_is_required(self, auth_client, primitives):
         """HRP-1055: the breakdown is generated from the description, so a
         container is neither created nor saved without one."""

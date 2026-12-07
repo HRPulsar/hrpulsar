@@ -101,6 +101,23 @@ class AgentUpdate(BaseModel):
     eu_ai_act_risk_level: RiskLevel | None = None
 
 
+class RunKeyRead(BaseModel):
+    """HRP-1295: the bot's active run report key, by its prefix - the key
+    itself is shown once, in ``RunKeyIssued``."""
+
+    prefix: str
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class RunKeyIssued(BaseModel):
+    """The one response that carries the raw key."""
+
+    key: str
+    prefix: str
+    created_at: datetime
+
+
 class AgentRead(BaseModel):
     id: uuid.UUID
     tenant_id: uuid.UUID
@@ -127,6 +144,8 @@ class AgentRead(BaseModel):
     effective_primitive_codes: list[str]
     created_at: datetime
     updated_at: datetime
+    # HRP-1295: None - the bot has no active run report key.
+    run_key: RunKeyRead | None = None
 
 
 class AgentList(BaseModel):

@@ -449,6 +449,9 @@ class TestAgentLayer:
             "pack_manual": False,
             "agent_id": agent["id"],
             "agent_name": "Harvey",
+            "agent_manual": False,
+            # HRP-1295: no run report key.
+            "reporting": False,
         }
 
     async def test_agent_overrides_extend_the_match(self, db, tenant, user, seeded):
@@ -521,7 +524,7 @@ class TestHumanLayer:
         step = await _step(db, tenant, c, ["P1"])
         comp = await _competence(db, tenant.id, ["P1"])
         emp = await _employee(db, tenant, last_name="Marin")
-        await _done(db, tenant, emp, comp, 90)
+        assessment = await _done(db, tenant, emp, comp, 90)
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["verdict"] == "agent"
         assert row["human_backup"] is True
@@ -539,6 +542,7 @@ class TestHumanLayer:
                     "title": comp.title,
                     "state": "assessed",
                     "percent": 90,
+                    "assessment_id": assessment.id,
                     "codes": ["P1"],
                 }
             ],
@@ -1154,6 +1158,8 @@ class TestGapsAndWeights:
             "freed": 0.0,
             # HRP-862: no agent of the tenant's own does any of it yet.
             "automated": 0.0,
+            # HRP-1295: no AI step reported a run.
+            "fact_30d": None,
         }
         await service.update_step(
             db, tenant.id, moves["id"], StepUpdate(hours_per_run=8, runs_per_year=50)
@@ -1393,12 +1399,18 @@ def test_redaction_keeps_the_candidates_the_reader_may_see():
                     "candidates": people,
                     "human": None,
                     "human_backup": True,
+                    # HRP-1281: their scores come from assessments too.
+                    "developable": [
+                        {"employee_id": e, "label": "developable"} for e in (b, a)
+                    ],
                 }
             ]
         }
 
     [row] = coverage.redact_people(rows(), visible={a})["steps"]
     assert [p["employee_id"] for p in row["candidates"]] == [a]
+    assert [p["employee_id"] for p in row["developable"]] == [a]
+    assert row["developable_count"] == 1
     assert row["candidates_count"] == 1
     assert row["human"]["employee_id"] == a
     assert row["human_backup"] is True

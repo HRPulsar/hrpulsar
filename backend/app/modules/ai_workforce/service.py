@@ -16,13 +16,15 @@ through ``effective_primitive_codes``.
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from pydantic_core import to_jsonable_python
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +33,7 @@ from app.modules.ai_workforce import pack_data
 from app.modules.ai_workforce.models import (
     AgentWorkflow,
     AIAgent,
+    AIAgentKey,
     AIAgentPack,
     AIAgentPackPrimitive,
     AIAgentPrimitive,
@@ -62,6 +65,13 @@ IP_ADDRESS_MAX = 45
 NEEDS_OWNER = "needs_owner"
 OPEN_ASSIGNMENT_STATUSES = ("pending", "active", NEEDS_OWNER)
 OWNER_NEEDED_TEMPLATE = "ai_workforce.owner_needed"
+# HRP-1295: a bot's run report key; the public API's own keys are ``hrp_``.
+RUN_KEY_PREFIX = "hrpr_"
+RUN_KEY_SHOWN = 12
+
+
+def run_key_hash(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 # --- Audit ------------------------------------------------------------------
@@ -256,6 +266,21 @@ async def _agent_reads(db: AsyncSession, agents: Sequence[AIAgent]) -> list[dict
     )
     for agent_id, code, mode in rows.all():
         overrides[agent_id].append((code, mode))
+    keys = {
+        k.agent_id: {
+            "prefix": k.prefix,
+            "created_at": k.created_at,
+            "last_used_at": k.last_used_at,
+        }
+        for k in (
+            await db.execute(
+                select(AIAgentKey).where(
+                    AIAgentKey.agent_id.in_(list(overrides)),
+                    AIAgentKey.revoked_at.is_(None),
+                )
+            )
+        ).scalars()
+    }
     order = {code: p.sort_index for code, p in (await _active_primitives(db)).items()}
     return [
         {
@@ -289,6 +314,7 @@ async def _agent_reads(db: AsyncSession, agents: Sequence[AIAgent]) -> list[dict
             ),
             "created_at": a.created_at,
             "updated_at": a.updated_at,
+            "run_key": keys.get(a.id),
         }
         for a in agents
     ]
@@ -555,6 +581,21 @@ async def delete_agent(
                 ip_address=ip_address,
                 user_agent=user_agent,
             )
+        # HRP-1295: its run key goes too - reports from a bot nobody may use
+        # are refused anyway, and no live key is left on the record.
+        old_key = await _revoke_active_key(db, agent.id, datetime.now(UTC))
+        if old_key is not None:
+            _audit(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                action="agent.run_key_revoked",
+                target_type="ai_agent",
+                target_id=agent.id,
+                payload={"prefix": old_key, "reason": "agent_deactivated"},
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
         _audit(
             db,
             tenant_id=tenant_id,
@@ -568,6 +609,110 @@ async def delete_agent(
         )
         await db.commit()
     return await get_agent(db, tenant_id, agent.id)
+
+
+# --- Run report keys (HRP-1295) ---------------------------------------------
+
+
+async def _revoke_active_key(
+    db: AsyncSession, agent_id: uuid.UUID, now: datetime
+) -> str | None:
+    """Revoke the bot's active key in the session; its prefix, or None
+    when it had none."""
+    return (
+        await db.execute(
+            update(AIAgentKey)
+            .where(AIAgentKey.agent_id == agent_id, AIAgentKey.revoked_at.is_(None))
+            .values(revoked_at=now)
+            .returning(AIAgentKey.prefix)
+        )
+    ).scalar_one_or_none()
+
+
+async def issue_run_key(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> tuple[str, AIAgentKey]:
+    """A new run report key for an active bot, revoking the one it had
+    (rotation). The raw key is returned here and nowhere else: only its
+    hash is stored, and the audit names the prefix."""
+    # FOR UPDATE on the bot: two rotations at once serialise here instead
+    # of tripping the one-active-key index.
+    agent = await _active_agent(db, tenant_id, agent_id)
+    now = datetime.now(UTC)
+    old = await _revoke_active_key(db, agent.id, now)
+    if old is not None:
+        _audit(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            action="agent.run_key_revoked",
+            target_type="ai_agent",
+            target_id=agent.id,
+            payload={"prefix": old},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    raw = RUN_KEY_PREFIX + secrets.token_urlsafe(32)
+    key = AIAgentKey(
+        tenant_id=tenant_id,
+        agent_id=agent.id,
+        key_hash=run_key_hash(raw),
+        prefix=raw[:RUN_KEY_SHOWN],
+        created_by=user_id,
+    )
+    db.add(key)
+    _audit(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        action="agent.run_key_issued",
+        target_type="ai_agent",
+        target_id=agent.id,
+        payload={"prefix": key.prefix},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    await db.commit()
+    await db.refresh(key)
+    return raw, key
+
+
+async def revoke_run_key(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    """Revoke the bot's run report key, effective with the commit; a bot
+    without one is left as it is - a deactivated bot among them, whose key
+    went when it was switched off (``delete_agent``)."""
+    # FOR UPDATE, as issue_run_key: a revoke racing a rotation waits for it
+    # and revokes the fresh key, with its audit entry.
+    agent = await _agent_row(db, tenant_id, agent_id, for_update=True)
+    old = await _revoke_active_key(db, agent.id, datetime.now(UTC))
+    if old is None:
+        return
+    _audit(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        action="agent.run_key_revoked",
+        target_type="ai_agent",
+        target_id=agent.id,
+        payload={"prefix": old},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    await db.commit()
 
 
 # --- Usage assignments ------------------------------------------------------

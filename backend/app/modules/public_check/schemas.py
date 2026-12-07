@@ -143,6 +143,8 @@ class ResultStep(BaseModel):
     description: str | None
     # HRP-1280: the stage of the process; absent from a result frozen before.
     phase: str | None = None
+    # HRP-1281: the business function; absent from a result frozen before.
+    subject_area: str | None = None
     codes: list[str]
     hours_per_run: float | None
     runs_per_year: int | None

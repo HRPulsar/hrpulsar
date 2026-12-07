@@ -131,7 +131,7 @@ class TestAgents:
 
         packs = await auth_client.get("/api/ai-workforce/packs")
         assert packs.status_code == 200
-        assert len(packs.json()) == 9
+        assert len(packs.json()) == 10
 
     async def test_the_registry_belongs_to_the_section_managers(
         self, client, auth_client, db, tenant, agent_body

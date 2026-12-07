@@ -17,6 +17,7 @@ import type { AssigneeField } from "@/components/coverage/assign-person-dialog";
 import { LANE_LOOK } from "@/components/coverage/lane-look";
 import {
   LANE_LABEL,
+  LANE_MODE,
   type Lane,
   type TodoContext,
   awaitingRole,
@@ -26,14 +27,18 @@ import {
   suggestionOf,
   whoOf,
 } from "@/components/coverage/process-lanes";
-import { RegisterAgentInline } from "@/components/coverage/register-agent-inline";
+import { RegisterAgentDialog, RegisterAgentInline } from "@/components/coverage/register-agent-inline";
 import { MorePeople, PackChip, PersonLink, VacancyLink } from "@/components/coverage/row-links";
+import { RunReports } from "@/components/coverage/run-reports";
 import { usePackLabel } from "@/components/coverage/step-meta";
 import { StepOverrideMenu } from "@/components/coverage/step-override-menu";
+import { SubjectAreaSelect } from "@/components/subject-area-select";
+import { useSubjectAreaLabel } from "@/lib/subject-areas";
 import {
   type AgentPack,
   type AutomationMode,
   CANDIDATE_MODES,
+  type CoverageBot,
   type CoverageHuman,
   type CoverageStep,
   type SkillStatus,
@@ -53,12 +58,8 @@ export function instructionLabel(t: Translate, status: SkillStatus): string {
   return t("createInstruction");
 }
 
-/** A hand override puts the step in a lane; one mode stands for each. */
-const LANE_MODE: Record<Lane, AutomationMode> = {
-  ai: "automatable",
-  review: "draft_then_review",
-  people: "blocked_judgment",
-};
+/** The step bot menu's "Add another bot…" - no bot id is ever this. */
+const ADD_BOT = "add-bot";
 
 const QUALITY_TEXT = {
   better_than_human: "qualityBetter",
@@ -75,6 +76,8 @@ interface StepPanelProps {
   canRegisterAgent: boolean;
   capabilityLabel: (code: string) => string;
   packs: AgentPack[] | null;
+  /** HRP-1291: the tenant's bots with an AI role (`coverage.bots`). */
+  bots?: CoverageBot[];
   onLoadPacks: () => void;
   onClose: () => void;
   onSkill: () => void;
@@ -129,6 +132,7 @@ export function StepPanel(props: StepPanelProps) {
             {row.description}
           </p>
         )}
+        <SubjectAreaLine row={row} canEdit={canEdit} onSaved={props.onSaved} />
       </div>
       <Section muted>
         <p data-testid={`coverage-plain-${row.step_id}`}>
@@ -224,6 +228,44 @@ function SuggestedCard({
   );
 }
 
+/** HRP-1281: whose people the step is offered - an editor picks it, a
+ *  reader sees it; a step for any department says nothing to a reader. */
+function SubjectAreaLine({
+  row,
+  canEdit,
+  onSaved,
+}: {
+  row: CoverageStep;
+  canEdit: boolean;
+  onSaved: (step: WorkStep) => void;
+}) {
+  const t = useTranslations("coverage");
+  const label = useSubjectAreaLabel();
+  const { saving, save } = usePatch(row.step_id, onSaved);
+  const testId = `coverage-step-subject-area-${row.step_id}`;
+  if (!canEdit) {
+    return row.subject_area ? (
+      <p className="text-xs text-muted-foreground" data-testid={testId}>
+        {t("panelSubjectAreaValue", { area: label(row.subject_area) })}
+      </p>
+    ) : null;
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <span className="shrink-0 text-xs text-muted-foreground">{t("panelSubjectArea")}</span>
+      <div className="min-w-0 flex-1">
+        <SubjectAreaSelect
+          value={row.subject_area ?? null}
+          onChange={(area) => save({ subject_area: area })}
+          noneLabel={t("panelSubjectAreaNone")}
+          testId={testId}
+          disabled={saving}
+        />
+      </div>
+    </div>
+  );
+}
+
 function usePatch(stepId: string, onSaved: (step: WorkStep) => void) {
   const t = useTranslations("coverage");
   const [saving, setSaving] = useState(false);
@@ -247,6 +289,7 @@ function AiSection({
   canEdit,
   canRegisterAgent,
   packs,
+  bots = [],
   onLoadPacks,
   onOverride,
   onSkill,
@@ -260,6 +303,10 @@ function AiSection({
   const candidate = !!row.mode && CANDIDATE_MODES.includes(row.mode);
   // An instruction is written for an AI role: none named yet, none to write.
   const instruction = candidate && !(awaitingRole(row) && !agent);
+  // HRP-1291: the role's bots for the step's own; a new one is named in the
+  // window of "I have a bot for this" - registering is the registry's right.
+  const roleBots = bots.filter((b) => b.pack_id === agent?.pack_id);
+  const [addingBot, setAddingBot] = useState(false);
   return (
     <Section title={t(lane === "review" ? "panelWhoDrafts" : "panelWhoDoes")}>
       <div className="flex items-start justify-between gap-3">
@@ -272,24 +319,65 @@ function AiSection({
               t(awaitingRole(row) ? "aiRoleChoose" : "aiRoleNone")
             )}
           </p>
-          <p className={`text-xs ${who.kind === "bot" ? "text-indigo-800 dark:text-indigo-300" : "text-muted-foreground"}`}>
-            {who.kind === "bot"
-              ? t("botInUse", { name: who.name })
-              : who.kind === "assigned"
-                ? t("aiRoleCouldTake")
-                : t("botNone")}
-          </p>
+          {who.kind === "bot" ? (
+            <p className="text-xs text-indigo-800 dark:text-indigo-300" data-testid={`coverage-step-bot-${row.step_id}`}>
+              {t("botForStep", { name: who.name })}
+              {/* HRP-1291: another bot of the step's role, or the role's own back. */}
+              {canEdit && agent?.pack_id && (
+                <>
+                  {" · "}
+                  <StepOverrideMenu
+                    testId={`coverage-btn-change-bot-${row.step_id}`}
+                    trigger={
+                      <button type="button" aria-label={t("botChangeAria")} className="underline-offset-4 hover:underline" />
+                    }
+                    options={[
+                      ...roleBots.map((b) => ({ value: b.agent_id, label: b.name })),
+                      ...(canRegisterAgent ? [{ value: ADD_BOT, label: t("botAddAnother"), testKey: "add" }] : []),
+                    ]}
+                    value={agent.agent_id}
+                    // The way back only where it leads elsewhere: with one
+                    // bot of the role the default is that same bot.
+                    manual={(agent.agent_manual ?? false) && roleBots.length > 1}
+                    resetLabel={t("botDefaultFor", { role: packLabel(agent.pack_code) })}
+                    emptyLabel={t("botNone")}
+                    onPick={(id) => (id === ADD_BOT ? setAddingBot(true) : onOverride({ manual_agent_id: id }))}
+                  >
+                    {t("change")}
+                  </StepOverrideMenu>
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {who.kind === "assigned" ? t("aiRoleCouldTake") : t("botNone")}
+            </p>
+          )}
         </div>
         {canRegisterAgent && agent?.pack_id && !agent.agent_id && who.kind !== "assigned" && (
           <RegisterAgentInline
             packId={agent.pack_id}
             codes={row.codes}
             packManual={agent.pack_manual}
+            stepId={row.step_id}
             testId={`coverage-btn-use-agent-${row.step_id}`}
             onRegistered={onChanged}
           />
         )}
       </div>
+      {addingBot && agent?.pack_id && (
+        <RegisterAgentDialog
+          packId={agent.pack_id}
+          codes={row.codes}
+          // Only the bots of the step's role: one of another role would be
+          // taught the step's codes and could take the step's role with it.
+          packManual
+          stepId={row.step_id}
+          testId={`coverage-btn-add-bot-${row.step_id}`}
+          onRegistered={onChanged}
+          onClose={() => setAddingBot(false)}
+        />
+      )}
       {canEdit && candidate && (
         <StepOverrideMenu
           testId={`coverage-btn-change-pack-${row.step_id}`}
@@ -336,6 +424,16 @@ function AiSection({
             {instructionLabel(t, row.skill_status)}
           </Button>
         </div>
+      )}
+      {/* HRP-1295: where a bot does the step - and the runs once reported. */}
+      {(who.kind === "bot" || row.runs) && (
+        <RunReports
+          row={row}
+          lane={lane}
+          canEdit={canEdit}
+          canRegisterAgent={canRegisterAgent && who.kind === "bot"}
+          onChanged={onChanged}
+        />
       )}
     </Section>
   );
@@ -434,6 +532,7 @@ function DoerSection({
 
   const suggested = who.kind === "suggested" ? who.person : null;
   const people = row.candidates?.length ? row.candidates : row.human ? [row.human] : [];
+  const developable = row.developable ?? [];
   return (
     <Section
       title={suggested ? t("notSetTitle", { title }) : t("nobodyTitle", { title })}
@@ -461,9 +560,29 @@ function DoerSection({
           )}
         </>
       ) : (
-        <p className="mb-2.5 text-muted-foreground" data-testid={`coverage-nobody-${row.step_id}`}>
-          {t(row.verdict === "gap" ? "nobodyWhyGap" : "nobodyWhyPeople")}
-        </p>
+        <>
+          <p className="mb-2.5 text-muted-foreground" data-testid={`coverage-nobody-${row.step_id}`}>
+            {t(row.verdict === "gap" ? "nobodyWhyGap" : "nobodyWhyPeople")}
+          </p>
+          {/* HRP-1281: of the step's area, assessed below the bar - they
+              leave the step open, the drawer offers their development plan. */}
+          {developable.length > 0 && (
+            <button
+              type="button"
+              className="mb-2.5 inline-flex items-center gap-0.5 text-left text-xs text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline"
+              onClick={() => onGrounds(developable, row.developable_count ?? developable.length)}
+              data-testid={`coverage-developable-${row.step_id}`}
+            >
+              {t("developable", {
+                people: developable
+                  .slice(0, 3)
+                  .map((p) => t("developablePerson", { name: p.name, score: p.score ?? 0 }))
+                  .join(" · "),
+              })}
+              <ChevronRight className="size-3" />
+            </button>
+          )}
+        </>
       )}
       {row.hire_need && (
         <p className="mt-2 text-xs">

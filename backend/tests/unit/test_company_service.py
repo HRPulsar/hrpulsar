@@ -4,6 +4,7 @@ import pytest
 from app.modules.company import service
 from app.modules.company.schemas import DivisionCreate, DivisionUpdate, TenantUpdate
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -37,6 +38,28 @@ class TestDivisions:
         child_data = DivisionCreate(name="Backend", parent_id=parent["id"])
         child = await service.create_division(db, tenant.id, child_data)
         assert child["parent_id"] == parent["id"]
+
+    async def test_a_division_takes_keeps_and_clears_a_subject_area(
+        self, db: AsyncSession, tenant
+    ):
+        # HRP-1281: the area steers who is suggested for process steps.
+        div = await service.create_division(
+            db, tenant.id, DivisionCreate(name="Sales", subject_area="sales")
+        )
+        assert div["subject_area"] == "sales"
+        kept = await service.update_division(
+            db, tenant.id, div["id"], DivisionUpdate(name="Sales EU")
+        )
+        assert kept["subject_area"] == "sales"
+        tree = await service.get_division_tree(db, tenant.id)
+        [node] = [n for n in tree if n.id == div["id"]]
+        assert node.subject_area == "sales"
+        cleared = await service.update_division(
+            db, tenant.id, div["id"], DivisionUpdate(subject_area=None)
+        )
+        assert cleared["subject_area"] is None
+        with pytest.raises(ValidationError):
+            DivisionCreate(name="X", subject_area="retail")
 
     async def test_get_division(self, db: AsyncSession, tenant):
         data = DivisionCreate(name="HR")

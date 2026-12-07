@@ -63,6 +63,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useAuth } from "@/context/auth-context";
 import { headCandidates } from "@/lib/division-heads";
+import { SubjectAreaSelect } from "@/components/subject-area-select";
+import type { SubjectArea } from "@/lib/subject-areas";
 import { holdsAdminLevel } from "@/lib/user-role-label";
 import { ArrowLeft, Pencil, Users, X } from "lucide-react";
 import { toast } from "sonner";
@@ -71,6 +73,7 @@ import { gradeTitleLabel } from "@/lib/reference-labels";
 const emptyDivisionForm = {
   name: "",
   description: "",
+  subject_area: "" as SubjectArea | "",
   parent_id: "",
   manager_id: "",
   deputy_manager_id: "",
@@ -335,6 +338,7 @@ export default function DivisionDetailPage() {
     setEditForm({
       name: division.name,
       description: division.description || "",
+      subject_area: division.subject_area ?? "",
       parent_id: division.parent_id || "",
       manager_id: division.manager_id || "",
       deputy_manager_id: division.deputy_manager_id || "",
@@ -348,6 +352,7 @@ export default function DivisionDetailPage() {
     try {
       const payload = {
         ...editForm,
+        subject_area: editForm.subject_area || null,
         parent_id: editForm.parent_id || null,
         manager_id: editForm.manager_id || null,
         deputy_manager_id: editForm.deputy_manager_id || null,
@@ -894,6 +899,20 @@ export default function DivisionDetailPage() {
                 }
                 rows={2}
               />
+            </div>
+            <div className="space-y-2">
+              <Label>{t("subjectArea")}</Label>
+              <SubjectAreaSelect
+                value={editForm.subject_area || null}
+                onChange={(area) =>
+                  setEditForm({ ...editForm, subject_area: area ?? "" })
+                }
+                noneLabel={t("subjectAreaNone")}
+                testId="division-detail-modal-edit-select-subject-area"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("subjectAreaHint")}
+              </p>
             </div>
             <div className="space-y-2">
               <Label>{t("parentDivision")}</Label>

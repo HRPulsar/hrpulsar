@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import billing_hooks
 from app.core.errors import AppError, exception_summary
+from app.modules.ai_workforce.models import AIAgent
 from app.modules.auth.models import User
 from app.modules.company.models import Tenant
 from app.modules.employee.models import Employee
@@ -57,6 +58,7 @@ from app.modules.work.models import (
     WorkStep,
     WorkStepExecutor,
     WorkStepPrimitive,
+    WorkStepRun,
     WorkStepSkill,
 )
 from app.modules.work.schemas import (
@@ -81,6 +83,10 @@ MAX_STEPS_PER_CONTAINER = 500
 UNKNOWN_CODES_ECHOED = 5
 CODE_ECHO_MAX = 10
 
+# HRP-1295: the window of the run report figures and of the "steps with
+# runs" question before a breakdown replaces the steps.
+RUNS_WINDOW = timedelta(days=30)
+
 ASSIGNEE_FIELDS = frozenset({"accountable_employee_id"})
 # Fields a PATCH may change without touching the step's content.
 NON_CONTENT_FIELDS = (
@@ -90,11 +96,15 @@ NON_CONTENT_FIELDS = (
             "gap_label",
             # HRP-1280: a stage name groups the step, it is not what it is.
             "phase",
+            # HRP-1281: who may do the step, not what it is.
+            "subject_area",
             "hours_per_run",
             "runs_per_year",
             "review_human_share",
             "manual_mode",
             "manual_pack_id",
+            # HRP-1291: which bot does it, not what it is.
+            "manual_agent_id",
             "hourly_rate",
         }
     )
@@ -105,6 +115,7 @@ STEP_FIELDS = (
     "title",
     "description",
     "phase",
+    "subject_area",
     "responsibility",
     "reversibility",
     "hours_per_run",
@@ -116,6 +127,7 @@ STEP_FIELDS = (
     "review_human_share",
     "manual_mode",
     "manual_pack_id",
+    "manual_agent_id",
     "hourly_rate",
 )
 
@@ -917,6 +929,7 @@ async def create_step(
         position=(last or 0) + 1,
         state="tenant_edited",
         classified_at=null() if data.primitive_codes is None else datetime.now(UTC),
+        subject_area_manual=data.subject_area is not None,
         **data.model_dump(exclude={"primitive_codes"}),
     )
     db.add(step)
@@ -983,6 +996,45 @@ async def _set_executors(
     return bool(added or dropped)
 
 
+async def _role_after(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    step: WorkStep,
+    changes: Mapping[str, Any],
+) -> uuid.UUID | None:
+    """HRP-1291: the AI role (pack id) the step has once ``changes`` land,
+    read before anything is written; None without one."""
+    from app.modules.work import coverage
+
+    # Never added to the session: the step as this PATCH would leave it.
+    planned = WorkStep(
+        id=step.id,
+        **{key: changes.get(key, getattr(step, key)) for key in STEP_FIELDS},
+    )
+    agent = await coverage.step_agent(db, tenant_id, planned, manual_agent=False)
+    return agent["pack_id"] if agent else None
+
+
+async def _ensure_step_bot(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    role: uuid.UUID | None,
+) -> None:
+    """HRP-1291: an active bot of the tenant of the step's AI role. One
+    answer for a stranger's bot, a missing one, a bot without a role, a bot
+    of another role and a step without one."""
+    bot = await db.get(AIAgent, agent_id)
+    if (
+        role is None
+        or bot is None
+        or bot.tenant_id != tenant_id
+        or not bot.is_active
+        or bot.pack_id != role
+    ):
+        raise AppError("work_step_agent_invalid", 422)
+
+
 async def update_step(
     db: AsyncSession, tenant_id: uuid.UUID, step_id: uuid.UUID, data: StepUpdate
 ) -> dict[str, Any]:
@@ -1005,12 +1057,34 @@ async def update_step(
         packs = await agents_service.list_packs(db, tenant_id)
         if coverage.manual_pack(changes["manual_pack_id"], packs) is None:
             raise AppError("work_step_pack_invalid", 422)
+    if fields.get("manual_agent_id") is not None:
+        await _ensure_step_bot(
+            db,
+            tenant_id,
+            fields["manual_agent_id"],
+            await _role_after(db, tenant_id, step, changes),
+        )
+    elif (
+        "manual_pack_id" in changes
+        and "manual_agent_id" not in fields
+        and step.manual_agent_id is not None
+    ):
+        # HRP-1291: the role was named by hand, and the step's bot is not of
+        # it (or is gone). Naming the bot's own role - the one the step has,
+        # or the one a reclassification moved it from - keeps the bot.
+        bot = await db.get(AIAgent, step.manual_agent_id)
+        if bot is None or bot.pack_id != await _role_after(
+            db, tenant_id, step, changes
+        ):
+            changes["manual_agent_id"] = None
     people_changed = executor_ids is not None and await _set_executors(
         db, step, executor_ids
     )
     if changes or people_changed:
         for key, value in changes.items():
             setattr(step, key, value)
+        if "subject_area" in changes:
+            step.subject_area_manual = True
         # The gap label is routing, the hours are arithmetic and the
         # assignees are people, not content: none reopens an accepted
         # breakdown.
@@ -1281,6 +1355,9 @@ async def reclassify_step(
     )
     step.responsibility = result["responsibility"]
     step.output_type = result["output_type"]
+    # HRP-1281: a hand pick, an area or «any department», outranks the model.
+    if not step.subject_area_manual:
+        step.subject_area = result["subject_area"]
     step.state = "tenant_edited"
     step.classified_at = datetime.now(UTC)
     # HRP-945: kept for the step's history and the statistics of edits.
@@ -1515,11 +1592,18 @@ async def cancel_session(
     return row
 
 
-async def _discardable_work(db: AsyncSession, container_id: uuid.UUID) -> bool:
+async def _discardable_work(
+    db: AsyncSession, container_id: uuid.UUID
+) -> tuple[bool, int]:
     """Whether replacing the container's steps would throw away something
     nobody can regenerate for free: a ``SKILL.md`` the tenant paid for, or
     a step it wrote or corrected itself. Assignments and hours ride on
-    those steps, so one flag covers the lot."""
+    those steps, so one flag covers the lot.
+
+    HRP-1295: and, apart from it, how many steps bots reported runs of in
+    the last 30 days - the new steps get new ids, and those bots need the
+    new instructions. Either one asks first. The reports stay with the
+    process."""
     found = await db.execute(
         select(WorkStep.id)
         .outerjoin(WorkStepSkill, WorkStepSkill.step_id == WorkStep.id)
@@ -1529,7 +1613,16 @@ async def _discardable_work(db: AsyncSession, container_id: uuid.UUID) -> bool:
         )
         .limit(1)
     )
-    return found.first() is not None
+    run_steps = (
+        await db.execute(
+            select(func.count(func.distinct(WorkStepRun.step_id))).where(
+                WorkStepRun.container_id == container_id,
+                WorkStepRun.step_id.is_not(None),
+                WorkStepRun.finished_at >= datetime.now(UTC) - RUNS_WINDOW,
+            )
+        )
+    ).scalar_one()
+    return found.first() is not None, run_steps
 
 
 async def fail_session(
@@ -1626,8 +1719,16 @@ async def materialise_session(
         raise AppError("work_decomposition_not_ready", 409, state=sess.status)
 
     container = await _locked_container(db, tenant_id, sess.container_id)
-    if not force and await _discardable_work(db, container.id):
-        raise AppError("work_apply_would_discard", 409)
+    if not force:
+        work, run_steps = await _discardable_work(db, container.id)
+        if work or run_steps:
+            # HRP-1295: ``detail`` says which of the two holds, so the
+            # confirmation names exactly what is at stake.
+            raise AppError(
+                "work_apply_would_discard",
+                409,
+                detail_extra={"run_steps": run_steps, "work": work},
+            )
     steps = (sess.payload or {}).get("steps") or []
     active = await db.execute(select(Primitive).where(Primitive.retired_in.is_(None)))
     primitives = {p.code: p for p in active.scalars().all()}

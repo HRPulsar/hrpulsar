@@ -204,6 +204,46 @@ class AIAgent(BaseModel, TenantMixin):
     )
 
 
+class AIAgentKey(BaseModel, TenantMixin):
+    """HRP-1295: the key a bot reports its runs with (``POST /api/v1/runs``).
+    Its own table, not a row of ``api_keys``: the public API's endpoints do
+    not know it, so it opens nothing but the run report. Only the SHA-256
+    of the key is kept and the key is looked up by it - a slow hash would
+    cost every report, and 256 random bits leave nothing to brute-force.
+    One active key per bot; a rotation revokes the old one in the same
+    transaction."""
+
+    __tablename__ = "ai_agent_keys"
+    __table_args__ = (
+        Index(
+            "uq_ai_agent_keys_active",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ai_agents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # The first characters of the key, to tell keys apart on screen.
+    prefix: Mapped[str] = mapped_column(String(12), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class AIAgentPrimitive(BaseModel):
     """Per-agent delta against its pack: effective capabilities are
     ``pack.primitives ∪ add − remove``."""

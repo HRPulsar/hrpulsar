@@ -39,6 +39,7 @@ function stepOf(id: string): WorkStep {
     title: "Draft the offer",
     description: "The first draft",
     phase: null,
+    subject_area: null,
     responsibility: "none",
     reversibility: null,
     hours_per_run: null,

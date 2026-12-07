@@ -39,12 +39,14 @@ DESCRIPTION = "Pay supplier invoices\nfrom the shared inbox to the bank run"
 
 
 def _step(position, title, codes, *, mode="draft_then_review", hours=2.0, runs=12,
-          responsibility="none", output_type="draft", phase=None):  # fmt: skip
+          responsibility="none", output_type="draft", phase=None, subject_area=None):  # fmt: skip
     return {
         "position": position,
         "title": title,
         # HRP-1280: a result frozen before phases carries no key at all.
         **({"phase": phase} if phase else {}),
+        # HRP-1281: nor one frozen before subject areas.
+        **({"subject_area": subject_area} if subject_area else {}),
         "description": f"{title}, step by step",
         "codes": codes,
         "hours_per_run": hours,
@@ -77,7 +79,14 @@ RESULT = CheckResult.model_validate(
         "money": None,
         "buckets": {
             "moves": [
-                _step(2, "Match invoices", ["P1"], mode="automatable", phase="Intake")
+                _step(
+                    2,
+                    "Match invoices",
+                    ["P1"],
+                    mode="automatable",
+                    phase="Intake",
+                    subject_area="finance",
+                )
             ],
             "to_review": [
                 _step(1, "Collect invoices", ["P4", "P13", "P4"], phase="Intake")
@@ -268,6 +277,9 @@ class TestOnApproval:
             assert [s.title for s, _ in steps] == ORDER
             assert [s.position for s, _ in steps] == [1, 2, 3, 4]
             assert [s.phase for s, _ in steps] == ["Intake", "Intake", None, "Payment"]
+            # HRP-1281: the area moves as the model named it, not as a hand pick.
+            assert [s.subject_area for s, _ in steps] == [None, "finance", None, None]
+            assert not any(s.subject_area_manual for s, _ in steps)
             assert {s.state for s, _ in steps} == {"system_suggested"}
             collect, match, paper, approve = steps
             assert await _codes(db, collect[1]) == {"P4", "P13"}

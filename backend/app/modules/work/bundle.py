@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.i18n import translate
 from app.modules.ai_settings import service as ai_settings_service
-from app.modules.work import coverage
+from app.modules.work import coverage, runs_service
 from app.modules.work.models import WorkStepSkill
 from app.modules.work.skills import slugify
 
@@ -80,7 +80,9 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         group["steps"].append(row)
         group["hours"] += coverage.freed_hours(row)
-        if agent["agent_name"]:
+        # HRP-1291: the role's bots only; a bot put on a step by hand is
+        # named under that step.
+        if agent["agent_name"] and not agent.get("agent_manual"):
             group["agent_names"].add(agent["agent_name"])
     for group in groups.values():
         group["steps"].sort(key=lambda r: r["position"])
@@ -106,9 +108,7 @@ def skill_paths(
                 continue
             # Stored names are slugs already; slugging again keeps a path
             # separator out of the archive whatever the row holds.
-            base = slugify(
-                skill_names[row["step_id"]] or "", f"step-{row['position']}"
-            )
+            base = slugify(skill_names[row["step_id"]] or "", f"step-{row['position']}")
             folder, suffix = base, row["position"]
             while folder in taken:
                 folder = f"{base}-{suffix}"
@@ -152,14 +152,12 @@ def build_readme(
         label = pack_label(code, packs.get(group["pack_id"]), locale)
         lines += ["", f"## {number}. {label} (`{code}`)", ""]
         names = ", ".join(sorted(group["agent_names"]))
-        lines.append(
-            "- "
-            + (
-                translate("work_bundle.your_bot", locale, name=names)
-                if names
-                else translate("work_bundle.your_bot_missing", locale)
-            )
-        )
+        if names:
+            lines.append("- " + translate("work_bundle.your_bot", locale, name=names))
+        elif any(row["agent"]["agent_id"] is None for row in group["steps"]):
+            lines.append("- " + translate("work_bundle.your_bot_missing", locale))
+        # HRP-1291: else every step of the role has a bot of its own, named
+        # under the step - no role line.
         lines.append(
             "- "
             + (
@@ -194,6 +192,19 @@ def build_readme(
                     )
                 )
             )
+            # HRP-1291: the step's own bot, when it is not one the role's
+            # line already names.
+            agent = row["agent"]
+            if (
+                agent.get("agent_manual")
+                and agent["agent_name"] not in group["agent_names"]
+            ):
+                lines.append(
+                    "    - "
+                    + translate(
+                        "work_bundle.step_bot", locale, name=agent["agent_name"]
+                    )
+                )
 
     steps = [row for group in groups for row in group["steps"]]
     todo = ["roles_order", "install_instructions", "name_bot"]
@@ -254,13 +265,25 @@ async def build(
 
     paths = skill_paths(groups, {s.step_id: s.skill_name for s in skills})
     settings = await ai_settings_service.get_or_default(db, tenant_id)
-    readme = build_readme(
-        result["title"],
-        groups,
-        paths,
-        result["packs"],
-        settings.content_language,
-    )
+    locale = settings.content_language
+    readme = build_readme(result["title"], groups, paths, result["packs"], locale)
+    # HRP-1295: the steps whose bot has a run key ask it to report each
+    # run, as ``runs_service.delivered`` does for one file.
+    reporting = {
+        row["step_id"]
+        for group in groups
+        for row in group["steps"]
+        if row["agent"]["reporting"]
+    }
     files = {"README.md": readme}
-    files.update({paths[s.step_id]: s.content or "" for s in skills})
+    for s in skills:
+        content = s.content or ""
+        if s.step_id in reporting:
+            content += runs_service.report_section(s.step_id, content, locale)
+        files[paths[s.step_id]] = content
+    first = next((s for s in skills if s.step_id in reporting), None)
+    if first is not None:
+        files["README.md"] += runs_service.readme_section(
+            first.step_id, first.content or "", locale
+        )
     return build_zip(files)

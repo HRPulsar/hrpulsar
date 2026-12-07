@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-07
+
+### Added
+- Coverage: a step and a division carry a subject area; a person from a division of another function is no longer suggested for the step, and people of the step's function below the passing score show as developable with a link to a development plan (HRP-1281)
+- Coverage: a step's card on the map names who checks it when AI drafts it, or who answers for it when AI does it (HRP-1293)
+- Coverage: an editor drags a step on the map to another lane of its row and confirms the move; it is the same change as "Change the split by hand" in the step's panel (HRP-1287)
+- Coverage: generating images, video or audio from a brief is an eighteenth capability; such a step goes to the "AI drafts, a person checks" lane with the new Media generation AI role, and people whose competences cover it are suggested for such steps (HRP-1290)
+- Coverage: a step's panel names its bot and lets an editor put another bot of the step's AI role on that step, and "I have a bot for this" puts a bot of the same role on the step instead of widening what it covers (HRP-1291)
+- Coverage: bots report their runs through `POST /api/v1/runs` with a key connected from the step panel and shown once; the step panel, the map card and the hours card show the last 30 days of runs and freed hours against the plan (HRP-1295)
+
+### Changed
+- Coverage: the step panel opens over the map at every width, so the map no longer narrows; another step opens in place, and Esc or a second click on the step closes it (HRP-1294)
+- Coverage: a To finish item brings the first step it lights into view (HRP-1288)
+
+### Fixed
+- Coverage: a step in an AI lane that no AI role takes asks only who does it, not also who checks it (HRP-1293)
+
 ## [2.8.0] - 2026-12-02
 
 ### Changed

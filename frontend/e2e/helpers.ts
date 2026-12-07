@@ -889,6 +889,13 @@ export async function signCandidateConsent(
 /** HRP-1280: open a step's panel on the process map or table - every action
  * on a step (assign, instruction, AI role, override) lives in it. */
 export async function openCoverageStep(page: Page, stepId: string) {
+  // HRP-1294: the panel sits over the map and can cover the card - close it
+  // first (a click on the open step's card would close it anyway).
+  const close = page.getByTestId("coverage-step-panel-close");
+  if (await close.isVisible()) {
+    await close.click();
+    await expect(page.getByTestId("coverage-step-panel")).toHaveCount(0);
+  }
   await page.getByTestId(`coverage-match-row-${stepId}`).click();
   await expect(page.getByTestId("coverage-step-panel")).toHaveAttribute("data-step", stepId, {
     timeout: 10000,

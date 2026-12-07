@@ -1177,7 +1177,7 @@ their own education and courses at `view`, every other write asks for
 
 **What the gate does not touch.** Routes outside the matrix (`/auth`,
 `/v1` - the API-key surface; recruitment's own `/v1` routes belong to its
-section, see "Recruitment" -, `/platform`, `/billing`, `/ee`, `/blog`, `/ai`, `/notifications`,
+section, see "Recruitment" -, `/platform`, `/billing`, `/ee`, `/ai`, `/notifications`,
 `/settings/notifications`, `/settings/email-logs`, `/webhooks`, `/files`,
 `/api-keys`, `/demo`, `/signup-request`, `/public`, `/tasks`, `/feedback`);
 WebSocket connections; routes with no user to narrow (token links - `/review/{token}`,

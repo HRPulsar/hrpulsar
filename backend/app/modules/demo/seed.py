@@ -34,7 +34,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.currency import installation_currency
 from app.core.security import hash_password
 from app.models import Person
-from app.modules.ai_workforce.models import AIAgent, AIAgentPack
+from app.modules.ai_workforce.models import AIAgent, AIAgentKey, AIAgentPack
+from app.modules.ai_workforce.service import (
+    RUN_KEY_PREFIX,
+    RUN_KEY_SHOWN,
+    run_key_hash,
+)
 from app.modules.assessment.models import (
     PDP,
     AnswerOption,
@@ -153,6 +158,7 @@ from app.modules.work.models import (
     WorkStep,
     WorkStepCompetenceFit,
     WorkStepPrimitive,
+    WorkStepRun,
 )
 
 # Stable, ASCII-only keys for the two completed-interview candidates,
@@ -386,6 +392,8 @@ async def _seed_company_structure(
             tenant_id=tenant_id,
             name=spec["name"],
             description=spec.get("description"),
+            # HRP-1281: children without one take their parent's.
+            subject_area=spec.get("subject_area"),
             parent_id=parent_id,
         )
         db.add(division)
@@ -2268,6 +2276,16 @@ async def _seed_work(
             )
         ).scalars()
     }
+    agent_ids: dict[str, uuid.UUID] = {}
+    keyed = set(
+        (
+            await db.execute(
+                select(AIAgentKey.agent_id).where(
+                    AIAgentKey.tenant_id == tenant_id, AIAgentKey.revoked_at.is_(None)
+                )
+            )
+        ).scalars()
+    )
     for agent_spec in localize(DEMO_AGENTS):
         if agent_spec["pack"] not in packs:
             continue
@@ -2280,13 +2298,28 @@ async def _seed_work(
             )
         ).scalar()
         if taken is None:
+            agent = AIAgent(
+                tenant_id=tenant_id,
+                name=agent_spec["name"],
+                pack_id=packs[agent_spec["pack"]],
+                category=agent_spec["category"],
+                data_classification=agent_spec["data_classification"],
+            )
+            db.add(agent)
+            await db.flush()
+            taken = agent.id
+        agent_ids[agent_spec["key"]] = taken
+        # HRP-1295: reporting, with a key nobody holds - the hash of bytes
+        # thrown away here.
+        if agent_spec.get("run_key") and taken not in keyed:
+            raw = RUN_KEY_PREFIX + secrets.token_urlsafe(32)
             db.add(
-                AIAgent(
+                AIAgentKey(
                     tenant_id=tenant_id,
-                    name=agent_spec["name"],
-                    pack_id=packs[agent_spec["pack"]],
-                    category=agent_spec["category"],
-                    data_classification=agent_spec["data_classification"],
+                    agent_id=taken,
+                    key_hash=run_key_hash(raw),
+                    prefix=raw[:RUN_KEY_SHOWN],
+                    created_by=owner_user_id,
                 )
             )
     await db.flush()
@@ -2331,14 +2364,36 @@ async def _seed_work(
                 title=step_spec["title"],
                 description=step_spec["description"],
                 phase=step_spec["phase"],
+                subject_area=step_spec["subject_area"],
                 responsibility=step_spec["responsibility"],
                 hours_per_run=Decimal(str(step_spec["hours_per_run"])),
                 runs_per_year=step_spec["runs_per_year"],
                 output_type=step_spec["output_type"],
                 state="accepted" if accepted else "system_suggested",
+                # HRP-1291: a bot of the step's role put on it by hand.
+                manual_agent_id=agent_ids.get(step_spec.get("bot", "")),
             )
             db.add(step)
             await db.flush()
+            # HRP-1295: what the bot reported over the 30 days before the
+            # sandbox opened, spread a day apart.
+            reported = step_spec.get("runs_30d")
+            if reported and reported["agent"] in agent_ids:
+                db.add_all(
+                    WorkStepRun(
+                        tenant_id=tenant_id,
+                        container_id=container.id,
+                        step_id=step.id,
+                        agent_id=agent_ids[reported["agent"]],
+                        status=status,
+                        count=total // 30 + (day < total % 30),
+                        finished_at=now - timedelta(days=day, hours=2),
+                    )
+                    for status, total in reported.items()
+                    if status != "agent"
+                    for day in range(30)
+                    if total // 30 + (day < total % 30)
+                )
             db.add_all(
                 WorkStepPrimitive(
                     tenant_id=tenant_id,

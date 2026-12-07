@@ -16,9 +16,12 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.company.subject_areas import SUBJECT_AREAS, SubjectArea
 from app.modules.work.models import (
     HOURS_PER_RUN_MAX,
     HOURS_PER_RUN_MIN,
+    RUN_COUNT_MAX,
+    RUN_REF_MAX,
     RUNS_PER_YEAR_MAX,
 )
 
@@ -240,6 +243,8 @@ class StepCreate(BaseModel):
     title: Title
     description: str | None = Field(default=None, max_length=TEXT_MAX)
     phase: str | None = Field(default=None, max_length=PHASE_MAX)
+    # HRP-1281: a step typed in with an area is a hand pick.
+    subject_area: SubjectArea | None = None
     responsibility: Responsibility = "none"
     reversibility: Reversibility | None = None
     hours_per_run: HoursPerRun | None = None
@@ -276,6 +281,9 @@ class StepUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=TEXT_MAX)
     # HRP-1280: ``null`` or a blank one clears it.
     phase: str | None = Field(default=None, max_length=PHASE_MAX)
+    # HRP-1281: one of the list; ``null`` - any department. Either is a
+    # hand pick a re-run of the step keeps.
+    subject_area: SubjectArea | None = None
     responsibility: Responsibility | None = None
     reversibility: Reversibility | None = None
     hours_per_run: HoursPerRun | None = None
@@ -297,6 +305,10 @@ class StepUpdate(BaseModel):
     manual_mode: AutomationMode | None = None
     # HRP-911: the pack by id - two packs may share a code.
     manual_pack_id: uuid.UUID | None = None
+    # HRP-1291: an active bot of the tenant whose AI role is the step's;
+    # ``null`` - the role's own. Naming a role by hand clears it, unless the
+    # same request names a bot of the new role.
+    manual_agent_id: uuid.UUID | None = None
     hourly_rate: StepHourlyRate | None = None
 
 
@@ -319,6 +331,7 @@ class StepRead(BaseModel):
     title: str
     description: str | None
     phase: str | None
+    subject_area: str | None
     responsibility: Responsibility
     reversibility: Reversibility | None
     hours_per_run: float | None
@@ -334,6 +347,7 @@ class StepRead(BaseModel):
     review_human_share: int | None
     manual_mode: AutomationMode | None
     manual_pack_id: uuid.UUID | None
+    manual_agent_id: uuid.UUID | None
     hourly_rate: float | None
     primitive_codes: list[str]
     capabilities: list[StepCapability]
@@ -401,9 +415,23 @@ class StepClassification(BaseModel):
     """The second pass (HRP-775): what the model says about one fixed step.
     Title, description and the scales stay as the first pass wrote them."""
 
+    @field_validator("subject_area", mode="before")
+    @classmethod
+    def _subject_area(cls, value: Any) -> Any:
+        # HRP-1281: lenient like the codes - a key off the list or empty
+        # costs the step its area, not the paid answer; one written in
+        # another case or as words ("Customer support") is still the key.
+        if not isinstance(value, str):
+            return None
+        key = "_".join(value.lower().replace("-", " ").split())
+        return key if key in SUBJECT_AREAS else None
+
     primitives: list[str] = Field(default_factory=list)
     responsibility: Responsibility = "none"
     output_type: OutputType = "draft"
+    # HRP-1281: the business function whose department does the step;
+    # null - any department could.
+    subject_area: SubjectArea | None = None
     # Required, not defaulted: the few-shot answers carry no evidence, and
     # an optional key let a model that copied them pass validation with
     # every confidence NULL - no chip ever tentative, no quote anywhere.
@@ -480,8 +508,10 @@ class ApplyResult(BaseModel):
 Verdict = Literal["agent", "human", "gap", "out_of_scope", "unclassified"]
 # ``assigned`` (HRP-809): named on the step by the company, whatever the
 # match says. HRP-913: a match is always ``assessed`` - a code only expected
-# by the grade of the position matches nobody.
-HumanLabel = Literal["assessed", "assigned"]
+# by the grade of the position matches nobody. HRP-1281: ``developable`` -
+# of the step's subject area, assessed below the passing score or on part
+# of its capabilities; listed on a gap, never its doer.
+HumanLabel = Literal["assessed", "assigned", "developable"]
 # W6 (§5.3): how well an agent does the step - the weakest capability's
 # verdict. Same four values as ``Primitive.ai_verdict``.
 Quality = Literal["no", "draft", "strong", "better_than_human"]
@@ -506,18 +536,70 @@ class CoverageAgent(BaseModel):
     pack_manual: bool = False
     agent_id: uuid.UUID | None
     agent_name: str | None
+    # HRP-1291: the bot was put on this step by hand (``manual_agent_id``).
+    agent_manual: bool = False
+    # HRP-1295: the bot has an active run report key - for every reader,
+    # who sees no registry (``AgentRead.run_key`` is the managers').
+    reporting: bool = False
+
+
+# HRP-1295: how a reported run ended (``work.models.RUN_STATUSES``).
+RunStatus = Literal["done", "handed_over", "escalated", "failed"]
+
+
+class CoverageRuns(BaseModel):
+    """HRP-1295: what the bots reported of a step - the last 30 days by
+    ``finished_at``, against the plan for as long."""
+
+    # Every status summed.
+    count_30d: int
+    # ``runs_per_year * 30 / 365``; None while the step has no runs a year.
+    plan_30d: float | None
+    # All four statuses, zeros included.
+    by_status_30d: dict[RunStatus, int]
+    # The last ``finished_at`` ever.
+    last_at: datetime
+    # The bots that reported in 30 days, by name, when they are not just
+    # the step's bot; [] otherwise.
+    reported_by: list[str]
+    # The step's bot has a key and nothing came for 7 days.
+    silent: bool
+
+
+class CoverageFact(BaseModel):
+    """HRP-1295: the hours the AI steps took off people in the last 30 days
+    by their reports - ``(done + handed_over) x hours_per_run x share`` -
+    against the plan of the same steps."""
+
+    freed: float
+    plan_freed: float
+    # AI steps that reported in 30 days, of all of them.
+    steps_reporting: int
+    ai_steps: int
+
+
+class CoverageBot(BaseModel):
+    """HRP-1291: an active bot of the tenant with an AI role - the menu of
+    the step's bot. Names are no personal data: every reader gets them."""
+
+    agent_id: uuid.UUID
+    name: str
+    pack_id: uuid.UUID
 
 
 class CoverageGround(BaseModel):
     """HRP-871: one competence of the matched person behind the step's
     capabilities - confirmed by the latest completed assessment (``percent``
     reached the person's passing score) or only expected by the grade matrix
-    of their position (no score yet)."""
+    of their position (no score yet). HRP-1281: or ``below`` the passing
+    score - it confirms nothing; ``assessment_id`` names the assessment the
+    percent comes from, where a development plan for it starts."""
 
     competence_id: uuid.UUID
     title: str
-    state: Literal["assessed", "expected"]
+    state: Literal["assessed", "below", "expected"]
     percent: int | None
+    assessment_id: uuid.UUID | None = None
     # The step's capabilities this competence covers.
     codes: list[str]
 
@@ -574,6 +656,9 @@ class CoverageStep(BaseModel):
     # HRP-1280: the stage the screen groups the step under; None on a
     # breakdown made before phases.
     phase: str | None = None
+    # HRP-1281: the business function the step's people come from; None -
+    # any department.
+    subject_area: str | None = None
     state: StepState
     codes: list[str]
     required_codes: list[str]
@@ -595,6 +680,11 @@ class CoverageStep(BaseModel):
     # assigned to.
     candidates: list[CoverageHuman] = []
     candidates_count: int = 0
+    # HRP-1281: on a gap only - people of the step's subject area assessed
+    # below the passing score or on part of it, highest score first: the
+    # first CANDIDATES_SHOWN, and how many. They do not close the step.
+    developable: list[CoverageHuman] = []
+    developable_count: int = 0
     # HRP-1197: everyone the company named to do the step, by name.
     executors: list[CoverageHuman] = []
     # HRP-809: who checks and signs the step, and whether the step asks for
@@ -618,6 +708,8 @@ class CoverageStep(BaseModel):
     # HRP-1206: the open item the row is, None when it is none - To finish
     # counts it off the coverage the page loads anyway.
     todo: GapKind | None = None
+    # HRP-1295: None - no bot ever reported a run of the step.
+    runs: CoverageRuns | None = None
 
 
 class CoverageShares(BaseModel):
@@ -645,6 +737,9 @@ class CoverageHours(BaseModel):
     # HRP-862: the hours of the steps an agent the tenant registered does
     # today - part of ``total``, not a bucket of its own.
     automated: float
+    # HRP-1295: None while no AI step reported a run in 30 days. Not in the
+    # list's summary (``coverage.summary_of``).
+    fact_30d: CoverageFact | None = None
 
 
 class CoverageMoney(BaseModel):
@@ -690,6 +785,8 @@ class CoverageRead(BaseModel):
     # HRP-861: the share a reviewed step falls back to, for the editor's hint.
     review_human_share_default: int
     steps: list[CoverageStep]
+    # HRP-1291: by name; the panel offers those of the step's role.
+    bots: list[CoverageBot] = []
 
 
 class GapRead(BaseModel):
@@ -788,3 +885,36 @@ class SkillRead(BaseModel):
     catalog_version: str
     created_at: datetime
     updated_at: datetime
+
+
+# --- Run reports (HRP-1295) --------------------------------------------------
+
+
+class RunReport(BaseModel):
+    """One element of ``POST /api/v1/runs``. Counts only: any field for a
+    person or for the content the bot processed is refused (422) - the
+    report has none, and will not grow one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: uuid.UUID
+    status: RunStatus
+    # How many runs of the step this report covers - the unit of the
+    # step's ``runs_per_year``.
+    count: int = Field(1, ge=1, le=RUN_COUNT_MAX)
+    # Now when absent; a naive time is UTC.
+    finished_at: datetime | None = None
+    # The runner's own id of the run; the same one again is not counted.
+    ref: str | None = Field(None, max_length=RUN_REF_MAX)
+
+
+class RunReportBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runs: list[RunReport] = Field(min_length=1, max_length=100)
+
+
+class RunReportResult(BaseModel):
+    accepted: int
+    # Runs whose ``ref`` this bot already reported for the step.
+    duplicates: int

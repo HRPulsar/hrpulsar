@@ -160,6 +160,36 @@ test.describe("Division CRUD", () => {
     ).toHaveValue("Engineering", { timeout: 10000 });
   });
 
+  test("a division keeps the subject area picked for it", async ({ page }) => {
+    // HRP-1281: the area steers who is suggested for process steps.
+    await page.goto("/company");
+    await page.getByTestId("company-divisions-btn-add").click();
+    await page.getByTestId("company-modal-division-input-name").fill("Sales EU");
+    const area = page.getByTestId("company-modal-division-select-subject-area");
+    await expect(area).toContainText("None");
+    await area.click();
+    await page.getByRole("option", { name: "Sales", exact: true }).click();
+    const created = page.waitForResponse(
+      (r) => r.url().endsWith("/divisions") && r.request().method() === "POST",
+    );
+    await page.getByTestId("company-modal-division-btn-submit").click();
+    const { id } = await (await created).json();
+
+    const reopen = async () => {
+      await page.getByTestId(`company-division-${id}-actions`).click();
+      await page.getByTestId(`company-division-${id}-btn-edit`).click();
+      await expect(page.getByTestId("company-modal-division")).toBeVisible();
+    };
+    await reopen();
+    await expect(area).toContainText("Sales");
+    await area.click();
+    await page.getByRole("option", { name: "None", exact: true }).click();
+    await page.getByTestId("company-modal-division-btn-submit").click();
+    await expect(page.getByTestId("company-modal-division")).toBeHidden();
+    await reopen();
+    await expect(area).toContainText("None");
+  });
+
   test("delete division triggers confirm dialog", async ({ page }) => {
     await page.goto("/company");
     await page

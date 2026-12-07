@@ -69,7 +69,9 @@ logger = logging.getLogger(__name__)
 # concession.
 # v8 (2026-11-27, HRP-913): the shared block reads requirements and
 # specifications as a document (P5), not the artifact built from them (P9).
-PROMPT_VERSION = "v2map.v8"
+# v9 (2026-12-05, HRP-1290): catalog v1.2 - P14, media from a brief. The bump
+# re-maps every AI-suggested competence once, so people get P14 too.
+PROMPT_VERSION = "v2map.v9"
 TOP_LEVEL_TAG = "top level"
 BATCH_SIZE = 20
 MAX_INDICATORS = 10

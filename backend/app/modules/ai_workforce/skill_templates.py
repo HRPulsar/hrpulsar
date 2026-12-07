@@ -13,7 +13,7 @@ for a step", so it is not chosen per pack:
   (P1 / P2 / P3) and the v1.1 "yes" codes (P11 / P12): a deterministic
   pipeline — input, rules, output — with a mandatory verification against
   a reference set.
-* ``ACCEPTANCE_PACKS`` — "draft" verdicts (P4 / P5 / P9 / P10): generation
+* ``ACCEPTANCE_PACKS`` — "draft" verdicts (P4 / P5 / P9 / P10 / P14): generation
   with a mandatory acceptance section — what a person checks, by which
   criteria, who accepts.
 
@@ -39,6 +39,7 @@ ACCEPTANCE_PACKS = (
     "investigation",
     "artifact_builder",
     "experiment_design",
+    "media_generation",
 )
 
 # Pack-specific line under "Focus": the one thing that distinguishes this
@@ -90,6 +91,14 @@ _FOCUS = {
         "Propose the metric, the sample, the control and the stopping rule; "
         "state what result would falsify the hypothesis. A person approves "
         "the design before anything is measured."
+    ),
+    "media_generation": (
+        "Work from the brief: the content, the format (size, length, aspect "
+        "ratio) and the brand constraints - palette, typography, tone, the use "
+        "of the logo. Use only material whose rights the brief clears - "
+        "footage, music, voices, faces, fonts - and list every source you "
+        "used. The result is a draft: it is never published before the "
+        "acceptor accepts it."
     ),
 }
 

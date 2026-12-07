@@ -70,6 +70,7 @@ function step(id: string, overrides: Partial<WorkStep> = {}): WorkStep {
     title: `Step ${id}`,
     description: null,
     phase: null,
+    subject_area: null,
     responsibility: "none",
     reversibility: null,
     hours_per_run: 10,

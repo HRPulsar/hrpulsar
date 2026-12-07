@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.client_ip import client_ip
@@ -39,6 +39,7 @@ from app.modules.ai_workforce.schemas import (
     AuditList,
     AuditTargetType,
     HumanRole,
+    RunKeyIssued,
     SupervisionChange,
     WorkflowCreate,
     WorkflowList,
@@ -69,7 +70,7 @@ async def list_packs(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """AI roles (agent packs) visible to the workspace: the built-in nine
+    """AI roles (agent packs) visible to the workspace: the built-in packs
     plus the tenant's own. Reference data — readable under every role."""
     return await service.list_packs(db, current_user.tenant_id)
 
@@ -177,6 +178,44 @@ async def set_agent_primitives(
         agent_id,
         data.primitives,
         user_id=current_user.id,
+        **_audit_meta(request),
+    )
+
+
+@router.post("/agents/{agent_id}/run-key", response_model=RunKeyIssued, status_code=201)
+async def issue_run_key(
+    agent_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_manage),
+):
+    """HRP-1295: a run report key for the bot - shown in this response only;
+    the key it had stops working. The section's managers only, like the
+    registry: the key is the bot's, shared by every process it works in."""
+    raw, key = await service.issue_run_key(
+        db,
+        current_user.tenant_id,
+        agent_id,
+        current_user.id,
+        **_audit_meta(request),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"key": raw, "prefix": key.prefix, "created_at": key.created_at}
+
+
+@router.delete("/agents/{agent_id}/run-key", status_code=204)
+async def revoke_run_key(
+    agent_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_manage),
+):
+    await service.revoke_run_key(
+        db,
+        current_user.tenant_id,
+        agent_id,
+        current_user.id,
         **_audit_meta(request),
     )
 

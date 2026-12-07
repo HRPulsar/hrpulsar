@@ -7,6 +7,7 @@
 import { useCallback } from "react";
 import { useTranslations } from "next-intl";
 
+import { ActionDot } from "@/components/coverage/lane-look";
 import { type Lane, whoOf } from "@/components/coverage/process-lanes";
 import type { CoverageStep, TodoKey } from "@/lib/api/work";
 
@@ -30,6 +31,56 @@ export function usePackLabel(): (code: string | null) => string {
       return tRef.has(key) ? tRef(key) : code;
     },
     [tRef],
+  );
+}
+
+/** HRP-1293: the parts of a card's second line, drawn joined by " · " on
+ * one truncated line - who checks a step AI drafts, who answers for one AI
+ * does. Nobody named yet stays on the first line ("not set"). HRP-1295: then
+ * the runs its bots reported in 30 days, or that the bot went silent. */
+export function useStepSecondLine(): (row: CoverageStep, lane: Lane) => string[] {
+  const t = useTranslations("coverage");
+  return useCallback(
+    (row, lane) => {
+      if (lane === "people") return [];
+      const name = row.accountable?.name;
+      const parts = name ? [t(lane === "review" ? "metaChecks" : "metaAnswers", { name })] : [];
+      if (row.runs?.silent) parts.push(t("runsSilent"));
+      else if (row.runs?.count_30d) parts.push(t("runsCount", { count: row.runs.count_30d }));
+      return parts;
+    },
+    [t],
+  );
+}
+
+/** The second line as the map's card and the table's row draw it: one
+ * truncated line, the full text in `title`; a silent bot's part is orange,
+ * after a dot. */
+export function SecondLine({ row, parts, className }: { row: CoverageStep; parts: string[]; className: string }) {
+  if (parts.length === 0) return null;
+  const text = parts.join(" · ");
+  const silent = row.runs?.silent ?? false;
+  return (
+    <span
+      className={`truncate ${className}`}
+      title={text}
+      data-testid={`coverage-step-second-${row.step_id}`}
+      data-silent={silent ? "" : undefined}
+    >
+      {silent ? (
+        <>
+          {parts.slice(0, -1).map((part) => `${part} · `)}
+          <span className={META_TONE.action}>
+            <span className="mr-1 inline-flex align-middle">
+              <ActionDot />
+            </span>
+            {parts[parts.length - 1]}
+          </span>
+        </>
+      ) : (
+        text
+      )}
+    </span>
   );
 }
 

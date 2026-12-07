@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { registerUser, setAuthTokens } from "./helpers";
+import { API_BASE, registerUser, setAuthTokens } from "./helpers";
 
 /**
  * HRP-762 — Coverage, the manual path (REFACTOR_PLAN §7.6).
@@ -124,5 +124,65 @@ test.describe("Coverage — manual breakdown", () => {
     await expect(page.getByTestId("coverage-table")).toBeVisible({ timeout: 10000 });
     await expect(page.getByText(title)).toBeVisible();
     await expect(page.getByTestId("coverage-empty")).toBeHidden();
+  });
+});
+
+/**
+ * HRP-1294: the step panel sits over the map at every width - the map keeps
+ * its width, another card opens with the panel open, Esc closes it and gives
+ * the keyboard back to the card.
+ */
+test.describe("Coverage — the step panel over the map", () => {
+  test("the map keeps its width; another card, Esc", async ({ page }) => {
+    const admin = await registerUser(page);
+    await setAuthTokens(page, admin.accessToken, admin.refreshToken);
+    const headers = { Authorization: `Bearer ${admin.accessToken}` };
+    const container = await (
+      await page.request.post(`${API_BASE}/work/containers`, {
+        headers,
+        data: { type: "process", description: "E2E fixture", title: `Invoice intake ${Date.now()}` },
+      })
+    ).json();
+    const step = async (title: string, codes: string[]) =>
+      (
+        await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
+          headers,
+          data: { title, primitive_codes: codes },
+        })
+      ).json();
+    const extract = await step("Extract the invoice data", ["P1"]);
+    const draft = await step("Draft the summary", ["P1", "P5"]);
+
+    for (const width of [1280, 1600]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/coverage/${container.id}`);
+      const map = page.getByTestId("coverage-map");
+      await expect(map).toBeVisible({ timeout: 10000 });
+      const before = (await map.boundingBox())!.width;
+
+      const first = page.getByTestId(`coverage-match-row-${extract.id}`);
+      await first.click();
+      const panel = page.getByTestId("coverage-step-panel");
+      await expect(panel).toHaveAttribute("data-step", extract.id);
+      expect((await map.boundingBox())!.width).toBe(before);
+      // It starts where the page's content does: the app's header stays in view.
+      const content = (await page.locator("main").boundingBox())!;
+      expect(content.y).toBeGreaterThan(0);
+      expect((await panel.boundingBox())!.y).toBe(content.y);
+
+      // The map stays live under the panel: another card opens in place.
+      await page.getByTestId(`coverage-match-row-${draft.id}`).click();
+      await expect(panel).toHaveAttribute("data-step", draft.id);
+
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expect(page.getByTestId(`coverage-match-row-${draft.id}`)).toBeFocused();
+
+      // A second click on the open step closes it.
+      await first.click();
+      await expect(panel).toHaveAttribute("data-step", extract.id);
+      await first.click();
+      await expect(panel).toHaveCount(0);
+    }
   });
 });

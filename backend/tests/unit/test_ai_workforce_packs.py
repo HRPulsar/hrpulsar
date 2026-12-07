@@ -39,22 +39,25 @@ EXPECTED_CODES = {
     "experiment_design",
     "coordinator",
     "scripted_dialogue",
+    # HRP-1290: catalog v1.2 adds P14 and the role over it.
+    "media_generation",
 }
 NEVER_IN_A_PACK = {"P6", "P7", "P8", "B1", "B2", "B3", "B4"}
 CATALOG = {row["code"]: row for row in catalog_data.PRIMITIVES}
 
 
-def test_seed_has_the_nine_packs():
+def test_seed_has_the_ten_packs():
     codes = [p["code"] for p in PACKS]
     assert set(codes) == EXPECTED_CODES
-    assert len(codes) == 9
-    assert len({p["i18n_key"] for p in PACKS}) == 9
-    assert [p["sort_index"] for p in PACKS] == list(range(9))
+    assert len(codes) == 10
+    assert len({p["i18n_key"] for p in PACKS}) == 10
+    assert [p["sort_index"] for p in PACKS] == list(range(10))
 
 
 def test_pack_construction_matches_the_catalog():
     # §2.4: every pack is P1 plus its verdict code; coordinator and
-    # scripted_dialogue carry the v1.1 "yes" codes P11 / P12.
+    # scripted_dialogue carry the v1.1 "yes" codes P11 / P12, media_generation
+    # the v1.2 draft code P14.
     by_code = {p["code"]: set(p["primitives"]) for p in PACKS}
     assert by_code["extraction"] == {"P1"}
     assert by_code["compliance_check"] == {"P1", "P2"}
@@ -65,6 +68,7 @@ def test_pack_construction_matches_the_catalog():
     assert by_code["experiment_design"] == {"P1", "P10"}
     assert by_code["coordinator"] == {"P1", "P11"}
     assert by_code["scripted_dialogue"] == {"P1", "P12"}
+    assert by_code["media_generation"] == {"P1", "P14"}
 
 
 def test_no_pack_declares_a_no_verdict_or_boundary_code():
@@ -146,7 +150,7 @@ async def test_seed_packs_is_idempotent(db):
         .all()
     )
     assert {p.code for p in packs} == EXPECTED_CODES
-    assert len(packs) == 9
+    assert len(packs) == 10
     assert all(p.is_active for p in packs)
     seeded = await _seeded(db)
     assert seeded == {p["code"]: set(p["primitives"]) for p in PACKS}
@@ -198,7 +202,7 @@ async def test_list_packs_hides_inactive_and_other_tenants(db, tenant):
     await db.commit()
 
     mine = await service.list_packs(db, tenant.id)
-    assert [p["code"] for p in mine][:9] == [p["code"] for p in PACKS]
+    assert [p["code"] for p in mine][:10] == [p["code"] for p in PACKS]
     assert {p["code"] for p in mine} == EXPECTED_CODES | {"custom"}
     codes = {p["code"]: p["primitive_codes"] for p in mine}
     assert codes["coordinator"] == ["P1", "P11"]

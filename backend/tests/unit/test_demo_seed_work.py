@@ -15,9 +15,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from app.modules.ai_workforce import service as agents_service
 from app.modules.ai_workforce.models import AIAgent
+from app.modules.company.subject_areas import SUBJECT_AREAS
 from app.modules.competence.models import Competence
 from app.modules.demo import seed_i18n
 from app.modules.demo.seed import clone_seed_into_demo_tenant
+from app.modules.demo.seed_data_company import DIVISIONS
 from app.modules.demo.seed_data_work import (
     COMPETENCE_PRIMITIVES,
     DEMO_AGENTS,
@@ -31,7 +33,7 @@ from app.modules.primitives.models import CompetenceMappingState, CompetencePrim
 from app.modules.work import coverage as coverage_service
 from app.modules.work import service as work_service
 from app.modules.work.models import WorkContainer, WorkStep, WorkStepPrimitive
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _CATALOG_CODES = {p["code"] for p in PRIMITIVES}
@@ -116,6 +118,55 @@ def test_every_step_names_its_phase_in_every_locale(locale):
             if locale != "en":
                 assert step["phase"] in catalog, (locale, step["phase"])
                 assert local_step["phase"] == catalog[step["phase"]]
+
+
+def test_every_step_names_a_known_area_or_none():
+    """HRP-1281: the area the breakdown would name - written out on every
+    step, None where any department could do it."""
+    for step in _all_steps():
+        assert "subject_area" in step, step["title"]
+        area = step["subject_area"]
+        assert area is None or area in SUBJECT_AREAS, step["title"]
+    for division in DIVISIONS:
+        area = division.get("subject_area")
+        assert area is None or area in SUBJECT_AREAS, division["key"]
+
+
+async def test_the_area_keeps_a_stranger_off_a_demo_step(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1281 on the demo: the areas take someone off a step who was
+    offered for it without them - the filter shows."""
+    await _seed(db, tenant, user)
+    containers = (
+        (
+            await db.execute(
+                select(WorkContainer).where(WorkContainer.tenant_id == tenant.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    async def offered() -> dict:
+        out = {}
+        for container in containers:
+            report = await coverage_service.compute(
+                db, tenant.id, container.id, user_id=user.id
+            )
+            for row in report["steps"]:
+                out[row["step_id"]] = len(row["candidates"])
+        return out
+
+    with_areas = await offered()
+    await db.execute(
+        update(WorkStep)
+        .where(WorkStep.tenant_id == tenant.id)
+        .values(subject_area=None)
+    )
+    await db.commit()
+    without = await offered()
+    assert any(without[step] > n for step, n in with_areas.items())
 
 
 def test_every_step_is_estimated():

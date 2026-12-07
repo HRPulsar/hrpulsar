@@ -1,10 +1,10 @@
-"""HRP-748: the primitive catalog seed (v1.1) and its i18n surface.
+"""HRP-748: the primitive catalog seed (v1.2 since HRP-1290) and its i18n surface.
 
 ``catalog_data.PRIMITIVES`` is generated from
 ``docs/plans/process-library/_catalog.yaml`` by ``scripts/gen_primitive_seed.py``
 and committed: ``docs/`` never reaches the public tree, so the runtime and
 the seed migration read the Python list, not the YAML. These tests pin the
-shape the rest of the epic relies on — 17 codes, ``kind`` stored as data
+shape the rest of the epic relies on — 18 codes, ``kind`` stored as data
 rather than derived from the code prefix, the verdict snapshot fields, and a
 ``reference.primitive.*`` entry in both message catalogs for every row.
 """
@@ -27,16 +27,17 @@ CATALOG_YAML = REPO / "docs" / "plans" / "process-library" / "_catalog.yaml"
 
 ROWS = catalog_data.PRIMITIVES
 VERDICTS = {"strong", "better_than_human", "draft", "no"}
-# Golden hash of catalog v1.1 as seeded by v2prim01 and rewritten by v2prim03 — see
-# test_seed_content_is_pinned for what bumping it commits you to.
-SEED_SHA256 = "0aa0e729ab05993a37a6d417d222e65a8ed2fb839248d8a63492b805b24fce51"
+# Golden hash of catalog v1.2 as seeded by v2prim01, rewritten by v2prim03 and
+# by hrp1290media (P14, the P9 wording) — see test_seed_content_is_pinned for
+# what bumping it commits you to.
+SEED_SHA256 = "f80f4df8f29ac5c32ecdceb4e93d10318deaeecfcc3e4fae296ba50d3fd5f1da"
 
 
-def test_seed_has_17_unique_codes():
+def test_seed_has_18_unique_codes():
     codes = [r["code"] for r in ROWS]
-    assert len(codes) == 17
-    assert len(set(codes)) == 17
-    assert len({r["i18n_key"] for r in ROWS}) == 17
+    assert len(codes) == 18
+    assert len(set(codes)) == 18
+    assert len({r["i18n_key"] for r in ROWS}) == 18
     # seed_insert() binds by SEED_COLUMNS: every row must carry exactly them.
     for r in ROWS:
         assert tuple(r) == catalog_data.SEED_COLUMNS, r["code"]
@@ -47,7 +48,7 @@ def test_kind_is_data_not_a_code_prefix():
     for r in ROWS:
         by_kind.setdefault(r["kind"], []).append(r["code"])
     assert set(by_kind) == {"cognitive", "boundary"}
-    assert len(by_kind["cognitive"]) == 13
+    assert len(by_kind["cognitive"]) == 14
     assert len(by_kind["boundary"]) == 4
 
 
@@ -59,7 +60,7 @@ def test_every_row_carries_the_verdict_snapshot():
         assert isinstance(r["ai_as_of"], date), r["code"]
         assert r["ai_basis"], r["code"]
         assert r["ai_verdict"] in VERDICTS, r["code"]
-        assert r["introduced_in"] in {"v1", "v1.1"}, r["code"]
+        assert r["introduced_in"] in {"v1", "v1.1", "v1.2"}, r["code"]
         assert r["title_en"].strip(), r["code"]
 
 
@@ -156,7 +157,7 @@ async def test_seed_insert_is_idempotent(db):
     await db.commit()
 
     rows = (await db.execute(select(Primitive))).scalars().all()
-    assert len(rows) == 17
+    assert len(rows) == 18
     assert {r.code for r in rows if r.kind == "boundary"} == {"B1", "B2", "B3", "B4"}
     assert all(r.retired_in is None and r.merged_into_id is None for r in rows)
     p11 = next(r for r in rows if r.code == "P11")

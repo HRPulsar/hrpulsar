@@ -1,17 +1,20 @@
-"""Built-in agent packs — the nine of decision O5 (2026-08-31).
+"""Built-in agent packs — the nine of decision O5 (2026-08-31) and
+``media_generation`` of catalog v1.2 (2026-12-04, HRP-1290).
 
 A pack is a class of agents covering a fixed set of capability primitives.
 The construction is dictated by the catalog (REFACTOR_PLAN §2.4): every
 pack reads its input (P1) and adds the one capability the catalog says an
 agent does well; ``coordinator`` and ``scripted_dialogue`` carry the v1.1
-"yes" codes P11 / P12. No pack declares P6 / P7 / P8 (verdict "no") or a
-boundary code — ``tests/unit/test_ai_workforce_packs.py`` pins that.
+"yes" codes P11 / P12, ``media_generation`` the v1.2 draft code P14. No
+pack declares P6 / P7 / P8 (verdict "no") or a boundary code —
+``tests/unit/test_ai_workforce_packs.py`` pins that.
 
 English only: this file reaches the public tree. Labels for the UI live in
 ``frontend/messages/*.json`` under ``reference.agentPack.<i18n_key>``.
 
-``seed_statements()`` is shared by migration ``v2agnt01`` and
-``service.seed_packs`` so a test of the seed exercises what production runs.
+``seed_statements()`` is shared by migrations ``v2agnt01`` and
+``hrp1290media`` and ``service.seed_packs`` so a test of the seed exercises
+what production runs.
 It resolves ``primitives.id`` by code at run time — the table, not
 ``catalog_data``, is the source of truth once the catalog is seeded.
 """
@@ -123,6 +126,20 @@ PACKS: list[dict[str, Any]] = [
         "i18n_key": "scripted_dialogue",
         "sort_index": 8,
         "primitives": ["P1", "P12"],
+    },
+    {
+        # One role for images, video and audio: the construction is the
+        # same, and three near-identical roles would blur the choice.
+        "code": "media_generation",
+        "title_en": "Media generation",
+        "description_en": (
+            "Generates images, video or audio from a brief within the brand "
+            "and rights constraints; a person accepts the result before it is "
+            "published"
+        ),
+        "i18n_key": "media_generation",
+        "sort_index": 9,
+        "primitives": ["P1", "P14"],
     },
 ]
 

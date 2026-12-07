@@ -259,6 +259,14 @@ class WorkStep(BaseModel, TenantMixin):
     # breakdown, editable by hand; the process screen groups by it. Null on
     # a breakdown made before, which then shows no group headers.
     phase: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    # HRP-1281: the business function the step needs, a key of
+    # ``company.subject_areas``; matching offers it only people whose
+    # division has it. Null - anyone. Named by the breakdown; a hand pick
+    # sets ``subject_area_manual`` and survives a re-run of the step.
+    subject_area: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    subject_area_manual: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # Set on the gaps report; falls back to the container's default.
     gap_label: Mapped[str | None] = mapped_column(String(10), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -290,6 +298,15 @@ class WorkStep(BaseModel, TenantMixin):
     manual_pack_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ai_agent_packs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # HRP-1291: which of the tenant's bots of the step's AI role does the
+    # step; null - the role's own (``coverage._match_agent``). It does not
+    # change the role. A deleted bot drops it.
+    manual_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ai_agents.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -675,3 +692,72 @@ class WorkStepSkill(BaseModel, TenantMixin):
         DateTime(timezone=True), nullable=True
     )
     catalog_version: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
+# HRP-1295: what a bot says a run of a step ended in - the result went out,
+# a draft went to its checker, the input went to a person, the run broke.
+RUN_STATUSES = ("done", "handed_over", "escalated", "failed")
+RUN_COUNT_MAX = 10_000
+RUN_REF_MAX = 200
+
+
+class WorkStepRun(BaseModel, TenantMixin):
+    """HRP-1295: a bot's report of runs of one step (``POST /api/v1/runs``) -
+    a status, how many runs and when, and a digest of the runner's own id
+    of the run. Nothing about people and nothing of the content: the fact
+    is counted per step and process, never per person. The id is free text
+    the runner chooses - it could be anything, a customer's name included -
+    so only a keyed digest of it is kept, all the duplicate check needs.
+
+    The row belongs to the process: a step deleted or replaced by a new
+    breakdown leaves it with ``step_id`` NULL, out of every figure, and the
+    process keeps its history. The bot is the one whose key sent it, not
+    the step's bot of the day.
+
+    ponytail: no clean-up of old rows; drop those older than 400 days once
+    the volume asks for it."""
+
+    __tablename__ = "work_step_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", RUN_STATUSES), name="ck_work_step_runs_status"),
+        CheckConstraint(
+            f"count >= 1 AND count <= {RUN_COUNT_MAX}", name="ck_work_step_runs_count"
+        ),
+        # A runner retrying a report sends the same ``ref``; numbering per
+        # step is allowed, so the step is part of it.
+        Index(
+            "uq_work_step_runs_ref",
+            "agent_id",
+            "step_id",
+            "ref_hash",
+            unique=True,
+            postgresql_where=text("ref_hash IS NOT NULL"),
+        ),
+        Index("ix_work_step_runs_step_finished", "step_id", "finished_at"),
+    )
+
+    container_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("work_containers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    step_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("work_steps.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ai_agents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # HMAC-SHA256 hex of the report's ``ref`` (``runs_service._ref_hash``);
+    # None for a report without one.
+    ref_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -949,6 +949,7 @@ def _step(row: dict[str, Any], step: WorkStep, catalog) -> ResultStep:
         title=step.title,
         description=step.description,
         phase=step.phase,
+        subject_area=step.subject_area,
         codes=row["codes"],
         hours_per_run=float(step.hours_per_run) if step.hours_per_run else None,
         runs_per_year=step.runs_per_year,

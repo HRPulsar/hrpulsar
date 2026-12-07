@@ -23,7 +23,7 @@ from app.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.recruitment.scope import vacancy_scope
-from app.modules.work import access, bundle, coverage, service
+from app.modules.work import access, bundle, coverage, runs_service, service
 from app.modules.work.models import WorkContainer
 from app.modules.work.schemas import (
     AccessOwnerRead,
@@ -579,8 +579,14 @@ async def get_step_skill(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.read_step),
 ):
-    """The step's bot instruction and where its generation stands."""
-    return await service.get_step_skill(db, actor.tenant_id, step_id)
+    """The step's bot instruction and where its generation stands. HRP-1295:
+    as handed out - with "Report each run" once the step's bot has a run
+    key; the stored file is not touched."""
+    skill = await service.get_step_skill(db, actor.tenant_id, step_id)
+    read = SkillRead.model_validate(skill)
+    return read.model_copy(
+        update={"content": await runs_service.delivered(db, actor.tenant_id, skill)}
+    )
 
 
 @router.get("/steps/{step_id}/skill/download")
@@ -589,14 +595,15 @@ async def download_step_skill(
     db: AsyncSession = Depends(get_db),
     actor: access.Actor = Depends(access.read_step),
 ):
-    """The step's bot instruction as a file. The name is fixed ASCII (the
-    Agent Skills format wants ``SKILL.md``), so no RFC 5987 encoding is
-    needed."""
+    """The step's bot instruction as a file, as ``get_step_skill`` hands it
+    out. The name is fixed ASCII (the Agent Skills format wants
+    ``SKILL.md``), so no RFC 5987 encoding is needed."""
     skill = await service.get_step_skill(db, actor.tenant_id, step_id)
-    if skill.content is None:
+    content = await runs_service.delivered(db, actor.tenant_id, skill)
+    if content is None:
         raise AppError("work_skill_not_found", 404)
     return Response(
-        content=skill.content,
+        content=content,
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="SKILL.md"'},
     )

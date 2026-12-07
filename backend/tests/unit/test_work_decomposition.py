@@ -16,6 +16,7 @@ import pytest
 from app.core import billing_hooks
 from app.core.errors import AppError
 from app.modules.ai import llm_client
+from app.modules.company.subject_areas import SUBJECT_AREAS
 from app.modules.primitives import catalog_data
 from app.modules.work import _examples, coverage, prompts, service, tasks
 from app.modules.work.models import WorkDecompositionSession, WorkStep
@@ -26,6 +27,7 @@ from app.modules.work.schemas import (
     DecompositionSchema,
     ReclassifyRequest,
     SessionRead,
+    StepClassification,
     StepCreate,
     StepUpdate,
 )
@@ -72,6 +74,8 @@ _CLASSES = {
             "primitives": ["P1"],
             "responsibility": "none",
             "output_type": "draft",
+            # HRP-1281: the business function, from this call.
+            "subject_area": "legal",
             "evidence": [
                 {"code": "P1", "quote": "logs the request", "confidence": 0.9}
             ],
@@ -91,6 +95,8 @@ _CLASSES = {
             "primitives": ["P2", "P99"],
             "responsibility": "none",
             "output_type": "draft",
+            # Not a key of the list: no area, the paid answer stands.
+            "subject_area": "Retail",
             "evidence": [
                 {"code": "P2", "quote": "against our playbook", "confidence": 0.6},
                 {"code": "P99", "quote": "x", "confidence": 1.0},
@@ -176,7 +182,30 @@ class TestCorpus:
             assert 2 <= len(runs) <= 6, question["title"]
         system = prompts.build_system_prompt(catalog_data.PRIMITIVES)
         assert "`phase`: a short name, one to three words" in system
-        assert prompts.PROMPT_VERSION == "v2work.v13"
+        assert prompts.PROMPT_VERSION == "v2work.v15"
+
+    def test_the_classification_takes_a_known_area_and_drops_the_rest(self):
+        """HRP-1281: a key off the list, in another case or empty costs the
+        step its area, not the paid answer."""
+        base = {"evidence": []}
+        assert StepClassification(**base, subject_area=" Sales ").subject_area == (
+            "sales"
+        )
+        # A label written out instead of its key is still that key.
+        for near in ("Customer support", "customer-support", " CUSTOMER_SUPPORT"):
+            assert StepClassification(**base, subject_area=near).subject_area == (
+                "customer_support"
+            )
+        for odd in ("retail", "", None, 3, "Data & analytics"):
+            assert StepClassification(**base, subject_area=odd).subject_area is None
+        assert StepClassification(**base).subject_area is None
+
+    def test_the_classify_task_names_every_area_and_the_examples_use_them(self):
+        task = prompts.classify_system_blocks(catalog_data.PRIMITIVES)[1]
+        assert all(f"`{key}`" in task for key in SUBJECT_AREAS)
+        used = {s["subject_area"] for _q, a in _examples.EXAMPLES for s in a["steps"]}
+        assert None in used and used - {None} <= set(SUBJECT_AREAS)
+        assert prompts.PROMPT_VERSION == "v2work.v15"
 
     def test_a_phase_is_trimmed_and_cut_not_refused(self):
         """A paid answer is not failed over a stage name: blank is none and
@@ -346,6 +375,8 @@ class TestWorker:
         # HRP-1280: the stage from phase one; none named is none.
         assert [s["phase"] for s in steps] == ["Intake", "Sign-off", None]
         assert sess.phase is None
+        # HRP-1281: the area from phase two; one off the list is none.
+        assert [s["subject_area"] for s in steps] == ["legal", None, None]
         # Evidence follows the kept codes: one entry per code, unknown and
         # duplicate entries dropped.
         assert steps[0]["evidence"] == [
@@ -782,6 +813,53 @@ class TestReclassify:
         await db.refresh(c)
         assert c.status == "draft"
 
+    @staticmethod
+    def _sales(*_a, schema=None, **_k):
+        return schema.model_validate(
+            {
+                "steps": [
+                    {
+                        "primitives": ["P7"],
+                        "subject_area": "sales",
+                        "evidence": [
+                            {"code": "P7", "quote": "supplier", "confidence": 0.8}
+                        ],
+                    }
+                ]
+            }
+        )
+
+    async def test_reclassify_names_the_area_of_a_step_left_to_the_model(
+        self, db, tenant, user, primitives
+    ):
+        """HRP-1281: a re-run of one step names its business function."""
+        _c, _first, second = await self._two_steps(db, tenant, user)
+        with patch.object(llm_client, "generate_json", side_effect=self._sales):
+            updated = await service.reclassify_step(
+                db, tenant.id, second["id"], ReclassifyRequest(comment="A sale")
+            )
+        assert updated["subject_area"] == "sales"
+
+    @pytest.mark.parametrize("picked", ["legal", None])
+    async def test_reclassify_keeps_an_area_picked_by_hand(
+        self, db, tenant, user, primitives, picked
+    ):
+        """A hand pick - an area or «any department» - outranks the model."""
+        _c, _first, second = await self._two_steps(db, tenant, user)
+        if picked is None:
+            await service.update_step(
+                db, tenant.id, second["id"], StepUpdate(subject_area="legal")
+            )
+        await service.update_step(
+            db, tenant.id, second["id"], StepUpdate(subject_area=picked)
+        )
+        with patch.object(llm_client, "generate_json", side_effect=self._sales):
+            updated = await service.reclassify_step(
+                db, tenant.id, second["id"], ReclassifyRequest(comment="A sale")
+            )
+        assert updated["subject_area"] == picked
+        assert updated["primitive_codes"] == ["P7"]
+
     async def test_reclassify_classifies_a_step_typed_in_without_codes(
         self, db, tenant, user, primitives
     ):
@@ -845,7 +923,13 @@ class TestApply:
         sess.status = "ready"
         sess.payload = {
             "steps": [
-                {**s, **c, "primitives": [p for p in c["primitives"] if p != "P99"]}
+                {
+                    **s,
+                    **c,
+                    "primitives": [p for p in c["primitives"] if p != "P99"],
+                    # As the worker writes it: an area off the list is none.
+                    "subject_area": StepClassification(**c).subject_area,
+                }
                 for s, c in zip(_PAYLOAD["steps"], _CLASSES["steps"], strict=True)
             ]
         }
@@ -893,6 +977,9 @@ class TestApply:
         assert [s["phase"] for s in steps] == ["Intake", "Sign-off", None]
         rows = (await coverage.compute(db, tenant.id, c.id))["steps"]
         assert [r["phase"] for r in rows] == ["Intake", "Sign-off", None]
+        # HRP-1281: so does the area, as the model's, not a hand pick.
+        assert [s["subject_area"] for s in steps] == ["legal", None, None]
+        assert [r["subject_area"] for r in rows] == ["legal", None, None]
         assert manual["id"] not in {s["id"] for s in steps}
         await db.refresh(c)
         assert c.source == "ai"

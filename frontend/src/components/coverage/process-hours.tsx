@@ -41,6 +41,30 @@ export function ProcessHours({
       {t("setWeights")}
     </Button>
   );
+  // HRP-1295: the plan against what the bots reported - once one AI step did.
+  // The first reports free tenths of an hour: shown so, never rounded to 0.
+  const fact = coverage.hours.fact_30d;
+  const factHours = (value: number) =>
+    value > 0 && value < 0.05
+      ? `< ${(0.1).toLocaleString(locale)}`
+      : value < 10
+        ? value.toLocaleString(locale, { maximumFractionDigits: 1 })
+        : round(value);
+  const factLine = fact && (
+    <p
+      className="font-medium"
+      data-testid="coverage-hours-fact"
+      data-freed={Math.round(fact.freed)}
+      data-plan={Math.round(fact.plan_freed)}
+    >
+      {t("hoursFact", {
+        freed: factHours(fact.freed),
+        plan: factHours(fact.plan_freed),
+        reporting: fact.steps_reporting,
+        steps: fact.ai_steps,
+      })}
+    </p>
+  );
 
   if (h.before === 0) {
     return (
@@ -48,6 +72,7 @@ export function ProcessHours({
         <p className="text-sm font-medium text-muted-foreground">{t("hoursTitle")}</p>
         <p className="mt-1 text-2xl font-semibold">{t("hoursNone")}</p>
         <p className="mt-1 text-sm text-muted-foreground">{t("hoursNoneText")}</p>
+        {factLine && <div className="mt-3 text-sm">{factLine}</div>}
         {editButton && <div className="mt-3">{editButton}</div>}
       </section>
     );
@@ -105,6 +130,7 @@ export function ProcessHours({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t pt-3 text-sm">
         <div className="min-w-0 space-y-1">
+          {factLine}
           {coverage.hours.automated > 0 && (
             <p data-testid="coverage-hours-automated" data-hours={Math.round(coverage.hours.automated)}>
               {t.rich("hoursBotsWork", {

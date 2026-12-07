@@ -50,6 +50,8 @@ import { CompanyTabs } from "@/components/company/company-tabs";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useAuth } from "@/context/auth-context";
 import { headCandidates } from "@/lib/division-heads";
+import { SubjectAreaSelect } from "@/components/subject-area-select";
+import type { SubjectArea } from "@/lib/subject-areas";
 import { toast } from "sonner";
 import Link from "next/link";
 import { MoreHorizontal, Pencil, Plus, Trash2, Upload } from "lucide-react";
@@ -224,6 +226,7 @@ const emptyTenantForm = { name: "", slug: "" };
 const emptyDivisionForm = {
   name: "",
   description: "",
+  subject_area: "" as SubjectArea | "",
   parent_id: "",
   manager_id: "",
   deputy_manager_id: "",
@@ -356,6 +359,7 @@ export default function CompanyPage() {
     setDivForm({
       name: "",
       description: "",
+      subject_area: "",
       parent_id: parentId || "",
       manager_id: "",
       deputy_manager_id: "",
@@ -372,6 +376,7 @@ export default function CompanyPage() {
     setDivForm({
       name: d.name,
       description: d.description || "",
+      subject_area: d.subject_area ?? "",
       parent_id: d.parent_id || "",
       manager_id: d.manager_id || "",
       deputy_manager_id: d.deputy_manager_id || "",
@@ -389,6 +394,7 @@ export default function CompanyPage() {
     try {
       const payload = {
         ...divForm,
+        subject_area: divForm.subject_area || null,
         parent_id: divForm.parent_id || null,
         manager_id: divForm.manager_id || null,
         deputy_manager_id: divForm.deputy_manager_id || null,
@@ -656,6 +662,20 @@ export default function CompanyPage() {
                 }
                 rows={2}
               />
+            </div>
+            <div className="space-y-2">
+              <Label>{t("subjectArea")}</Label>
+              <SubjectAreaSelect
+                value={divForm.subject_area || null}
+                onChange={(area) =>
+                  setDivForm({ ...divForm, subject_area: area ?? "" })
+                }
+                noneLabel={t("subjectAreaNone")}
+                testId="company-modal-division-select-subject-area"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("subjectAreaHint")}
+              </p>
             </div>
             <div className="space-y-2">
               <Label>{t("parentDivision")}</Label>

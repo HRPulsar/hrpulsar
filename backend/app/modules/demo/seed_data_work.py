@@ -161,18 +161,37 @@ COMPETENCE_PRIMITIVES: dict[str, list[str]] = {
 # ``pack`` is the built-in agent type's code. The names sort the same way in
 # every seed locale, so the step both agents could take goes to the same one.
 
+#
+# HRP-1295: ``key`` is what a step names its own bot and its reports by;
+# ``run_key`` - the bot has an active run report key, seeded as the hash of
+# bytes nobody keeps, so the screen reads it as reporting. "Voice bot" is a
+# second bot of the chatbot's role, put on one step by hand (HRP-1291); it
+# sorts after "Customer chatbot" in every locale, so the role's own steps
+# stay the chatbot's.
+
 DEMO_AGENTS: list[dict] = [
     {
+        "key": "customer_chatbot",
         "name": "Customer chatbot",
         "pack": "scripted_dialogue",
         "category": "chat",
         "data_classification": "customer_data",
+        "run_key": True,
     },
     {
+        "key": "scheduler",
         "name": "Scheduler",
         "pack": "coordinator",
         "category": "agent",
         "data_classification": "internal",
+    },
+    {
+        "key": "voice_bot",
+        "name": "Voice bot",
+        "pack": "scripted_dialogue",
+        "category": "chat",
+        "data_classification": "customer_data",
+        "run_key": True,
     },
 ]
 
@@ -220,6 +239,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Register the request from any channel and give it a number",
                 "phase": "Intake",
+                "subject_area": "customer_support",
                 "description": (
                     "Who is asking, about what and through which channel, "
                     "taken from the call, the email or the chat into one record."
@@ -230,10 +250,19 @@ WORK_CONTAINERS: list[dict] = [
                 "output_type": "draft",
                 "hours_per_run": 0.1,
                 "runs_per_year": 2400,
+                # HRP-1295: the chatbot's reports of the last 30 days, about
+                # on plan (2400 a year is ~197 in 30 days).
+                "runs_30d": {
+                    "agent": "customer_chatbot",
+                    "done": 184,
+                    "escalated": 9,
+                    "failed": 3,
+                },
             },
             {
                 "title": "Determine the topic and urgency of the request",
                 "phase": "Intake",
+                "subject_area": "customer_support",
                 "description": (
                     "Topic and priority by the published rules: what is "
                     "broken, for how many people, and how fast it is needed."
@@ -247,6 +276,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Send the request to the right specialist",
                 "phase": "Intake",
+                "subject_area": "customer_support",
                 "description": (
                     "Technical support, sales or accounting — by the routing "
                     "table, not by who happens to be online."
@@ -260,6 +290,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Contact the customer and clarify the details of the problem",
                 "phase": "Diagnose",
+                "subject_area": "customer_support",
                 "description": (
                     "The standard questions for this type of request: what "
                     "exactly happens, since when, on which account."
@@ -269,10 +300,15 @@ WORK_CONTAINERS: list[dict] = [
                 "output_type": "draft",
                 "hours_per_run": 0.15,
                 "runs_per_year": 1200,
+                # HRP-1295: the step's own bot (HRP-1291), well below its
+                # plan of ~99 runs in 30 days - what the fact is there for.
+                "bot": "voice_bot",
+                "runs_30d": {"agent": "voice_bot", "done": 38, "escalated": 6},
             },
             {
                 "title": "Look for an answer in the knowledge base and past requests",
                 "phase": "Diagnose",
+                "subject_area": "customer_support",
                 "description": (
                     "The article or the closed request that matches, checked "
                     "against this customer's setup before it is trusted."
@@ -286,6 +322,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Find the cause together with the engineer on duty",
                 "phase": "Diagnose",
+                "subject_area": "software_development",
                 "description": (
                     "For what the knowledge base cannot answer: the "
                     "customer's report, the logs and the recent releases, "
@@ -300,6 +337,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Show the customer the fix hands on",
                 "phase": "Resolve",
+                "subject_area": "customer_support",
                 "description": (
                     "A screen share where the customer's admin makes the "
                     "change themselves, corrected as they go."
@@ -313,6 +351,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Tell the customer the timeline and the current status",
                 "phase": "Resolve",
+                "subject_area": "customer_support",
                 "description": (
                     "When the investigation takes longer: what is being done, "
                     "when to expect an answer, and an update when the status "
@@ -327,6 +366,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Write the customer the solution",
                 "phase": "Resolve",
+                "subject_area": "customer_support",
                 "description": (
                     "The answer for this customer: what happened, what to do, "
                     "and what we are doing about it."
@@ -340,6 +380,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Decide on a disputed invoice: refund, discount or refusal",
                 "phase": "Resolve",
+                "subject_area": "finance",
                 "description": (
                     "What the contract says, what the customer is worth to us "
                     "and what the precedent costs — and the call on the money."
@@ -354,6 +395,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Record the result and close the request",
                 "phase": "Close",
+                "subject_area": "customer_support",
                 "description": (
                     "What was done, the cause and the product area, by the "
                     "closing checklist, so the data is ready for analysis."
@@ -368,6 +410,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Ask the customer to rate the service",
                 "phase": "Close",
+                "subject_area": "customer_support",
                 "description": (
                     "The survey goes out after closing, a reminder follows if "
                     "there is no answer, and the score lands on the request."
@@ -412,6 +455,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Export the month's primary data from CRM, ERP and accounting",
                 "phase": "Collect",
+                "subject_area": "data_analytics",
                 "description": (
                     "Sales, marketing, production and finance figures, each "
                     "out of the system it lives in."
@@ -426,6 +470,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Check the data for completeness and correctness",
                 "phase": "Collect",
+                "subject_area": "data_analytics",
                 "description": (
                     "Every department and every period in place, totals that "
                     "add up, no empty or duplicated rows."
@@ -440,6 +485,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Hand the data over to the analytics team or finance",
                 "phase": "Collect",
+                "subject_area": None,
                 "description": (
                     "Who has handed over their data and who has not, with a "
                     "reminder to the late ones."
@@ -453,6 +499,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Reconcile the figures between the systems",
                 "phase": "Consolidate",
+                "subject_area": "finance",
                 "description": (
                     "Every number that appears in two systems compared, and "
                     "each discrepancy resolved with its owner."
@@ -467,6 +514,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Bring all the figures into single tables",
                 "phase": "Consolidate",
+                "subject_area": "data_analytics",
                 "description": (
                     "One set of tables in the agreed structure, each metric "
                     "computed the way its definition says."
@@ -481,6 +529,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Build the KPI reports",
                 "phase": "Analyse",
+                "subject_area": "data_analytics",
                 "description": (
                     "The key metrics against the plan, in the layout the "
                     "leadership already knows how to read."
@@ -494,6 +543,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Explain the deviations from the plan and the trends",
                 "phase": "Analyse",
+                "subject_area": "data_analytics",
                 "description": (
                     "The deals, releases, hires and outages behind every "
                     "figure that moved, until the explanation holds."
@@ -508,6 +558,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Have the middle managers review the report pack",
                 "phase": "Approve",
+                "subject_area": None,
                 "description": (
                     "Each manager checks the figures of their area against "
                     "what they know happened in the month."
@@ -522,6 +573,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Approve the report pack",
                 "phase": "Approve",
+                "subject_area": None,
                 "description": (
                     "The top management reads the pack and signs it off as "
                     "the company's official numbers for the month."
@@ -535,6 +587,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Present the results at the meeting",
                 "phase": "Present",
+                "subject_area": None,
                 "description": (
                     "The leadership walks through the same numbers together "
                     "and agrees what to do about them."
@@ -548,6 +601,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Send the final documents to the stakeholders",
                 "phase": "Present",
+                "subject_area": None,
                 "description": (
                     "The agreed list, the agreed day, and a confirmation that "
                     "it arrived."
@@ -561,6 +615,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Decide how to adjust the strategy for the next period",
                 "phase": "Present",
+                "subject_area": None,
                 "description": (
                     "What the month means for the plan: what to keep, what to "
                     "change, and who does it."
@@ -615,6 +670,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Define the boundaries of the security system",
                 "phase": "Preparation",
+                "subject_area": "information_security",
                 "description": (
                     "Which systems, data, offices and suppliers are in scope, "
                     "out of the architecture docs, the contracts and the "
@@ -630,6 +686,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Analyse the current state and find the weak spots",
                 "phase": "Preparation",
+                "subject_area": "information_security",
                 "description": (
                     "Every requirement of the standard against what the "
                     "company actually does today, with the gaps written down."
@@ -644,6 +701,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Write the security rules and the risk assessment method",
                 "phase": "Documentation",
+                "subject_area": "information_security",
                 "description": (
                     "The policy set and the method of scoring risks, in the "
                     "wording an auditor expects."
@@ -658,6 +716,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Assess the risks and approve the protection plan",
                 "phase": "Documentation",
+                "subject_area": None,
                 "description": (
                     "Which risks we accept, which we reduce and which we "
                     "transfer: a business call, signed by the owner."
@@ -671,6 +730,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Set up the technical controls",
                 "phase": "Implementation",
+                "subject_area": "information_security",
                 "description": (
                     "Access settings, encryption, logging, backup and restore "
                     "— the ones the analysis found missing."
@@ -685,6 +745,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Introduce the rules for employees and train the staff",
                 "phase": "Implementation",
+                "subject_area": "information_security",
                 "description": (
                     "Everyone gets the rules and the course, reminders go "
                     "out, and the completion record is chased until it is "
@@ -699,6 +760,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Collect the evidence that the processes work",
                 "phase": "Implementation",
+                "subject_area": "information_security",
                 "description": (
                     "Screenshots, exports, tickets and logs, filed against "
                     "the requirement they prove."
@@ -713,6 +775,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Run the internal audit",
                 "phase": "Internal audit",
+                "subject_area": "information_security",
                 "description": (
                     "An independent pass over the evidence, and a verdict on "
                     "whether each control really works."
@@ -733,6 +796,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Hold the management readiness review",
                 "phase": "Internal audit",
+                "subject_area": None,
                 "description": (
                     "The audit findings, the open issues and the resources, "
                     "settled into decisions the leadership stands behind."
@@ -746,6 +810,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Apply to an accredited certification body",
                 "phase": "Certification",
+                "subject_area": "information_security",
                 "description": (
                     "The application form filled in from our scope, policies "
                     "and evidence, and sent with the documents."
@@ -760,6 +825,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Pass stage 1: the auditor's review of the documents",
                 "phase": "Certification",
+                "subject_area": "information_security",
                 "description": (
                     "The auditor's questions about the documents, about work "
                     "we have to explain rather than recite."
@@ -780,6 +846,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Pass stage 2: the on-site audit",
                 "phase": "Certification",
+                "subject_area": "information_security",
                 "description": (
                     "The auditors on site, talking to the people who run the "
                     "controls and looking at how the work is done."
@@ -800,6 +867,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Plan the annual surveillance audits and the renewal",
                 "phase": "Maintenance",
+                "subject_area": "information_security",
                 "description": (
                     "A surveillance audit every year and the recertification "
                     "in three years — on the calendar, not in someone's memory."
@@ -855,6 +923,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Create the customer card in the CRM from the closed deal",
                 "phase": "Handover",
+                "subject_area": "sales",
                 "description": (
                     "Company, contacts, plan and contract terms, taken from "
                     "the deal sales handed over."
@@ -868,6 +937,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Send the welcome letter and the implementation plan within 24 hours",
                 "phase": "Handover",
+                "subject_area": "customer_support",
                 "description": (
                     "The first contact: who the customer's curator is, what "
                     "happens next and by when."
@@ -881,6 +951,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Hold the kick-off meeting and clarify the goals",
                 "phase": "Kick-off",
+                "subject_area": "customer_support",
                 "description": (
                     "Getting to know the customer's team: what they want from "
                     "the product and what success looks like for them."
@@ -894,6 +965,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Draw up the individual launch checklist",
                 "phase": "Kick-off",
+                "subject_area": "customer_support",
                 "description": (
                     "What needs to be configured, imported and trained for "
                     "this customer, out of the kick-off notes."
@@ -907,6 +979,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Create the account, issue access and configure the basic settings",
                 "phase": "Setup",
+                "subject_area": "customer_support",
                 "description": (
                     "The workspace, the users and their roles, and the "
                     "settings from the checklist."
@@ -920,6 +993,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Run the first training demo for the customer's staff",
                 "phase": "Training",
+                "subject_area": "customer_support",
                 "description": (
                     "A live demo on the customer's own data, prepared for "
                     "their tasks, with questions answered on the spot."
@@ -933,6 +1007,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Supervise the customer's first practical steps in the system",
                 "phase": "Training",
+                "subject_area": "customer_support",
                 "description": (
                     "The customer does the first real tasks themselves, and "
                     "the curator corrects them as they go."
@@ -946,6 +1021,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Introduce the support rules and give access to the knowledge base",
                 "phase": "Training",
+                "subject_area": "customer_support",
                 "description": (
                     "How and where to ask for help, what answer times to "
                     "expect, and a login to the knowledge base."
@@ -959,6 +1035,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Schedule the check-in call two weeks after the launch",
                 "phase": "Check-in",
+                "subject_area": "customer_support",
                 "description": (
                     "The date on both calendars and a reminder the day before."
                 ),
@@ -971,6 +1048,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Hold the check-in call: collect feedback and resolve the difficulties",
                 "phase": "Check-in",
+                "subject_area": "customer_support",
                 "description": (
                     "What works, what gets in the way, and what we fix for "
                     "the customer and by when."
@@ -984,6 +1062,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Issue the first invoice under the contract",
                 "phase": "Go-live",
+                "subject_area": "finance",
                 "description": (
                     "The amount, the period and the details from the "
                     "contract, checked before it goes out."
@@ -1000,6 +1079,7 @@ WORK_CONTAINERS: list[dict] = [
                 # be done on the steps just generated.
                 "title": "Decide whether the launch is complete or needs more time",
                 "phase": "Go-live",
+                "subject_area": "customer_support",
                 "description": (
                     "What on the checklist is done, what is not and what it "
                     "risks — and the call: the customer goes to “Active” "
@@ -1015,6 +1095,7 @@ WORK_CONTAINERS: list[dict] = [
             {
                 "title": "Move the customer to “Active” and hand them over to regular service",
                 "phase": "Go-live",
+                "subject_area": "customer_support",
                 "description": (
                     "The status changed in the CRM and the account assigned "
                     "to the support team by the rota."

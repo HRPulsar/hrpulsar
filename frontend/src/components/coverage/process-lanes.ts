@@ -7,6 +7,7 @@
 import {
   CANDIDATE_MODES,
   TODO_KEYS,
+  type AutomationMode,
   type Coverage,
   type CoverageHours,
   type CoverageHuman,
@@ -40,6 +41,20 @@ export function laneOf(row: Pick<CoverageStep, "mode" | "in_scope">): Lane {
   if (row.mode === "automatable") return "ai";
   if (row.mode === "draft_then_review" || row.mode === "review_required") return "review";
   return "people";
+}
+
+/** A hand override puts the step in a lane; one mode stands for each. */
+export const LANE_MODE: Record<Lane, AutomationMode> = {
+  ai: "automatable",
+  review: "draft_then_review",
+  people: "blocked_judgment",
+};
+
+/** HRP-1287: an editor drags a step to another lane. Not one out of scope -
+ * it stays with people whatever its mode (`effective_mode`) - nor one not
+ * split yet. */
+export function canDrag(row: CoverageStep, canEdit: boolean): boolean {
+  return canEdit && row.in_scope && row.verdict !== "unclassified";
 }
 
 export interface TodoContext {

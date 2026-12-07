@@ -30,6 +30,7 @@ const listSteps = vi.fn();
 const listPrimitives = vi.fn();
 const latestDecomposition = vi.fn();
 const getCoverage = vi.fn();
+const applyDecomposition = vi.fn();
 const routerReplace = vi.fn();
 let search = "";
 // The unit price of one bot instruction; null where nothing is charged.
@@ -52,6 +53,7 @@ vi.mock("@/lib/api/work", async (importOriginal) => ({
     listPrimitives,
     latestDecomposition,
     getCoverage,
+    applyDecomposition,
     registerAgent: vi.fn(),
   },
 }));
@@ -67,6 +69,29 @@ vi.mock("@/hooks/use-cost-confirmation", () => ({
   useCostConfirmation: () => ({ cost: instructionCost }),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// HRP-1281: a native select stands in for the base-ui picker - the panel's
+// wiring is under test, not the popup.
+vi.mock("@/components/subject-area-select", () => ({
+  SubjectAreaSelect: ({
+    value,
+    onChange,
+    testId,
+  }: {
+    value: string | null;
+    onChange: (value: string | null) => void;
+    testId: string;
+  }) => (
+    <select
+      data-testid={testId}
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value || null)}
+    >
+      <option value="">-</option>
+      <option value="sales">sales</option>
+      <option value="legal">legal</option>
+    </select>
+  ),
+}));
 
 const { ProcessHours } = await import("@/components/coverage/process-hours");
 const { ToFinish, BUNDLE_FILE_NAME } = await import("@/components/coverage/to-finish");
@@ -690,8 +715,9 @@ describe("StepPanel", () => {
   const onSkill = vi.fn();
   const onOverride = vi.fn();
   const onLoadPacks = vi.fn();
+  const onGrounds = vi.fn();
   beforeEach(() => {
-    for (const fn of [onSaved, onHire, onSkill, onOverride, onLoadPacks]) fn.mockReset();
+    for (const fn of [onSaved, onHire, onSkill, onOverride, onLoadPacks, onGrounds]) fn.mockReset();
     updateStep.mockImplementation(async (id: string, patch: Partial<WorkStep>) => ({ id, ...patch }));
   });
 
@@ -718,7 +744,7 @@ describe("StepPanel", () => {
         onSkill={onSkill}
         onHire={onHire}
         onAssign={() => {}}
-        onGrounds={() => {}}
+        onGrounds={onGrounds}
         onEditHours={() => {}}
         onOverride={onOverride}
         onSaved={onSaved}
@@ -790,6 +816,36 @@ describe("StepPanel", () => {
     await renderPanel("s7", { canOpenHireNeed: false });
     expect(byId("coverage-btn-hire-s7")).toBeNull();
     expect(byId("coverage-btn-assign-executor-s7")).not.toBeNull();
+    // HRP-1281: nobody of the step's area to develop, no line.
+    expect(byId("coverage-developable-s7")).toBeNull();
+  });
+
+  it("names who could be developed on an open step and opens their grounds", async () => {
+    // HRP-1281: of the step's area, assessed below the bar - the step stays open.
+    const grow = (id: string, name: string, score: number) => ({
+      employee_id: id,
+      name,
+      position: null,
+      label: "developable" as const,
+      missing_codes: ["P6"],
+      grounds: [],
+      score,
+    });
+    const developable = [
+      grow("e-1", "Ann Lee", 60),
+      grow("e-2", "Bo Chan", 55),
+      grow("e-3", "Cy Diaz", 50),
+      grow("e-4", "Di Eng", 40),
+    ];
+    // The row carries the first few and how many there are.
+    await renderPanel({ ...stepOf("s7"), developable, developable_count: 12 });
+
+    expect(text("coverage-developable-s7")).toBe(
+      "Could be developed: Ann Lee, 60% · Bo Chan, 55% · Cy Diaz, 50%",
+    );
+    expect(byId("coverage-btn-hire-s7")).not.toBeNull();
+    await click(byId("coverage-developable-s7"));
+    expect(onGrounds).toHaveBeenCalledWith(developable, 12);
   });
 
   it("treats an on-site step nobody is on as nobody yet, with no hire", async () => {
@@ -945,6 +1001,31 @@ describe("StepPanel", () => {
     expect(link.textContent).toBe(enMessages.coverage.goToVacancy);
     expect(byId("coverage-btn-hire-s16")).toBeNull();
   });
+
+  it("lets an editor pick the step's subject area", async () => {
+    // HRP-1281: the area decides whose people the step is offered.
+    await renderPanel({ ...stepOf("s3"), subject_area: "sales" });
+    const picker = byId("coverage-step-subject-area-s3") as HTMLSelectElement;
+    expect(picker.value).toBe("sales");
+    await act(async () => {
+      picker.value = "legal";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(updateStep).toHaveBeenCalledWith("s3", { subject_area: "legal" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "s3", subject_area: "legal" });
+  });
+
+  it("shows a reader the step's subject area as text", async () => {
+    await renderPanel({ ...stepOf("s3"), subject_area: "sales" }, { canEdit: false });
+    const shown = byId("coverage-step-subject-area-s3")!;
+    expect(shown.tagName).not.toBe("SELECT");
+    expect(shown.textContent).toBe("Subject area: Sales");
+  });
+
+  it("says nothing about the area to a reader of a step without one", async () => {
+    await renderPanel({ ...stepOf("s3"), subject_area: null }, { canEdit: false });
+    expect(byId("coverage-step-subject-area-s3")).toBeNull();
+  });
 });
 
 // --- the process view ------------------------------------------------------------
@@ -957,6 +1038,7 @@ function workStep(id: string, position: number): WorkStep {
     title: `Step ${position}`,
     description: null,
     phase: null,
+    subject_area: null,
     responsibility: "none",
     reversibility: null,
     hours_per_run: 1,
@@ -1094,4 +1176,60 @@ describe("the process page", () => {
     expect(text("coverage-hours-headline")).toBe("2,376 h → 624 h a year");
     expect(byId("coverage-to-finish")!.dataset.open).toBe("4");
   });
+
+  it("says what a new breakdown would replace: the work, the steps with run reports, or both", async () => {
+    // HRP-1295: the 409 carries `work` (a ready SKILL.md or an edited step)
+    // and `run_steps` (steps with reports in 30 days - their bots need new
+    // instructions); an older backend sends neither.
+    getContainer.mockResolvedValue(CONTAINER);
+    listSteps.mockResolvedValue(WORK_STEPS);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue({
+      id: "sess-1",
+      container_id: "c-1",
+      status: "ready",
+      phase: null,
+      error_code: null,
+      error_message: null,
+      payload: { steps: [] },
+      created_at: "2026-01-01T00:00:00Z",
+      finished_at: null,
+    });
+    getCoverage.mockResolvedValue(COVERAGE);
+    const message = "Applying this draft would discard generated skills or edited steps; confirm to replace them";
+    const conflict = (detail: unknown) => new ApiError(409, message, detail, "work_apply_would_discard");
+    const extra = (work: boolean, runSteps: number) => ({
+      code: "work_apply_would_discard",
+      message,
+      run_steps: runSteps,
+      work,
+    });
+    applyDecomposition.mockReset();
+    applyDecomposition
+      .mockRejectedValueOnce(conflict(extra(true, 3)))
+      .mockRejectedValueOnce(conflict(extra(false, 3)))
+      .mockRejectedValueOnce(conflict(message));
+    const runs = "3 steps have run reports. Their bots will need the new instructions: the step ids change.";
+    const dialog = () => byId("confirm-dialog")!.textContent;
+    const apply = async () => {
+      if (byId("confirm-dialog")) await click(byId("coverage-apply-force-cancel"));
+      await click(byId("coverage-btn-apply-generation"));
+    };
+
+    await render(<ContainerPage />);
+    // Both: the work and the reports.
+    await apply();
+    expect(dialog()).toContain(enMessages.coverage.applyForceInstructions);
+    expect(dialog()).toContain(runs);
+
+    // Only reports: nothing with an instruction or an edit would go.
+    await apply();
+    expect(dialog()).not.toContain(enMessages.coverage.applyForceInstructions);
+    expect(dialog()).toContain(runs);
+
+    // An older backend's plain detail: as before.
+    await apply();
+    expect(dialog()).toContain(enMessages.coverage.applyForceInstructions);
+    expect(dialog()).not.toContain("run reports");
+  }, 30_000);
 });

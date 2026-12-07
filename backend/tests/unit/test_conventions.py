@@ -111,13 +111,17 @@ def test_corpus_covers_the_rare_codes():
         for step in answer["steps"]
         for code in step["primitives"]
     }
-    assert {"P11", "P12", "P13", "B4"} <= seen, seen
+    assert {"P11", "P12", "P13", "P14", "B4"} <= seen, seen
 
 
 # The six few-shot processes are translations of library rows; their codes
 # must be the library's, or the prompt teaches one thing and the reference
 # scores another. The library is not in the public tree.
 LIBRARY = Path(__file__).resolve().parents[3] / "docs" / "plans" / "process-library"
+# Steps the corpus adds to a library process. P14 (catalog v1.2, HRP-1290)
+# was added on users' request, not derived from the library: no library row
+# carries it, so its one example step is compared with nothing.
+ADDED_STEPS = {"Generate the key visuals and the launch video from the guideline"}
 EXAMPLE_SOURCES = {
     "Contract review": "legal-1-contract-review",
     "Goods receipt at the warehouse": "4.4.2-goods-receipt",
@@ -133,12 +137,24 @@ def test_examples_carry_the_library_codes():
         pytest.skip("docs/ is not part of the public tree")
     yaml = pytest.importorskip("yaml")
     assert {q["title"] for q, _a in _examples.EXAMPLES} == set(EXAMPLE_SOURCES)
+    added = [
+        s["primitives"]
+        for _q, answer in _examples.EXAMPLES
+        for s in answer["steps"]
+        if s["title"] in ADDED_STEPS
+    ]
+    # The exception holds the P14 example and nothing else.
+    assert added == [["P14"]]
     for question, answer in _examples.EXAMPLES:
         doc = yaml.safe_load(
             (LIBRARY / f"{EXAMPLE_SOURCES[question['title']]}.yaml").read_text()
         )
         library = [set(s["primitives"] or []) for s in doc["steps"]]
-        corpus = [set(s["primitives"]) for s in answer["steps"]]
+        corpus = [
+            set(s["primitives"])
+            for s in answer["steps"]
+            if s["title"] not in ADDED_STEPS
+        ]
         assert corpus == library, question["title"]
 
 

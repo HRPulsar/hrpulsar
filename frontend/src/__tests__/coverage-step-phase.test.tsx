@@ -31,6 +31,7 @@ const STEP: WorkStep = {
   title: "Read the request",
   description: null,
   phase: "Intake",
+  subject_area: null,
   responsibility: "none",
   reversibility: null,
   hours_per_run: null,

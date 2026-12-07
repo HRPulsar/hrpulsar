@@ -44,6 +44,17 @@ Since ``v2work.v13`` (HRP-1280) the first call also names each step's
 ``phase``, the stage of the process it belongs to, in the same answer - the
 process screen groups the steps by it. The examples carry phases; the
 second call's schema does not ask for them.
+
+Since ``v2work.v14`` (HRP-1281) the second call names each step's
+``subject_area``, the business function whose department does it, from the
+fixed list of ``company.subject_areas``; null when any department could.
+Matching offers a step only people whose division has that area. The
+examples carry the areas; the first call's schema does not ask for them.
+
+Since ``v2work.v15`` (HRP-1290) the catalog is v1.2: P14, images, video or
+audio generated from a brief, with its convention and boundary in the shared
+block and one example step in the rebranding. A stored breakdown keeps its
+codes until a step is reclassified or the breakdown is regenerated.
 """
 
 from __future__ import annotations
@@ -52,6 +63,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.modules.company.subject_areas import SUBJECT_AREAS
 from app.modules.primitives.conventions import render_rules
 from app.modules.work._examples import EXAMPLES
 from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
@@ -60,7 +72,9 @@ from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
 # v12 (HRP-913): requirements and specifications are a document (P5), not
 # the artifact built from them (P9) - the shared conventions block.
 # v13 (HRP-1280): a phase per step.
-PROMPT_VERSION = "v2work.v13"
+# v14 (HRP-1281): a subject area per step, from the classify call.
+# v15 (HRP-1290): catalog v1.2 - P14, media generated from a brief.
+PROMPT_VERSION = "v2work.v15"
 
 # HRP-1239: follows the tenant's language directive on the first call - the
 # one that writes prose - so "the language named above" is the directive's.
@@ -98,11 +112,14 @@ Catalog:"""
 
 _CLASSIFY_TASK = """Task of this call:
 - The steps of the process are already fixed and listed in the request. Do not split, merge, rename or reorder them: return exactly one entry per step, in the order given.
-- For every step give its `primitives` (every capability the step exercises, by the rules and boundaries above), `responsibility` and `output_type`. Use the whole description and the neighbouring steps as context: a capability exercised by a neighbouring step is not exercised by this one.
+- For every step give its `primitives` (every capability the step exercises, by the rules and boundaries above), `responsibility`, `output_type` and `subject_area`. Use the whole description and the neighbouring steps as context: a capability exercised by a neighbouring step is not exercised by this one.
+- For every step give its `subject_area`: the business function whose department does the step, one key of: {areas}. Give null when any department could do the step - a manager's approval, a general meeting, a hand-over - or when the step needs several functions at once. Judge by the work itself, not by the company's industry: at a machine-tool maker, qualifying a lead is `sales` and designing an API is `software_development`. Training the company's own staff is `hr`; `consulting`, `education` and `healthcare` are the company's own service to its clients.
 - When the request names a single step to classify, classify only that one. A comment from the company on that step is authoritative about what the step really is: classify by the comment, not by the title alone.
 - The examples above show the answer of the first call. This call's answer has no `hours_per_run`, `runs_per_year` or `phase`, and it carries `evidence` on every step - an answer without `evidence` is rejected.
 - For every code in `primitives` add one entry to `evidence`: the code, a verbatim fragment of the description (the `quote`) that shows the step exercises that capability, and your `confidence` from 0 to 1 that the code belongs on the step. A code you cannot tie to a fragment of the description gets confidence 0.5 or lower. `primitives` and `evidence` list the same codes.
-- A doubtful code stays in `primitives` with a low confidence; do not drop it. A missing capability costs more than a doubtful one: it lets a step look coverable by an agent that cannot do it."""
+- A doubtful code stays in `primitives` with a low confidence; do not drop it. A missing capability costs more than a doubtful one: it lets a step look coverable by an agent that cannot do it.""".replace(
+    "{areas}", ", ".join(f"`{key}`" for key in SUBJECT_AREAS)
+)
 
 
 def _catalog_lines(primitives: Sequence[Mapping[str, Any] | Any]) -> list[str]:

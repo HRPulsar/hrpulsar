@@ -13,6 +13,11 @@
 //
 // HRP-1182 (QA 20.11): a link, so it reads as something to click, and what it
 // opens is a window over the page, not a form pushing the row apart.
+//
+// HRP-1291: in the step panel (`stepId`) a bot of the step's own role is put
+// on that step (`manual_agent_id`) instead - it covers the step without
+// learning codes that would make it win other steps; a new bot is put on the
+// step too. A bot of another role, and the AI roles guide, bind as above.
 
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -44,16 +49,12 @@ export function coverOverrides(agent: RegisteredAgent, codes: string[]): Overrid
   ];
 }
 
-export function RegisterAgentInline({
-  packId,
-  codes,
-  packManual = false,
-  testId,
-  onRegistered,
-}: {
+interface RegisterAgentProps {
   packId: string;
   /** Every code of the step (or the steps) the agent is named for. */
   codes: string[];
+  /** The one step the bot is named for (the step panel). */
+  stepId?: string;
   /** HRP-863: the company named this pack on the step. Such a step is
    * matched to an agent of that pack only, whatever its codes - so only
    * those are offered. */
@@ -62,9 +63,39 @@ export function RegisterAgentInline({
    * the submit `${testId}-save`, a known agent `${testId}-agent-${id}`. */
   testId: string;
   onRegistered: () => void;
-}) {
+}
+
+export function RegisterAgentInline(props: RegisterAgentProps) {
   const t = useTranslations("coverage");
   const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="link"
+        className="h-auto p-0 underline"
+        onClick={() => setOpen(true)}
+        data-testid={props.testId}
+      >
+        {t("botUse")}
+      </Button>
+      {open && <RegisterAgentDialog {...props} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** The window of "I have a bot for this", mounted while it is open - also
+ * opened by "Add another bot…" in the step bot's menu (HRP-1291). */
+export function RegisterAgentDialog({
+  packId,
+  codes,
+  packManual = false,
+  stepId,
+  testId,
+  onRegistered,
+  onClose,
+}: RegisterAgentProps & { onClose: () => void }) {
+  const t = useTranslations("coverage");
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [agents, setAgents] = useState<RegisteredAgent[]>([]);
@@ -72,7 +103,6 @@ export function RegisterAgentInline({
   // Asked on every open; an answer that lands after Cancel, a reopen or
   // the row going away is dropped.
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     workApi
       .listAgents()
@@ -87,23 +117,29 @@ export function RegisterAgentInline({
     return () => {
       cancelled = true;
     };
-  }, [open, packId, packManual]);
+  }, [packId, packManual]);
 
   async function run(action: () => Promise<string>) {
     setSaving(true);
     try {
       toast.success(await action());
-      setOpen(false);
-      setName("");
+      onClose();
       onRegistered();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"));
+      // A bot may be registered with only its step left unsaved: the page
+      // learns of it (the step bot's menu lists it), the window stays.
+      onRegistered();
     } finally {
       setSaving(false);
     }
   }
 
   async function bind(agent: RegisteredAgent): Promise<string> {
+    if (stepId && agent.pack_id === packId) {
+      await workApi.updateStep(stepId, { manual_agent_id: agent.id });
+      return t("botLinked");
+    }
     // Read fresh, not from the list: the overrides are written whole.
     // ponytail: read-modify-write of one agent's overrides; two people
     // binding the same agent in the same second may lose one add - a
@@ -121,67 +157,59 @@ export function RegisterAgentInline({
     const known = agents.find((a) => a.name.toLowerCase() === trimmed.toLowerCase());
     void run(async () => {
       if (known) return bind(known);
-      await workApi.registerAgent({ name: trimmed, pack_id: packId });
+      const { id } = await workApi.registerAgent({ name: trimmed, pack_id: packId });
+      // Known from now on: a retry after a failed save below puts this bot
+      // on the step instead of registering the name again (409).
+      const added: RegisteredAgent = { id, name: trimmed, pack_id: packId, primitive_overrides: [], effective_primitive_codes: [] };
+      setAgents((prev) => [...prev, added]);
+      if (stepId) await workApi.updateStep(stepId, { manual_agent_id: id });
       return t("botRegistered");
     });
   }
 
   return (
-    <>
-      <Button
-        size="sm"
-        variant="link"
-        className="h-auto p-0 underline"
-        onClick={() => setOpen(true)}
-        data-testid={testId}
-      >
-        {t("botUse")}
-      </Button>
-      {open && (
-        <Dialog open onOpenChange={(next) => !next && setOpen(false)}>
-          <DialogContent className="sm:max-w-md" data-testid={`${testId}-dialog`}>
-            <DialogHeader>
-              <DialogTitle>{t("botUseTitle")}</DialogTitle>
-            </DialogHeader>
-            {agents.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2" data-testid={`${testId}-known`}>
-                <span className="text-sm text-muted-foreground">{t("botPickExisting")}</span>
-                {agents.map((agent) => (
-                  <Button
-                    key={agent.id}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => void run(() => bind(agent))}
-                    data-testid={`${testId}-agent-${agent.id}`}
-                  >
-                    {agent.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-            <form onSubmit={submit} className="grid gap-4">
-              <Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={t("botNamePlaceholder")}
-                maxLength={200}
-                autoFocus
-                data-testid={`${testId}-input`}
-              />
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                  {t("cancel")}
-                </Button>
-                <Button type="submit" disabled={saving || !name.trim()} data-testid={`${testId}-save`}>
-                  {t("botConnect")}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-      )}
-    </>
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="sm:max-w-md" data-testid={`${testId}-dialog`}>
+        <DialogHeader>
+          <DialogTitle>{t("botUseTitle")}</DialogTitle>
+        </DialogHeader>
+        {agents.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2" data-testid={`${testId}-known`}>
+            <span className="text-sm text-muted-foreground">{t("botPickExisting")}</span>
+            {agents.map((agent) => (
+              <Button
+                key={agent.id}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => void run(() => bind(agent))}
+                data-testid={`${testId}-agent-${agent.id}`}
+              >
+                {agent.name}
+              </Button>
+            ))}
+          </div>
+        )}
+        <form onSubmit={submit} className="grid gap-4">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t("botNamePlaceholder")}
+            maxLength={200}
+            autoFocus
+            data-testid={`${testId}-input`}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t("cancel")}
+            </Button>
+            <Button type="submit" disabled={saving || !name.trim()} data-testid={`${testId}-save`}>
+              {t("botConnect")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -51,8 +51,7 @@ jobs:
       - name: Install dependencies
         # ee/requirements.txt only exists in the monorepo (it's excluded
         # from the public sync). The conditional install keeps community
-        # CI green while letting the monorepo pull in EE-only deps like
-        # bleach + beautifulsoup4 needed by ee.blog.
+        # CI green while letting the monorepo pull in EE-only deps.
         run: |
           cd backend
           pip install -r requirements.test.txt
@@ -86,7 +85,7 @@ jobs:
       # suite fast.
       - name: Schema drift guard (models vs migrations)
         if: strategy.job-index == 0
-        run: cd backend && pytest tests/unit/test_schema_drift.py -m migrations -v --tb=short
+        run: cd backend && pytest tests/unit/test_schema_drift.py tests/unit/test_cl_step_bot.py tests/unit/test_cl_media_role.py tests/unit/test_cl_run_keys.py -m migrations -v --tb=short
         env:
           DATABASE_URL: postgresql+asyncpg://hrpulsar:hrpulsar@localhost:5432/hrpulsar_test
           REDIS_URL: redis://localhost:6379

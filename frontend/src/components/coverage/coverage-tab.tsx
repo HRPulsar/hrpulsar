@@ -6,11 +6,10 @@
 // step panel, which holds every action on a step; the dialogs it opens -
 // assign, hire, bot instruction, hours, match grounds - live here.
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { type AssigneeField, AssignPersonDialog } from "@/components/coverage/assign-person-dialog";
 import { useCapabilityLabel } from "@/components/coverage/capability-label";
 import { HireFromStepDialog } from "@/components/coverage/hire-from-step-dialog";
@@ -85,18 +84,42 @@ export function useCoverage(containerId: string, skillWatch?: SkillWatch) {
   return { coverage, failed, load, refining: mappingPending && !pollExhausted };
 }
 
-/** The panel sits beside the map from 1280 px on, and slides over below. */
-const WIDE = "(min-width: 1280px)";
-function useWide(): boolean {
-  return useSyncExternalStore(
-    (notify) => {
-      const query = window.matchMedia?.(WIDE);
-      query?.addEventListener("change", notify);
-      return () => query?.removeEventListener("change", notify);
-    },
-    () => window.matchMedia?.(WIDE).matches ?? true,
-    () => true,
-  );
+/** HRP-1288: brings the first step a To finish item lights into the middle
+ * of the screen - at once for a reader who asked for less motion - and
+ * leaves the page alone when that step is on screen already: inside the
+ * part of the page that scrolls (`main`, under the app's header), or the
+ * window without one. */
+export function scrollToFirstLit(root: ParentNode, focus: TodoKey, reduced: boolean): boolean {
+  const lit = root.querySelector<HTMLElement>(`[data-todo~="${focus}"]`);
+  if (!lit) return false;
+  const { top, bottom } = lit.getBoundingClientRect();
+  const view = lit.closest("main")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+  if (top >= view.top && bottom <= view.bottom) return false;
+  lit.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+  return true;
+}
+
+/** Where Esc is the field's: what takes typed text, or an open list or menu.
+ * A tick box, a radio or a button input holds nothing to leave. */
+const TEXT_INPUTS = ["text", "search", "email", "number", "url", "tel", "password", "date", "datetime-local", "month", "time", "week"];
+const FIELDS = [
+  "input:not([type])",
+  ...TEXT_INPUTS.map((type) => `input[type='${type}']`),
+  "textarea",
+  "select",
+  "[contenteditable='']",
+  "[contenteditable='true']",
+  "[role='listbox']",
+  "[role='menu']",
+].join(", ");
+
+/** HRP-1294: an Esc that closes the step panel. Not one a field keeps - a
+ * text box, an editable block, an open list or menu - nor one something
+ * over the panel already took (a dialog, a menu, a drag it cancels). */
+export function escClosesPanel(e: KeyboardEvent): boolean {
+  if (e.key !== "Escape" || e.defaultPrevented) return false;
+  const target = e.target instanceof Element ? e.target : null;
+  return !target?.closest(FIELDS);
 }
 
 interface ProcessViewProps {
@@ -141,7 +164,6 @@ export function ProcessView({
 }: ProcessViewProps) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
-  const wide = useWide();
   const capabilityLabel = useCapabilityLabel(primitives);
   const [skillStep, setSkillStep] = useState<CoverageStep | null>(null);
   const [hireStep, setHireStep] = useState<CoverageStep | null>(null);
@@ -158,6 +180,18 @@ export function ProcessView({
         .catch(() => toast.error(tc("loadFailed")));
   }, [packs, tc]);
 
+  // HRP-1288: an item turned on, or the other view opened with it on, takes
+  // the reader to its steps.
+  const viewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focus && viewRef.current)
+      scrollToFirstLit(
+        viewRef.current,
+        focus,
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
+      );
+  }, [focus, view]);
+
   const saved = useCallback(
     (step: WorkStep) => {
       onStepsChanged((prev) => prev.map((s) => (s.id === step.id ? step : s)));
@@ -165,12 +199,15 @@ export function ProcessView({
     },
     [onStepsChanged, onReload],
   );
+  // Resolves whether the change landed: a lane move waits for it (HRP-1287).
   const override = useCallback(
     async (stepId: string, patch: StepPatch) => {
       try {
         saved(await workApi.updateStep(stepId, patch));
+        return true;
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t("saveFailed"));
+        return false;
       }
     },
     [saved, t],
@@ -178,11 +215,41 @@ export function ProcessView({
 
   const row = coverage.steps.find((s) => s.step_id === selected) ?? null;
   // Closing gives the keyboard back to the step it came from.
-  const close = () => {
+  const close = useCallback(() => {
     onSelect(null);
     const card = selected && document.querySelector<HTMLElement>(`[data-testid="coverage-match-row-${selected}"]`);
     if (card) window.requestAnimationFrame(() => card.focus());
-  };
+  }, [onSelect, selected]);
+  // HRP-1294: the panel blocks nothing, so Esc closes it from anywhere. On
+  // the window, after the document: a menu or a dialog over the panel and a
+  // card's keyboard drag (dnd-kit) take their Esc there first.
+  const open = row !== null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (escClosesPanel(e)) close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, close]);
+  // It starts where the page's content does - under the app's header and
+  // any banner over it, which can come and go (an AI generation, a demo) -
+  // and runs to the bottom of the screen.
+  const panelRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const main = viewRef.current?.closest("main");
+    const aside = panelRef.current;
+    if (!open || !main || !aside) return;
+    const place = () => {
+      aside.style.top = `${main.getBoundingClientRect().top}px`;
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(main);
+    return () => watch.disconnect();
+  }, [open]);
+  // A click on the open step closes it, like the panel's ×.
+  const toggle = (stepId: string | null) => onSelect(stepId === selected ? null : stepId);
   // Every step whose hours count: all but the ones not classified yet.
   const counted = useMemo(
     () => new Set(coverage.steps.filter((s) => s.verdict !== "unclassified").map((s) => s.step_id)),
@@ -200,6 +267,7 @@ export function ProcessView({
       canRegisterAgent={canRegisterAgent}
       capabilityLabel={capabilityLabel}
       packs={packs}
+      bots={coverage.bots}
       onLoadPacks={loadPacks}
       onClose={close}
       onSkill={() => setSkillStep(row)}
@@ -214,36 +282,40 @@ export function ProcessView({
   );
 
   return (
-    <div className="flex items-start gap-5">
-      <div className="min-w-0 flex-1">
-        {view === "map" ? (
-          <ProcessMap coverage={coverage} ctx={ctx} focus={focus} selected={selected} onSelect={onSelect} />
-        ) : (
-          <ProcessTable
-            coverage={coverage}
-            ctx={ctx}
-            focus={focus}
-            selected={selected}
-            openItems={openItems}
-            onSelect={onSelect}
-          />
-        )}
-      </div>
-      {wide && panel && (
+    <div ref={viewRef}>
+      {view === "map" ? (
+        <ProcessMap
+          coverage={coverage}
+          ctx={ctx}
+          focus={focus}
+          selected={selected}
+          onSelect={toggle}
+          canEdit={canEdit}
+          onOverride={override}
+        />
+      ) : (
+        <ProcessTable
+          coverage={coverage}
+          ctx={ctx}
+          focus={focus}
+          selected={selected}
+          openItems={openItems}
+          onSelect={toggle}
+          onOpen={onSelect}
+        />
+      )}
+      {/* HRP-1294: over the view at every width, the view keeps its width and
+          stays live under it - no overlay, another step opens in place. */}
+      {panel && (
         <aside
-          className="sticky top-4 max-h-[calc(100vh-2rem)] w-[380px] shrink-0 overflow-y-auto rounded-xl border bg-card"
+          ref={panelRef}
+          role="dialog"
+          aria-modal="false"
           aria-label={t("panelAria", { title: row.title })}
+          className="fixed inset-y-0 right-0 z-40 w-full overflow-y-auto border-l bg-card shadow-xl sm:w-[440px]"
         >
           {panel}
         </aside>
-      )}
-      {!wide && (
-        <Sheet open={!!panel} onOpenChange={(open) => !open && onSelect(null)}>
-          <SheetContent className="w-full overflow-y-auto p-0 sm:max-w-md">
-            <SheetTitle className="sr-only">{row?.title ?? ""}</SheetTitle>
-            {panel}
-          </SheetContent>
-        </Sheet>
       )}
 
       {(hoursOpen || hoursStep) && (

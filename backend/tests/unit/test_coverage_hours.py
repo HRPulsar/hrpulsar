@@ -65,6 +65,8 @@ class TestReviewShare:
             "stays": 4.0,
             "freed": 65.0,
             "automated": 0.0,
+            # HRP-1295: no AI step reported a run.
+            "fact_30d": None,
             "unestimated": 1,
         }
         hours = result["hours"]
@@ -332,7 +334,8 @@ class TestStoredSummary:
         assert [r["agent"] for r in result["steps"][1:]] == [None, None]
         assert coverage.summary_of(result)["open"] == {
             "people": 0,
-            "checkers": 1,  # the drafted one needs someone to check it
+            # HRP-1293: nothing to check until an AI role takes the drafted one.
+            "checkers": 0,
             "bots": 3,
             "instructions": 1,
         }

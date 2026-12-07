@@ -136,6 +136,9 @@ class Division(BaseModel, TenantMixin):
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # HRP-1281: a key of ``subject_areas.SUBJECT_AREAS``; null - the nearest
+    # parent's area applies.
+    subject_area: Mapped[str | None] = mapped_column(String(40), nullable=True)
     parent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("divisions.id", ondelete="SET NULL"),

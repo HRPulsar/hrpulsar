@@ -135,7 +135,8 @@ CONVENTIONS: dict[str, Convention] = {
         not_when=(
             "the reply of the addressee changes the outcome (P7) or picks a "
             "branch of a script (P12); the artifact is accepted by whether it "
-            "works (P9) or by a stakeholder's taste (P13); a status change or a "
+            "works (P9) or by a stakeholder's taste (P13); the result is images, "
+            "video or audio generated from a brief (P14); a status change or a "
             "system tick with no text of its own (P3 or no capability)"
         ),
         examples=(
@@ -221,19 +222,20 @@ CONVENTIONS: dict[str, Convention] = {
     ),
     "P9": Convention(
         definition=(
-            "A drawing, code, a schema, a patent claim, a training course; "
-            "verified by whether it works, not by the register of its prose"
+            "A technical drawing, code, a schema, a patent claim, a training "
+            "course; verified by whether it works, not by the register of its prose"
         ),
         assign_if=(
             "the step produces an artifact accepted by whether it works: code, "
-            "a drawing, a schema, a formula, a course, a configuration"
+            "a technical drawing, a schema, a formula, a course, a configuration"
         ),
         not_when=(
             "the result is a plan, a brief or a document - requirements or a "
             "specification included, whatever they list - P5 for writing it, "
             "P2 for checking it, P11 for scheduling it; the result "
-            "is accepted by a stakeholder's taste (P13); the step posts or files "
-            "by known rules (P3)"
+            "is accepted by a stakeholder's taste (P13); the result is images, "
+            "video or audio generated from a brief, an illustration included "
+            "(P14); the step posts or files by known rules (P3)"
         ),
         examples=(
             "Implement the feature",
@@ -327,13 +329,43 @@ CONVENTIONS: dict[str, Convention] = {
             "a correction of text or a layout after feedback that changes no "
             "direction (P5); adjusting after a measured test (P2); the artifact "
             "is accepted by whether it works "
-            "(P9); the acceptance itself is done by the client or another "
-            "outside party (no capability)"
+            "(P9); the images, video or audio are produced from a brief in a "
+            "direction already chosen (P14); the acceptance itself is done by "
+            "the client or another outside party (no capability)"
         ),
         examples=(
             "Develop the creative concept of the campaign",
             "Design the directions of the visual identity",
             "Develop the UI concept for the client's choice",
+        ),
+    ),
+    # Catalog v1.2 (2026-12-04): added on users' request, not derived from
+    # the process library. The decomposition prompt was bumped with it; the
+    # competence mapping prompt was not (product decision of 2026-12-04):
+    # a mapping stored before keeps its codes until the next planned bump,
+    # one made from now on already reads P14.
+    "P14": Convention(
+        definition=(
+            "A key visual, a product shot, an illustration, a short clip, a "
+            "voice-over; the brief sets the content, the format and the brand "
+            "and rights constraints before the work starts"
+        ),
+        assign_if=(
+            "the step produces images, video or audio - a key visual, a banner, "
+            "a product shot, an illustration, a clip, an animation, a voice-over, "
+            "a jingle - from a brief that sets the content, the format and the "
+            "brand and rights constraints before the work starts"
+        ),
+        not_when=(
+            "the step chooses the creative direction and its acceptance is a "
+            "stakeholder's taste (P13); the result is text, the script of a clip "
+            "or a voice-over included (P5); the result is accepted by whether it "
+            "works - a template, a layout system, a configuration (P9)"
+        ),
+        examples=(
+            "Generate the key visuals and the launch video from the guideline",
+            "Produce the product images for the catalog in the brand style",
+            "Generate the voice-over for the training video from the script",
         ),
     ),
     "B1": Convention(
@@ -479,7 +511,7 @@ BOUNDARIES: tuple[tuple[tuple[str, ...], str], ...] = (
     (  # carried over (decision 2026-09-09); requirements are P5 - HRP-913
         ("P9", "P5", "P13"),
         "P9 only for an artifact accepted by whether it works: code, a "
-        "drawing, a schema, a formula, a course. A plan, a brief or a document "
+        "technical drawing, a schema, a formula, a course. A plan, a brief or a document "
         "is P5, P2 or P11. Requirements and specifications - business or "
         "system ones, whatever functions, interfaces or data they list for "
         "those who build - are a document: P5. Design is P9, like building: "
@@ -488,6 +520,15 @@ BOUNDARIES: tuple[tuple[tuple[str, ...], str], ...] = (
         "whose acceptance is a stakeholder's taste, the further rounds until "
         "the direction is accepted included; a correction of text or a layout "
         "after feedback is P5, adjusting after a measured test is P2.",
+    ),
+    (  # catalog v1.2 (2026-12-04): media from a brief
+        ("P14", "P13", "P5", "P9"),
+        "P14 for images, video or audio produced from a brief that sets the "
+        "content, the format and the brand and rights constraints in advance. "
+        "Choosing the direction - the concept, the identity - is P13; the "
+        "media produced in the chosen direction is P14. Text is P5, the script "
+        "of a clip included; a template or a layout system accepted by whether "
+        "it works is P9.",
     ),
     (  # carried over, with the record rule of decision 8 applied to physical work
         ("B1", "B2", "B3", "B4", "P1", "P2"),

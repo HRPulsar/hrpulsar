@@ -1,6 +1,7 @@
 // HRP-756: the Coverage surface — work containers (a process or a
 // project), their steps and the AI decomposition session that drafts them.
 // Wire types mirror backend/app/modules/work/schemas.py.
+import type { SubjectArea } from "@/lib/subject-areas";
 import { api } from "../api";
 
 export type ContainerType = "initiative" | "process";
@@ -118,6 +119,9 @@ export interface WorkStep {
   /** HRP-1280: the stage of the process the step belongs to; null on a
    * breakdown made before phases, which the map shows without headers. */
   phase: string | null;
+  /** HRP-1281: the business function whose people the step is offered;
+   * null - any department. Named by the breakdown, editable by hand. */
+  subject_area: SubjectArea | null;
   responsibility: Responsibility;
   reversibility: Reversibility | null;
   /** W6: the model's estimate of the step's yearly hours, corrected by the
@@ -139,6 +143,10 @@ export interface WorkStep {
    * the pack by id (HRP-911) - the tenant's own may share a built-in code. */
   manual_mode: AutomationMode | null;
   manual_pack_id: string | null;
+  /** HRP-1291: the tenant's bot of the step's AI role put on the step; null -
+   * the role's own ("Default for {role}"). The backend always sends it;
+   * optional for the step fixtures typed before it. */
+  manual_agent_id?: string | null;
   /** HRP-868: the step's own hourly rate; null falls back to the tenant's. */
   hourly_rate: number | null;
   primitive_codes: string[];
@@ -180,6 +188,7 @@ export type StepPatch = Partial<
     | "title"
     | "description"
     | "phase"
+    | "subject_area"
     | "responsibility"
     | "reversibility"
     | "hours_per_run"
@@ -192,6 +201,7 @@ export type StepPatch = Partial<
     | "review_human_share"
     | "manual_mode"
     | "manual_pack_id"
+    | "manual_agent_id"
     | "hourly_rate"
   >
 >;
@@ -258,16 +268,20 @@ export interface CoveragePerson {
 export interface CoverageGround {
   competence_id: string;
   title: string;
-  state: "assessed" | "expected";
+  /** HRP-1281: `below` - assessed under the passing score; it confirms
+   * nothing, and a development plan can start from `assessment_id`. */
+  state: "assessed" | "below" | "expected";
   percent: number | null;
+  assessment_id?: string | null;
   /** The step's capabilities this competence covers. */
   codes: string[];
 }
 
 export type CoverageHuman = CoveragePerson & {
   /** `assigned` (HRP-809): named on the step by the company. A match is
-   * always `assessed` (HRP-913): the grade alone names nobody. */
-  label: "assessed" | "assigned";
+   * always `assessed` (HRP-913): the grade alone names nobody. HRP-1281:
+   * `developable` - of the step's area, assessed below the bar. */
+  label: "assessed" | "assigned" | "developable";
   /** The step's capabilities the person does not hold; only an assigned
    * executor can have any. */
   missing_codes: string[];
@@ -283,6 +297,69 @@ export type CoverageHuman = CoveragePerson & {
   load_matched?: number | null;
 };
 
+/** The step's AI role and the bot that does it. */
+export interface CoverageAgent {
+  pack_id: string | null;
+  pack_code: string | null;
+  /** HRP-863: the company named this pack on the step. */
+  pack_manual?: boolean;
+  agent_id: string | null;
+  agent_name: string | null;
+  /** HRP-1291: the bot was put on this step by hand (`manual_agent_id`);
+   * the backend always sends it. */
+  agent_manual?: boolean;
+  /** HRP-1295: the bot has an active run report key - for every reader,
+   * who sees no registry. The backend always sends it. */
+  reporting?: boolean;
+}
+
+/** HRP-1295: how a reported run ended - the result went out, the draft went
+ * to its checker, the input went to a person, the run broke. */
+export type RunStatus = "done" | "handed_over" | "escalated" | "failed";
+export const RUN_STATUSES: RunStatus[] = ["done", "handed_over", "escalated", "failed"];
+
+/** HRP-1295: what the bots reported of a step - the last 30 days by
+ * `finished_at`, against the plan for as long. */
+export interface CoverageRuns {
+  count_30d: number;
+  /** `runs_per_year * 30 / 365`; null without runs a year. */
+  plan_30d: number | null;
+  /** Every status, zeros included. */
+  by_status_30d: Record<RunStatus, number>;
+  /** The last `finished_at` ever. */
+  last_at: string;
+  /** The bots that reported in 30 days when they are not just the step's. */
+  reported_by: string[];
+  /** The step's bot has a key and nothing came for 7 days. */
+  silent: boolean;
+}
+
+/** HRP-1295: the hours the AI steps took off people in the last 30 days by
+ * their reports, against the plan of the same steps; the backend's sums. */
+export interface CoverageFact {
+  freed: number;
+  plan_freed: number;
+  /** AI steps that reported in 30 days, of all of them. */
+  steps_reporting: number;
+  ai_steps: number;
+}
+
+/** HRP-1295: `POST /ai-workforce/agents/{id}/run-key` - the only answer
+ * that carries the raw key. */
+export interface RunKeyIssued {
+  key: string;
+  prefix: string;
+  created_at: string;
+}
+
+/** HRP-1291: an active bot of the tenant with an AI role - the menu of a
+ * step's bot (those of the step's `pack_id`). */
+export interface CoverageBot {
+  agent_id: string;
+  name: string;
+  pack_id: string;
+}
+
 export interface CoverageStep {
   step_id: string;
   position: number;
@@ -291,6 +368,8 @@ export interface CoverageStep {
   description?: string | null;
   /** HRP-1280: the step's phase; null before phases. */
   phase?: string | null;
+  /** HRP-1281: the business function its people come from. */
+  subject_area?: SubjectArea | null;
   state: StepState;
   codes: string[];
   required_codes: string[];
@@ -301,14 +380,7 @@ export interface CoverageStep {
   /** Null for a step out of scope, which has no cognitive capability. */
   quality: Quality | null;
   verdict: Verdict;
-  agent: {
-    pack_id: string | null;
-    pack_code: string | null;
-    /** HRP-863: the company named this pack on the step. */
-    pack_manual?: boolean;
-    agent_id: string | null;
-    agent_name: string | null;
-  } | null;
+  agent: CoverageAgent | null;
   /** The first of `executors`, or the person the match found when it found
    * exactly one. */
   human: CoverageHuman | null;
@@ -317,6 +389,11 @@ export interface CoverageStep {
    * order, and how many it found; several are listed instead of one name. */
   candidates?: CoverageHuman[];
   candidates_count?: number;
+  /** HRP-1281: on a gap only - people of the step's area assessed below the
+   * bar or on part of it, highest score first - the first few, and how many.
+   * They do not close the step. */
+  developable?: CoverageHuman[];
+  developable_count?: number;
   /** HRP-1197: everyone the company named to do the step, by name. Read
    * through `stepExecutors` (coverage-outcome.tsx). */
   executors: CoverageHuman[];
@@ -339,6 +416,9 @@ export interface CoverageStep {
   review_human_share: number | null;
   /** HRP-1206: the To do group the step is listed in; none when it is not. */
   todo?: GapKind | null;
+  /** HRP-1295: null - no bot ever reported a run of the step. The backend
+   * always sends it; optional for the step fixtures typed before it. */
+  runs?: CoverageRuns | null;
 }
 
 export type SkillStatus = "none" | "generating" | "ready" | "failed";
@@ -376,6 +456,9 @@ export interface CoverageHours {
   /** HRP-862: hours of the steps an agent the tenant registered does today -
    * part of `total`, not a bucket of its own. */
   automated: number;
+  /** HRP-1295: null while no AI step reported in 30 days; the list's summary
+   * does not carry it. */
+  fact_30d?: CoverageFact | null;
 }
 
 /** HRP-862: what the list page shows of a coverage - hours and shares only,
@@ -436,6 +519,9 @@ export interface Coverage {
    * constant, never restated here. */
   review_human_share_default: number;
   steps: CoverageStep[];
+  /** HRP-1291: by name, for every reader of the process. The backend always
+   * sends it; optional for the coverage fixtures typed before it. */
+  bots?: CoverageBot[];
 }
 
 /** W6 (§5.10): the open kind of a step - nobody covers it, AI could take it
@@ -601,6 +687,9 @@ export const workApi = {
   getAgent: (id: string) => api.get<RegisteredAgent>(`/ai-workforce/agents/${id}`),
   setAgentPrimitives: (id: string, primitives: RegisteredAgent["primitive_overrides"]) =>
     api.put<RegisteredAgent>(`/ai-workforce/agents/${id}/primitives`, { primitives }),
+  // HRP-1295: the bot's run report key - a new one revokes the one before.
+  issueRunKey: (agentId: string) => api.post<RunKeyIssued>(`/ai-workforce/agents/${agentId}/run-key`),
+  revokeRunKey: (agentId: string) => api.delete<void>(`/ai-workforce/agents/${agentId}/run-key`),
 
   startDecomposition: (containerId: string) =>
     api.post<DecompositionSession>("/work/decomposition/sessions", {

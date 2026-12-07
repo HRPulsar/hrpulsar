@@ -400,8 +400,6 @@ _HIDDEN_TAGS = {
     "tasks",
     # HRP-750: competence -> primitive mapping and its internal acceptance.
     "work-internal",
-    # Enterprise CMS (ee/blog) — only the landing consumes it.
-    "blog",
     # HRP-922: the check host's own pages call it; not an integration API.
     "public-check",
 }

@@ -38,8 +38,8 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -50,13 +50,15 @@ from sqlalchemy.orm import aliased
 
 from app.core.errors import AppError
 from app.modules.ai_workforce import service as agents_service
+from app.modules.ai_workforce.models import AIAgent
 from app.modules.assessment.models import (
     Assessment,
     AssessmentResult,
     AssessmentStatus,
 )
 from app.modules.auth.models import User
-from app.modules.company.models import Tenant
+from app.modules.company.models import Division, Tenant
+from app.modules.company.subject_areas import effective_areas
 from app.modules.competence.models import Competence
 from app.modules.employee.models import Employee
 from app.modules.grade_system.models import GradeCompetenceLink, GradeSpecialization
@@ -69,14 +71,16 @@ from app.modules.primitives.models import (
 )
 from app.modules.work import fit_service, service
 from app.modules.work.models import (
+    RUN_STATUSES,
     WorkContainer,
     WorkHireNeed,
     WorkStep,
     WorkStepExecutor,
     WorkStepPrimitive,
+    WorkStepRun,
     WorkStepSkill,
 )
-from app.modules.work.service import get_container
+from app.modules.work.service import RUNS_WINDOW, get_container
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +134,8 @@ MAPPING_LOCK_SECONDS = 600
 TENTATIVE_BELOW = 0.8
 # How much of the agent registry one coverage read matches against.
 AGENT_PAGE = 1000
+# HRP-1295: a bot with a run key and no report for this long has gone quiet.
+SILENT_AFTER = timedelta(days=7)
 
 
 def count_toward_coverage(primitive: Primitive) -> bool:
@@ -316,6 +322,141 @@ async def _steps(
     return [(s, links[s.id]) for s in steps]
 
 
+async def _step_runs(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    step_ids: Collection[uuid.UUID],
+    now: datetime,
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """HRP-1295: per step that was ever reported, the runs of the last 30
+    days by status, the bots that sent them (id -> name, a deleted bot
+    left out) and the last ``finished_at`` ever. Neither query walks a
+    step's history: the sums read the window only, the last report is one
+    probe per step down ``(step_id, finished_at)``."""
+    if not step_ids:
+        return {}
+    last_report = (
+        select(WorkStepRun.finished_at)
+        .where(WorkStepRun.step_id == WorkStep.id)
+        .order_by(WorkStepRun.finished_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    last_at = {
+        step_id: last
+        for step_id, last in (
+            await db.execute(
+                select(WorkStep.id, last_report).where(
+                    WorkStep.tenant_id == tenant_id, WorkStep.id.in_(step_ids)
+                )
+            )
+        ).tuples()
+        if last is not None
+    }
+    found: dict[uuid.UUID, dict[str, Any]] = {
+        step_id: {
+            "by_status": dict.fromkeys(RUN_STATUSES, 0),
+            "last_at": last,
+            "bots": {},
+        }
+        for step_id, last in last_at.items()
+    }
+    if not found:
+        return found
+    rows = await db.execute(
+        select(
+            WorkStepRun.step_id,
+            WorkStepRun.status,
+            WorkStepRun.agent_id,
+            AIAgent.name,
+            func.sum(WorkStepRun.count),
+        )
+        .outerjoin(AIAgent, AIAgent.id == WorkStepRun.agent_id)
+        .where(
+            WorkStepRun.tenant_id == tenant_id,
+            WorkStepRun.step_id.in_(list(found)),
+            WorkStepRun.finished_at >= now - RUNS_WINDOW,
+        )
+        .group_by(
+            WorkStepRun.step_id, WorkStepRun.status, WorkStepRun.agent_id, AIAgent.name
+        )
+    )
+    for step_id, status, agent_id, name, count in rows.tuples().all():
+        assert step_id is not None  # the IN above
+        runs = found[step_id]
+        runs["by_status"][status] += count
+        if agent_id is not None:
+            runs["bots"][agent_id] = name
+    return found
+
+
+def runs_of(
+    step: WorkStep,
+    row: Mapping[str, Any],
+    reported: Mapping[str, Any] | None,
+    now: datetime,
+) -> dict[str, Any] | None:
+    """HRP-1295: the ``runs`` of a coverage row; None for a step never
+    reported. The plan is the step's own, ``runs_per_year`` for 30 days.
+    ``silent`` only on a step AI works on (``ai_step_bot``'s rule): a step
+    moved to people is not its bot's to run."""
+    if reported is None:
+        return None
+    by_status = reported["by_status"]
+    bots = reported["bots"]
+    agent = row["agent"]
+    agent_id = agent["agent_id"] if agent else None
+    ai_step = row["verdict"] == "agent" and row["mode"] in CANDIDATE_MODES
+    return {
+        "count_30d": sum(by_status.values()),
+        "plan_30d": (
+            step.runs_per_year * RUNS_WINDOW.days / 365 if step.runs_per_year else None
+        ),
+        "by_status_30d": by_status,
+        "last_at": reported["last_at"],
+        "reported_by": [] if set(bots) <= {agent_id} else sorted(bots.values()),
+        "silent": ai_step
+        and agent["reporting"]
+        and now - reported["last_at"] > SILENT_AFTER,
+    }
+
+
+def fact_of(
+    rows: Sequence[Mapping[str, Any]], steps: Sequence[WorkStep]
+) -> dict[str, Any] | None:
+    """HRP-1295: ``hours.fact_30d`` - of the AI steps (an AI role takes the
+    step and its mode lets it produce the work, as ``bundle.agent_groups``),
+    the hours their reports of 30 days took off people against the plan of
+    the same steps. A step's share is the lane's: all of it where AI does
+    it, less the checker's part where AI drafts. ``escalated`` left the
+    hours with people and ``failed`` did nothing, so neither frees any. A
+    step without ``hours_per_run`` reports but frees nothing. None while no
+    AI step reported in 30 days."""
+    ai = [
+        (r, s)
+        for r, s in zip(rows, steps, strict=True)
+        if r["verdict"] == "agent" and r["mode"] in CANDIDATE_MODES
+    ]
+    reporting = [(r, s) for r, s in ai if r["runs"] and r["runs"]["count_30d"]]
+    if not reporting:
+        return None
+    freed = plan_freed = 0.0
+    for r, s in reporting:
+        if s.hours_per_run is None:
+            continue
+        share = r["review_human_share"]
+        hours = float(s.hours_per_run) * (1 if share is None else 1 - share / 100)
+        by_status = r["runs"]["by_status_30d"]
+        freed += (by_status["done"] + by_status["handed_over"]) * hours
+        plan_freed += (r["runs"]["plan_30d"] or 0.0) * hours
+    return {
+        "freed": freed,
+        "plan_freed": plan_freed,
+        "steps_reporting": len(reporting),
+        "ai_steps": len(ai),
+    }
+
+
 async def _agent_layer(
     db: AsyncSession, tenant_id: uuid.UUID
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -349,6 +490,7 @@ async def _agent_layer(
             "pack_id": a["pack_id"],
             "pack_code": a["pack_code"],
             "codes": set(a["effective_primitive_codes"]),
+            "reporting": a["run_key"] is not None,
         }
         for a in agents
     ]
@@ -360,9 +502,13 @@ async def _human_layer(
     wanted_codes: set[str],
     *,
     also: Sequence[uuid.UUID] = (),
+    areas: Mapping[uuid.UUID, str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], set[uuid.UUID]]:
     """Every active employee with ``{code: 'assessed' | 'expected'}``;
-    people with nothing to their name are dropped. The second element is the
+    people with nothing to their name are dropped. HRP-1281: each carries
+    ``subject_area``, their division's effective one; a completed
+    assessment below the passing score stays as a ``below`` ground with its
+    percent - it grants no code, but marks someone who could be developed. The second element is the
     competences the tenant actually references - what it was assessed on and
     what its grade matrices expect - which is also the only part of the
     origin library worth mapping for it.
@@ -383,6 +529,7 @@ async def _human_layer(
             select(
                 Employee.id,
                 Employee.position_id,
+                Employee.division_id,
                 Employee.status,
                 User.first_name,
                 User.last_name,
@@ -443,6 +590,7 @@ async def _human_layer(
             Assessment.employee_id,
             AssessmentResult.competence_id,
             AssessmentResult.percent,
+            Assessment.id,
         )
         .join(AssessmentResult, AssessmentResult.assessment_id == Assessment.id)
         .join(AssessmentStatus, AssessmentStatus.id == Assessment.status_id)
@@ -457,10 +605,14 @@ async def _human_layer(
             Assessment.id,
         )
     )
-    # employee → {competence → percent of the latest completed assessment}
-    latest: dict[uuid.UUID, dict[uuid.UUID, int | None]] = {}
-    for employee_id, competence_id, percent in rows.all():
-        latest.setdefault(employee_id, {}).setdefault(competence_id, percent)
+    # employee → {competence → (percent, assessment) of the latest completed
+    # assessment}; HRP-1281: the assessment is where a development plan for
+    # a score below the passing one starts.
+    latest: dict[uuid.UUID, dict[uuid.UUID, tuple[int | None, uuid.UUID]]] = {}
+    for employee_id, competence_id, percent, assessment_id in rows.all():
+        latest.setdefault(employee_id, {}).setdefault(
+            competence_id, (percent, assessment_id)
+        )
 
     competence_ids = {cid for scores in latest.values() for cid in scores} | {
         cid for ids in expected_of_spec.values() for cid in ids
@@ -484,6 +636,10 @@ async def _human_layer(
             codes_of_competence.setdefault(competence_id, []).append(code)
             title_of_competence[competence_id] = title
 
+    # ``areas``: the caller's read of ``_division_areas``, not done twice.
+    area_of_division = (
+        areas if areas is not None else await _division_areas(db, tenant_id)
+    )
     out = []
     for person in people:
         gs_id, score = (
@@ -500,51 +656,66 @@ async def _human_layer(
         by_competence: dict[uuid.UUID, str] = dict.fromkeys(
             expected_of_spec.get(gs_id, ()) if gs_id else (), "expected"
         )
-        for competence_id, percent in latest.get(person.id, {}).items():
+        scored = latest.get(person.id, {})
+        for competence_id, (percent, _assessment) in scored.items():
             if percent is None:
                 continue
             by_competence[competence_id] = (
-                "assessed" if percent >= threshold else "failed"
+                "assessed" if percent >= threshold else "below"
             )
         codes: dict[str, str] = {}
         # HRP-871: what the cascade stood on, kept instead of collapsed - the
         # competences that granted a code, each with the score it was read
-        # off. A failed one granted nothing and explains no match.
+        # off. HRP-1281: one below the passing score grants nothing and
+        # explains no match; it stays, with its score, for who could grow.
         grounds: list[dict[str, Any]] = []
         for competence_id, state in by_competence.items():
-            if state == "failed":
-                continue
             granted = codes_of_competence.get(competence_id, ())
-            for code in granted:
-                if state == "assessed" or code not in codes:
-                    codes[code] = state
+            if state != "below":
+                for code in granted:
+                    if state == "assessed" or code not in codes:
+                        codes[code] = state
             if granted:
+                percent, assessment_id = (
+                    scored[competence_id] if state != "expected" else (None, None)
+                )
                 grounds.append(
                     {
                         "competence_id": competence_id,
                         "title": title_of_competence[competence_id],
                         "state": state,
-                        "percent": (
-                            latest.get(person.id, {}).get(competence_id)
-                            if state == "assessed"
-                            else None
-                        ),
+                        "percent": percent,
+                        "assessment_id": assessment_id,
                         "codes": list(granted),
                     }
                 )
-        if codes:
+        if codes or grounds:
             out.append(
                 {
                     "id": person.id,
                     "name": f"{person.first_name} {person.last_name}".strip(),
                     "position": person.title,
                     "active": person.status == "active",
+                    "subject_area": area_of_division.get(person.division_id),
                     "codes": codes,
                     "passing_score": threshold,
                     "grounds": grounds,
                 }
             )
     return out, competence_ids
+
+
+async def _division_areas(
+    db: AsyncSession, tenant_id: uuid.UUID
+) -> dict[uuid.UUID, str | None]:
+    """HRP-1281: each division's effective subject area - its own, else
+    its nearest parent's."""
+    rows = await db.execute(
+        select(Division.id, Division.parent_id, Division.subject_area).where(
+            Division.tenant_id == tenant_id
+        )
+    )
+    return effective_areas(rows.tuples().all())
 
 
 def _assignee_ids(
@@ -685,7 +856,7 @@ async def _schedule_mapping(
 # --- Matching ---------------------------------------------------------------
 
 
-def _match_agent(
+def _match_role(
     codes: set[str], packs, agents, manual_pack_id: uuid.UUID | None = None
 ) -> dict[str, Any] | None:
     # Several agents of the registry may cover the step: the same one has
@@ -707,6 +878,7 @@ def _match_agent(
             "pack_manual": True,
             "agent_id": agent["id"] if agent else None,
             "agent_name": agent["name"] if agent else None,
+            "agent_manual": False,
         }
     agent = first([a for a in agents if codes <= a["codes"]])
     if agent:
@@ -716,6 +888,7 @@ def _match_agent(
             "pack_manual": False,
             "agent_id": agent["id"],
             "agent_name": agent["name"],
+            "agent_manual": False,
         }
     for pack in packs:
         if codes <= pack["codes"]:
@@ -725,19 +898,139 @@ def _match_agent(
                 "pack_manual": False,
                 "agent_id": None,
                 "agent_name": None,
+                "agent_manual": False,
             }
     return None
 
 
+def _match_agent(
+    codes: set[str],
+    packs,
+    agents,
+    manual_pack_id: uuid.UUID | None = None,
+    manual_agent_id: uuid.UUID | None = None,
+) -> dict[str, Any] | None:
+    """The step's AI role and bot. HRP-1291: the bot the company put on the
+    step takes the role's place while it is active (``agents`` holds the
+    active ones) and of the role the step has - it never changes the role,
+    so the instruction and the hours stay the role's; ``agent_manual`` says
+    it did."""
+    row = _match_role(codes, packs, agents, manual_pack_id)
+    bot = next((a for a in agents if a["id"] == manual_agent_id), None)
+    if (
+        row is not None
+        and bot is not None
+        and bot["pack_id"] is not None
+        and bot["pack_id"] == row["pack_id"]
+    ):
+        return {
+            **row,
+            "agent_id": bot["id"],
+            "agent_name": bot["name"],
+            "agent_manual": True,
+        }
+    return row
+
+
+def _agent_of(
+    step: WorkStep,
+    primitives: Sequence[Primitive],
+    packs,
+    agents,
+    *,
+    manual_agent: bool = True,
+) -> dict[str, Any] | None:
+    """The ``agent`` of a step with a cognitive code. The named pack and the
+    named bot only count in a mode where an agent produces the work: on a
+    blocked step they would take the row out of the open items while its
+    hours stay with people - covered by nobody. HRP-1295: ``reporting`` -
+    the bot of the row has an active run report key."""
+    candidate = effective_mode(step, primitives) in CANDIDATE_MODES
+    row = _match_agent(
+        {p.code for p in primitives},
+        packs,
+        agents,
+        step.manual_pack_id if candidate else None,
+        step.manual_agent_id if candidate and manual_agent else None,
+    )
+    if row is None:
+        return None
+    return {
+        **row,
+        "reporting": any(a["id"] == row["agent_id"] and a["reporting"] for a in agents),
+    }
+
+
+async def step_agent(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    step: WorkStep,
+    *,
+    manual_agent: bool = True,
+) -> dict[str, Any] | None:
+    """The ``agent`` of one step, as ``compute`` reads it; None for a step
+    with no cognitive code or no AI role. ``manual_agent=False`` leaves the
+    step's own bot out - the role's bot, for checking a bot against the
+    role."""
+    primitives = await _step_primitives(db, step.id)
+    if not any(count_toward_coverage(p) for p in primitives):
+        return None
+    packs, agents = await _agent_layer(db, tenant_id)
+    return _agent_of(step, primitives, packs, agents, manual_agent=manual_agent)
+
+
+async def _step_primitives(db: AsyncSession, step_id: uuid.UUID) -> list[Primitive]:
+    return list(
+        (
+            await db.execute(
+                select(Primitive)
+                .join(WorkStepPrimitive, WorkStepPrimitive.primitive_id == Primitive.id)
+                .where(WorkStepPrimitive.step_id == step_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def ai_step_bot(
+    db: AsyncSession, tenant_id: uuid.UUID, step: WorkStep
+) -> dict[str, Any] | None:
+    """HRP-1295: the ``agent`` of a step AI works on - verdict ``agent`` (an
+    AI role takes it and nobody was named to do it) in a mode an agent
+    produces work in, the rule of ``bundle.agent_groups``; None for any
+    other step, one moved to people included."""
+    primitives = await _step_primitives(db, step.id)
+    # As ``step_agent``: no capability coverage counts, no AI step - not
+    # left to ``effective_mode`` ignoring the stored overrides of such a step.
+    if not any(count_toward_coverage(p) for p in primitives):
+        return None
+    if effective_mode(step, primitives) not in CANDIDATE_MODES:
+        return None
+    if (await service.step_executor_ids(db, [step.id]))[step.id]:
+        return None
+    packs, agents = await _agent_layer(db, tenant_id)
+    return _agent_of(step, primitives, packs, agents)
+
+
 def _fit_candidates(
-    steps: Sequence[tuple[WorkStep, Sequence[Primitive]]], people
+    steps: Sequence[tuple[WorkStep, Sequence[Primitive]]],
+    people,
+    open_steps: Collection[uuid.UUID] = (),
 ) -> dict[uuid.UUID, set[uuid.UUID]]:
     """HRP-1278: per step, the assessed competences that grant someone one
     of its cognitive codes - the pairs the match counts. ``compute`` adds,
     for a reader who may start the run, the ones a hire need or a SKILL.md
     of the step would draw from (``fit_service.pool``). A competence the
     grade only expects confirms no code: a verdict on it changes no match,
-    and the picker's "expected" mark and the details read it as before."""
+    and the picker's "expected" mark and the details read it as before.
+    HRP-1281: a score below the passing one is asked about too - the match
+    details show it with a development plan - only where it can show: on
+    ``open_steps`` (nobody assigned; an assigned step's pairs would be paid
+    again on every rewrite), for people at work. Not for people of another
+    area either: they are neither matched nor developable. Their assessed
+    ones still count - an executor assigned by hand and the picker's
+    percent read them."""
     out: dict[uuid.UUID, set[uuid.UUID]] = {}
     for step, primitives in steps:
         cognitive = {p.code for p in primitives if count_toward_coverage(p)}
@@ -745,7 +1038,16 @@ def _fit_candidates(
             g["competence_id"]
             for person in people
             for g in person["grounds"]
-            if g["state"] == "assessed" and cognitive.intersection(g["codes"])
+            if (
+                g["state"] == "assessed"
+                or (
+                    g["state"] == "below"
+                    and step.id in open_steps
+                    and person["active"]
+                    and not _off_area(person, step.subject_area)
+                )
+            )
+            and cognitive.intersection(g["codes"])
         }
         if found:
             out[step.id] = found
@@ -755,8 +1057,12 @@ def _fit_candidates(
 def _counts(ground: Mapping[str, Any], unfit: set[uuid.UUID]) -> bool:
     """HRP-1278: whether a ground stands for this step. Only an assessment
     off the step's subject falls: an expectation confirms nothing either
-    way, and every reader sees it the same, whichever pairs were read."""
-    return ground["state"] != "assessed" or ground["competence_id"] not in unfit
+    way, and every reader sees it the same, whichever pairs were read.
+    HRP-1281: a score below the passing one off the subject falls too."""
+    return (
+        ground["state"] not in ("assessed", "below")
+        or ground["competence_id"] not in unfit
+    )
 
 
 def _held(person: Mapping[str, Any], unfit: set[uuid.UUID]) -> dict[str, str]:
@@ -767,7 +1073,7 @@ def _held(person: Mapping[str, Any], unfit: set[uuid.UUID]) -> dict[str, str]:
         return person["codes"]
     codes: dict[str, str] = {}
     for g in person["grounds"]:
-        if not _counts(g, unfit):
+        if g["state"] == "below" or not _counts(g, unfit):
             continue
         for code in g["codes"]:
             if g["state"] == "assessed" or code not in codes:
@@ -775,8 +1081,42 @@ def _held(person: Mapping[str, Any], unfit: set[uuid.UUID]) -> dict[str, str]:
     return codes
 
 
+def _off_area(person: Mapping[str, Any], area: str | None) -> bool:
+    """HRP-1281: the step and the person's division both name a subject
+    area, and not the same one. Either side without one excludes nobody -
+    the day areas ship, before anyone sets them, the match stays as it was."""
+    return bool(area) and person["subject_area"] not in (None, area)
+
+
+# A candidate's grounds: confirmed, then below the passing score, then
+# only expected by the grade.
+_GROUND_ORDER = {"assessed": 0, "below": 1, "expected": 2}
+
+
+def _grounds_for(
+    person: Mapping[str, Any], codes: set[str], unfit: set[uuid.UUID]
+) -> list[dict[str, Any]]:
+    """HRP-871: the competences behind this step's codes; a set is
+    unordered, so the order is made here."""
+    return sorted(
+        (
+            {**g, "codes": [c for c in g["codes"] if c in codes]}
+            for g in person["grounds"]
+            if codes.intersection(g["codes"]) and _counts(g, unfit)
+        ),
+        key=lambda g: (
+            _GROUND_ORDER[g["state"]],
+            g["title"],
+            str(g["competence_id"]),
+        ),
+    )
+
+
 def _match_human(
-    codes: set[str], people, unfit: set[uuid.UUID] | None = None
+    codes: set[str],
+    people,
+    unfit: set[uuid.UUID] | None = None,
+    area: str | None = None,
 ) -> list[dict[str, Any]]:
     """HRP-913: everyone who can take the step - every one of its codes
     confirmed by a completed assessment - in the order of ``people``, by
@@ -786,27 +1126,19 @@ def _match_human(
     carries ``score``, the mean of the assessed percents behind the step's
     codes; ``compute`` adds the load, ``redact_people`` cuts the list to
     ``CANDIDATES_SHOWN``. HRP-1278: an assessed competence in ``unfit`` is
-    off the step's subject - it confirms nothing here and is no ground."""
+    off the step's subject - it confirms nothing here and is no ground.
+    HRP-1281: nobody of another subject area than the step's; people of its
+    own come first, by name among themselves."""
     unfit = unfit or set()
     out = []
-    for person in people:
+    own_first = sorted(people, key=lambda p: bool(area) and p["subject_area"] != area)
+    for person in own_first:
+        if _off_area(person, area):
+            continue
         held = _held(person, unfit)
         if any(held.get(c) != "assessed" for c in codes):
             continue
-        # HRP-871: the competences behind this step's codes, confirmed ones
-        # first; a set is unordered, so the order is made here.
-        grounds = sorted(
-            (
-                {**g, "codes": [c for c in g["codes"] if c in codes]}
-                for g in person["grounds"]
-                if codes.intersection(g["codes"]) and _counts(g, unfit)
-            ),
-            key=lambda g: (
-                g["state"] != "assessed",
-                g["title"],
-                str(g["competence_id"]),
-            ),
-        )
+        grounds = _grounds_for(person, codes, unfit)
         scores = [g["percent"] for g in grounds if g["state"] == "assessed"]
         out.append(
             {
@@ -820,6 +1152,48 @@ def _match_human(
                 "score": round(sum(scores) / len(scores)),
             }
         )
+    return out
+
+
+def _developable(
+    codes: Sequence[str],
+    people,
+    unfit: set[uuid.UUID],
+    area: str | None,
+) -> list[dict[str, Any]]:
+    """HRP-1281: people of the step's subject area who are not a match but
+    were assessed on a competence behind one of its codes - below the
+    passing score, or on only some of the codes. They close nothing: the
+    step stays a gap and the hire need opens as before. Only with an area:
+    a weak score from any department is the wrong person all over again.
+    Highest ``score`` first - the mean percent of those assessments."""
+    if not area:
+        return []
+    wanted = set(codes)
+    out = []
+    for person in people:
+        if person["subject_area"] != area:
+            continue
+        held = _held(person, unfit)
+        if all(held.get(c) == "assessed" for c in wanted):
+            continue
+        grounds = _grounds_for(person, wanted, unfit)
+        scores = [g["percent"] for g in grounds if g["state"] in ("assessed", "below")]
+        if not scores:
+            continue
+        out.append(
+            {
+                "employee_id": person["id"],
+                "name": person["name"],
+                "position": person["position"],
+                "label": "developable",
+                "missing_codes": [c for c in codes if held.get(c) != "assessed"],
+                "passing_score": person["passing_score"],
+                "grounds": grounds,
+                "score": round(sum(scores) / len(scores)),
+            }
+        )
+    out.sort(key=lambda d: -d["score"])
     return out
 
 
@@ -846,7 +1220,9 @@ async def step_people(
     Both come from assessments and grades, so they stay None / False for a
     person outside the reader's HR scope
     (``visible``, as in ``redact_people``); the percent is None on a step
-    with no capability to measure as well."""
+    with no capability to measure as well. HRP-1281: people whose division
+    works in the step's subject area come first of all - the picker lists
+    everyone, the company may pick anyone."""
     step = await db.get(WorkStep, step_id)
     if step is None or step.tenant_id != tenant_id:
         raise AppError("work_step_not_found", 404)
@@ -857,9 +1233,10 @@ async def step_people(
     )
     primitives = list(rows.scalars())
     cognitive = {p.code for p in primitives if count_toward_coverage(p)}
+    areas = await _division_areas(db, tenant_id) if step.subject_area else None
     held: dict[uuid.UUID, dict[str, str]] = {}
     if cognitive:
-        layer, _ = await _human_layer(db, tenant_id, cognitive)
+        layer, _ = await _human_layer(db, tenant_id, cognitive, areas=areas)
         # HRP-1278: the percent counts what the match counts.
         verdicts = await fit_service.read_verdicts(
             db,
@@ -873,6 +1250,19 @@ async def step_people(
 
     def seen(employee_id: uuid.UUID) -> bool:
         return visible is None or employee_id in visible
+
+    in_area: set[uuid.UUID] = set()
+    if areas is not None:
+        placed = await db.execute(
+            select(Employee.id, Employee.division_id).where(
+                Employee.tenant_id == tenant_id, Employee.division_id.is_not(None)
+            )
+        )
+        in_area = {
+            e
+            for e, d in placed.tuples().all()
+            if d is not None and areas.get(d) == step.subject_area
+        }
 
     out = []
     for p in await service.list_people(db, tenant_id):
@@ -895,6 +1285,7 @@ async def step_people(
     # so with few assessments they are not lost among the zeros.
     out.sort(
         key=lambda p: (
+            p["employee_id"] not in in_area,
             p["match_percent"] is None,
             -(p["match_percent"] or 0),
             not p["expected"],
@@ -1022,7 +1413,9 @@ async def compute(
     # competences unjudged, with the prompt's subject rule as the guard. The pool never changes the match: an
     # assessed competence is a match pair already, and one no one holds
     # assessed confirms nothing either way (``_counts``).
-    fit_pairs = _fit_candidates(steps, people_layer)
+    fit_pairs = _fit_candidates(
+        steps, people_layer, {s.id for s, _ in steps if not executor_ids[s.id]}
+    )
     if schedule_mapping and people:
         extra = await fit_service.pool(
             db,
@@ -1075,15 +1468,7 @@ async def compute(
         human = executors[0] if executors else None
         matches: list[dict[str, Any]] = []
         if cognitive:
-            # The named pack only counts in a mode where an agent produces
-            # the work: on a blocked step it would take the row out of the
-            # open items while its hours stay with people - covered by nobody.
-            agent = _match_agent(
-                codes,
-                packs,
-                agents,
-                step.manual_pack_id if mode in CANDIDATE_MODES else None,
-            )
+            agent = _agent_of(step, primitives, packs, agents)
             if executors:
                 verdict = "human"
             else:
@@ -1091,7 +1476,9 @@ async def compute(
                 # assignee's ``missing_codes``: a boundary code is why the
                 # step stays with people, not something an assessment holds.
                 # HRP-913: one candidate is named, several are listed.
-                matches = _match_human(set(cognitive), matchable, unfit)
+                matches = _match_human(
+                    set(cognitive), matchable, unfit, step.subject_area
+                )
                 human = _sole(matches)
                 verdict = "agent" if agent else "human" if matches else "gap"
         elif not codes and step.classified_at is None:
@@ -1120,6 +1507,8 @@ async def compute(
                 "description": step.description,
                 # HRP-1280: the stage the process screen groups it under.
                 "phase": step.phase,
+                # HRP-1281: the business function its people come from.
+                "subject_area": step.subject_area,
                 "state": step.state,
                 "codes": [p.code for p in primitives],
                 "required_codes": cognitive,
@@ -1133,13 +1522,25 @@ async def compute(
                 "human_backup": verdict == "agent" and bool(matches),
                 "candidates": matches,
                 "candidates_count": len(matches),
+                # HRP-1281: only on a gap - they do not close it.
+                "developable": (
+                    _developable(cognitive, matchable, unfit, step.subject_area)
+                    if verdict == "gap"
+                    else []
+                ),
                 "executors": executors,
                 "accountable": accountable,
+                # HRP-1293: in an AI lane there is nothing to check until an
+                # AI role takes the step - who does it is the open question,
+                # one call to name a person, not two.
                 "needs_accountable": (
                     accountable is None
                     and bool(cognitive)
                     and (
-                        mode in ("draft_then_review", "review_required")
+                        (
+                            mode in ("draft_then_review", "review_required")
+                            and verdict == "agent"
+                        )
                         or step.responsibility != "none"
                     )
                 ),
@@ -1156,6 +1557,11 @@ async def compute(
     # so a mode the company set by hand (HRP-863) is already in it.
     for r, (step, _primitives) in zip(result_rows, steps, strict=True):
         r["review_human_share"] = review_share(step, r["mode"])
+    # HRP-1295: what the bots reported, against the plan.
+    now = datetime.now(UTC)
+    reported = await _step_runs(db, tenant_id, [s.id for s, _ in steps], now)
+    for r, (step, _primitives) in zip(result_rows, steps, strict=True):
+        r["runs"] = runs_of(step, r, reported.get(step.id), now)
 
     # HRP-913: a candidate's load, in two parts - the steps the company
     # assigned to them in every process not archived, and the steps of this
@@ -1280,6 +1686,14 @@ async def compute(
         # For the skills bundle's README; the packs are loaded here anyway.
         # By id (HRP-911): the tenant's own pack may share a built-in code.
         "packs": {p["id"]: {"title": p["title"], "own": p["own"]} for p in packs},
+        # HRP-1291: the menu of a step's bot, by name as the registry lists
+        # them - for every reader of the process, as the registry itself is
+        # for the managers of the section only.
+        "bots": [
+            {"agent_id": a["id"], "name": a["name"], "pack_id": a["pack_id"]}
+            for a in agents
+            if a["pack_id"] is not None
+        ],
         "status": container.status,
         "mapping_pending": mapping_pending or fit_pending,
         "candidate_step_ids": [r["step_id"] for r in candidates],
@@ -1293,6 +1707,7 @@ async def compute(
             ),  # clamped like the money, see ``money_of``
             "automated": automated,
             "unestimated": len(counted) - len(estimated),
+            "fact_30d": fact_of(result_rows, [s for s, _ in steps]),
         },
         "review_human_share_default": DEFAULT_REVIEW_HUMAN_SHARE,
         "quality": quality_counts,
@@ -1347,7 +1762,10 @@ def summary_of(result: dict[str, Any]) -> dict[str, Any]:
         and result["agent_required"]
     }
     return {
-        "hours": {key: round(value, 2) for key, value in hours.items()},
+        # HRP-1295: not the fact - the summary is everyone's, and stored.
+        "hours": {
+            key: round(value, 2) for key, value in hours.items() if key != "fact_30d"
+        },
         "shares": shares and {key: round(value, 2) for key, value in shares.items()},
         "automated_share": (
             None
@@ -1515,8 +1933,14 @@ def redact_people(
 
     HRP-913: the candidates are cut to the reader's scope, then counted and
     cut to ``CANDIDATES_SHOWN`` - for every reader, ``visible`` None too:
-    the response carries the count and the first few in full."""
+    the response carries the count and the first few in full. HRP-1281:
+    the developable people too - their scores are assessments as well."""
     for row in result["steps"]:
+        developable = row.get("developable", [])
+        if visible is not None:
+            developable = [d for d in developable if d["employee_id"] in visible]
+        row["developable_count"] = len(developable)
+        row["developable"] = developable[:CANDIDATES_SHOWN]
         if visible is not None:
             row["executors"] = [
                 e if e["employee_id"] in visible else {**e, "missing_codes": []}

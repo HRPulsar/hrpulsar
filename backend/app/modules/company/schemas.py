@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import AnyHttpUrl, BaseModel, Field
 
+from app.modules.company.subject_areas import SubjectArea
+
 # --- Tenant ---
 
 
@@ -114,6 +116,7 @@ class ActivityFieldAdd(BaseModel):
 class DivisionCreate(BaseModel):
     name: str = Field(max_length=255)
     description: str | None = Field(default=None, max_length=500)
+    subject_area: SubjectArea | None = None
     parent_id: uuid.UUID | None = None
     manager_id: uuid.UUID | None = None
     deputy_manager_id: uuid.UUID | None = None
@@ -122,6 +125,7 @@ class DivisionCreate(BaseModel):
 class DivisionUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=500)
+    subject_area: SubjectArea | None = None
     parent_id: uuid.UUID | None = None
     manager_id: uuid.UUID | None = None
     deputy_manager_id: uuid.UUID | None = None
@@ -153,6 +157,7 @@ class DivisionRead(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None
+    subject_area: str | None = None
     parent_id: uuid.UUID | None
     manager_id: uuid.UUID | None = None
     manager_name: str | None = None

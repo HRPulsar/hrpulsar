@@ -86,6 +86,7 @@ def _division_to_read(div: Division) -> dict:
         "id": div.id,
         "name": div.name,
         "description": div.description,
+        "subject_area": div.subject_area,
         "parent_id": div.parent_id,
         "manager_id": div.manager_id,
         "manager_name": _employee_name(div.manager if div.manager_id else None),

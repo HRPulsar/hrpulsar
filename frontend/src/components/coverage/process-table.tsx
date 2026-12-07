@@ -24,7 +24,7 @@ import {
   stepTodos,
   whoOf,
 } from "@/components/coverage/process-lanes";
-import { META_TONE, useStepMeta } from "@/components/coverage/step-meta";
+import { META_TONE, SecondLine, useStepMeta, useStepSecondLine } from "@/components/coverage/step-meta";
 import type { Coverage, CoverageStep, TodoKey } from "@/lib/api/work";
 
 type Filter = "all" | Lane | "needs_person";
@@ -41,6 +41,7 @@ export function ProcessTable({
   selected,
   openItems,
   onSelect,
+  onOpen = onSelect,
 }: {
   coverage: Coverage;
   ctx: TodoContext;
@@ -48,11 +49,15 @@ export function ProcessTable({
   selected: string | null;
   /** All open items of the process, To finish's sum. */
   openItems: number;
+  /** A row's click or Enter - a second one on the open step closes it. */
   onSelect: (stepId: string) => void;
+  /** The next-action button: always opens its step (HRP-1294). */
+  onOpen?: (stepId: string) => void;
 }) {
   const t = useTranslations("coverage");
   const locale = useLocale();
   const metaOf = useStepMeta();
+  const secondOf = useStepSecondLine();
   const [filter, setFilter] = useState<Filter>("all");
   const round = (value: number) => Math.round(value).toLocaleString(locale);
   const h = hoursSummary(coverage.hours);
@@ -160,13 +165,15 @@ export function ProcessTable({
                       row={row}
                       lane={r.lane}
                       todos={r.todos}
-                      // The checker has a column of its own.
+                      // The checker has a column of its own: neither line names them.
                       meta={metaOf(row, r.lane, r.todos.filter((k) => k !== "checkers"))}
+                      second={secondOf({ ...row, accountable: null }, r.lane)}
                       dim={focus !== null && !r.todos.includes(focus)}
                       selected={row.step_id === selected}
                       action={nextAction(row, ctx)}
                       round={round}
                       onSelect={() => onSelect(row.step_id)}
+                      onOpen={() => onOpen(row.step_id)}
                     />
                   );
                 }),
@@ -206,21 +213,25 @@ function StepRow({
   lane,
   todos,
   meta,
+  second,
   dim,
   selected,
   action,
   round,
   onSelect,
+  onOpen,
 }: {
   row: CoverageStep;
   lane: Lane;
   todos: TodoKey[];
   meta: { text: string; tone: keyof typeof META_TONE };
+  second: string[];
   dim: boolean;
   selected: boolean;
   action: ReturnType<typeof nextAction>;
   round: (value: number) => string;
   onSelect: () => void;
+  onOpen: () => void;
 }) {
   const t = useTranslations("coverage");
   const after = hoursAfter(row);
@@ -252,7 +263,10 @@ function StepRow({
           <span className={`mt-0.5 ${LANE_LOOK[lane].fg}`} title={t(LANE_LABEL[lane])}>
             <LaneIcon lane={lane} />
           </span>
-          <span className={`text-xs ${who.kind === "assigned" ? "text-foreground" : META_TONE[meta.tone]}`}>{meta.text}</span>
+          <span className="min-w-0 text-xs">
+            <span className={who.kind === "assigned" ? "text-foreground" : META_TONE[meta.tone]}>{meta.text}</span>
+            <SecondLine row={row} parts={second} className="block max-w-40 text-muted-foreground" />
+          </span>
         </span>
       </td>
       <td className="px-3 py-2.5 text-xs">
@@ -278,7 +292,7 @@ function StepRow({
             variant={todos[0] === "people" || todos[0] === "checkers" ? "default" : "outline"}
             onClick={(e) => {
               e.stopPropagation();
-              onSelect();
+              onOpen();
             }}
             data-testid={`coverage-btn-next-${row.step_id}`}
             data-action={action}

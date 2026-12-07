@@ -35,7 +35,7 @@ class TestGrounds:
         step = await _step(db, tenant, c, ["P6"])
         comp = await _competence(db, tenant.id, ["P6", "P7"])
         emp = await _employee(db, tenant)
-        await _done(db, tenant, emp, comp, 82)
+        assessment = await _done(db, tenant, emp, comp, 82)
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["human"]["label"] == "assessed"
         # No grade specialization behind the person: the default bar.
@@ -46,6 +46,8 @@ class TestGrounds:
                 "title": comp.title,
                 "state": "assessed",
                 "percent": 82,
+                # HRP-1281: where a development plan for it would start.
+                "assessment_id": assessment.id,
                 # Only what this step asks for, not all the competence maps to.
                 "codes": ["P6"],
             }
@@ -100,7 +102,13 @@ class TestGrounds:
             (expected.id, "expected", None),
         ]
 
-    async def test_a_failed_competence_is_no_ground(self, db, tenant, user, seeded):
+    async def test_a_failed_competence_shows_below_the_score(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1281: a score under the passing one confirms nothing, so the
+        match stands on the passed competence alone; the failed one follows
+        it, marked ``below`` with its score - the drawer offers a
+        development plan for it."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P6"])
         failed = await _competence(db, tenant.id, ["P6"])
@@ -109,7 +117,11 @@ class TestGrounds:
         await _done(db, tenant, emp, failed, 40)
         await _done(db, tenant, emp, passed, 80)
         row, _ = await _row(db, tenant, c, step["id"])
-        assert [g["competence_id"] for g in row["human"]["grounds"]] == [passed.id]
+        assert row["human"]["score"] == 80
+        assert [
+            (g["competence_id"], g["state"], g["percent"])
+            for g in row["human"]["grounds"]
+        ] == [(passed.id, "assessed", 80), (failed.id, "below", 40)]
 
     async def test_an_assigned_executor_has_none(self, db, tenant, user, seeded):
         """The company named them; nothing was matched, nothing to explain."""

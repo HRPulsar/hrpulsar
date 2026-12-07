@@ -49,7 +49,7 @@ Highlights — full per-version list lives in the [changelog](/changelog).
 
 ### v2.0 — Coverage: who covers each step of a process
 
-- Describe a process or a project in plain language; the AI drafts the ordered steps and tags each one with the capabilities it needs, from a fixed catalog of seventeen **[Both]**
+- Describe a process or a project in plain language; the AI drafts the ordered steps and tags each one with the capabilities it needs, from a fixed catalog of eighteen **[Both]**
 - Per step, a verdict on who covers it: an agent type from the built-in packs or an agent you registered, a person on the team by their assessments or grade, or nobody yet — with the automation mode and a quality rating next to it
 - Hours a year and what they cost per process, from the hours you correct and one hourly rate you set; the share that moves to an agent, to review, or stays with people
 - A gap opens a draft vacancy in Recruitment; a step an agent can take gets a `SKILL.md` you download and run in your own tools

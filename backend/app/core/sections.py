@@ -290,7 +290,7 @@ SECTIONS_BY_CODE: dict[str, Section] = {s.code: s for s in SECTIONS}
 # ``/public-check`` is the anonymous process check (HRP-922): no account, no
 # role, nothing of a tenant's.
 ALLOWLIST_PREFIXES: tuple[str, ...] = (
-    "/auth", "/v1", "/platform", "/billing", "/ee", "/blog", "/ai", "/notifications",
+    "/auth", "/v1", "/platform", "/billing", "/ee", "/ai", "/notifications",
     "/settings/notifications", "/settings/email-logs", "/webhooks", "/files", "/api-keys",
     "/demo", "/signup-request", "/public", "/tasks", "/feedback", "/public-check",
 )

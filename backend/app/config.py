@@ -236,6 +236,9 @@ class Settings(BaseSettings):
 
     # Public API
     public_api_rate_limit: str = "60/minute"
+    # HRP-1295: run reports are free writes, so a day's ceiling as well;
+    # per bot key, read on every request.
+    public_api_runs_rate_limit: str = "60/minute;5000/day"
     public_api_batch_max_items: int = 100
 
     # E2E testing

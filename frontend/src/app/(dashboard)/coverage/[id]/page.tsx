@@ -37,6 +37,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
 import { BADGE_COLOR } from "@/lib/badge-tones";
 import { newClientId } from "@/lib/utils";
+import { mainSubjectArea, useSubjectAreaLabel } from "@/lib/subject-areas";
 import { ApiError } from "@/lib/api";
 import {
   APPLY_WOULD_DISCARD,
@@ -106,6 +107,10 @@ function ContainerView({ id }: { id: string }) {
   // M3: the apply came back 409 - the draft would throw away steps that
   // carry a generated instruction or the company's edits.
   const [confirmForceApply, setConfirmForceApply] = useState(false);
+  // HRP-1295: what it would replace - that work (`detail.work`; an older
+  // backend does not say, so it counts as yes) and the steps with run
+  // reports (`detail.run_steps`).
+  const [discard, setDiscard] = useState({ work: true, runSteps: 0 });
   const [aboutOpen, setAboutOpen] = useState(false);
   const [hoursOpen, setHoursOpen] = useState(false);
   const [guideSkill, setGuideSkill] = useState<CoverageStep | null>(null);
@@ -115,6 +120,9 @@ function ContainerView({ id }: { id: string }) {
   const autoApplied = useRef<string | null>(null);
 
   const { coverage, failed: coverageFailed, load: reloadCoverage, refining } = useCoverage(id, skillWatch);
+  // HRP-1281: where most of the process's hours sit, by the steps' areas.
+  const areaLabel = useSubjectAreaLabel();
+  const mainArea = mainSubjectArea(coverage?.steps ?? []);
 
   // HRP-1280: which To finish item lights its steps, and which step's panel
   // is open - both in the address, so a link (the list's Next) opens them.
@@ -256,6 +264,11 @@ function ContainerView({ id }: { id: string }) {
       // Not an error to report: the steps about to be lost are worth a
       // question, and the answer comes back as ``force``.
       if (err instanceof ApiError && err.code === APPLY_WOULD_DISCARD) {
+        const detail = err.detail as { run_steps?: unknown; work?: unknown } | null;
+        setDiscard({
+          work: typeof detail?.work === "boolean" ? detail.work : true,
+          runSteps: typeof detail?.run_steps === "number" ? detail.run_steps : 0,
+        });
         setConfirmForceApply(true);
       } else {
         toast.error(err instanceof Error ? err.message : t("saveFailed"));
@@ -418,6 +431,11 @@ function ContainerView({ id }: { id: string }) {
           </Badge>
           {owner && <span>{t("metaOwner", { name: owner })}</span>}
           {steps.length > 0 && <span>{t("metaSteps", { count: steps.length })}</span>}
+          {mainArea && (
+            <Badge variant="outline" data-testid="coverage-detail-subject-area">
+              {t("metaSubjectArea", { area: areaLabel(mainArea) })}
+            </Badge>
+          )}
           {/* A draft keeps every step preliminary until it is accepted, and
               accepting lives on the Steps tab: say where. */}
           {container.status === "draft" && steps.length > 0 && canEdit && tab !== "steps" && (
@@ -656,7 +674,13 @@ function ContainerView({ id }: { id: string }) {
         open={confirmForceApply}
         onOpenChange={setConfirmForceApply}
         title={t("applyForceTitle")}
-        description={t("applyForceInstructions")}
+        description={[
+          // Never an empty question: with neither said, the work is.
+          (discard.work || discard.runSteps === 0) && t("applyForceInstructions"),
+          discard.runSteps > 0 && t("applyForceRuns", { count: discard.runSteps }),
+        ]
+          .filter(Boolean)
+          .join(" ")}
         onConfirm={() => void applyGeneration(true)}
         loading={busy}
         confirmLabel={t("applyGeneration")}

@@ -721,7 +721,7 @@ class TestSurface:
         comp = await _competence(db, tenant.id, "A")
         resp = await auth_client.get("/api/primitives")
         assert resp.status_code == 200
-        assert len(resp.json()) == 17
+        assert len(resp.json()) == len(catalog_data.PRIMITIVES)
         # HRP-850: no merge path writes the hook, so the API does not carry
         # a field that could only read null.
         assert not any("merged_into_id" in row for row in resp.json())

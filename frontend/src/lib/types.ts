@@ -1,6 +1,7 @@
 import type { EmploymentDuration } from "./employment-duration";
 import type { DemoPersona } from "./demo";
 import type { SectionCode, SectionLevel } from "./sections";
+import type { SubjectArea } from "./subject-areas";
 
 export interface User {
   id: string;
@@ -121,6 +122,8 @@ export interface Division {
   id: string;
   name: string;
   description: string | null;
+  /** HRP-1281: null - the nearest parent's area applies. */
+  subject_area: SubjectArea | null;
   parent_id: string | null;
   manager_id: string | null;
   manager_name: string | null;

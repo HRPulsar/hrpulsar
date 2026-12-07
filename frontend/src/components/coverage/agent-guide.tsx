@@ -18,7 +18,8 @@ import { CANDIDATE_MODES, type CoverageStep } from "@/lib/api/work";
 interface AgentGroup {
   packCode: string;
   packId: string | null;
-  /** The registered agents covering the group's steps, by name. */
+  /** The role's registered agents on the group's steps, by name - not the
+   * ones put on a step by hand (HRP-1291), named under their step. */
   agentNames: string[];
   steps: CoverageStep[];
   /** Yearly hours the group frees - an estimated step's hours, less
@@ -60,7 +61,7 @@ export function agentGroups(steps: CoverageStep[]): AgentGroup[] {
     group.packId ??= step.agent?.pack_id ?? null;
     if (step.skill_status === "ready") group.ready += 1;
     const name = step.agent?.agent_name;
-    if (name && !group.agentNames.includes(name)) group.agentNames.push(name);
+    if (name && !step.agent?.agent_manual && !group.agentNames.includes(name)) group.agentNames.push(name);
   }
   return [...groups.values()].sort(
     (a, b) => b.hours - a.hours || a.steps[0].position - b.steps[0].position,
@@ -102,6 +103,9 @@ export function AgentGuide({ steps, canEdit, canRegisterAgent, packLabel, onSkil
             // ponytail: the testid goes by code, so the tenant's own pack with a
             // built-in code reads as the built-in one; add a title when tenants get own packs.
             const testId = `coverage-guide-group-${group.packCode}`;
+            // HRP-1291: "not named yet" only while a step of the role has no
+            // bot at all; with a bot of its own on every step, no role line.
+            const noBot = group.agentNames.length === 0 && group.steps.some((s) => !s.agent?.agent_id);
             return (
               <li
                 key={group.packId ?? group.packCode}
@@ -118,16 +122,16 @@ export function AgentGuide({ steps, canEdit, canRegisterAgent, packLabel, onSkil
                   </span>
                 </div>
                 <p className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
-                  <span data-testid={`${testId}-agent`} data-registered={group.agentNames.length > 0}>
-                    {group.agentNames.length > 0
-                      ? t("rolesGuideBot", { name: group.agentNames.join(", ") })
-                      : t("rolesGuideNoBot")}
-                  </span>
+                  {(group.agentNames.length > 0 || noBot) && (
+                    <span data-testid={`${testId}-agent`} data-registered={!noBot}>
+                      {noBot ? t("rolesGuideNoBot") : t("rolesGuideBot", { name: group.agentNames.join(", ") })}
+                    </span>
+                  )}
                   <span data-testid={`${testId}-skills`}>
                     {t("rolesGuideInstructions", { ready: group.ready, total: group.steps.length })}
                   </span>
                 </p>
-                {canRegisterAgent && group.packId && group.agentNames.length === 0 && (
+                {canRegisterAgent && group.packId && noBot && (
                   <RegisterAgentInline
                     packId={group.packId}
                     // One bot for the whole role: it has to cover every step.
@@ -142,6 +146,11 @@ export function AgentGuide({ steps, canEdit, canRegisterAgent, packLabel, onSkil
                     <li key={step.step_id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
                       <span className="min-w-0 break-words">
                         {t("rolesGuideStep", { position: step.position, title: step.title })}
+                        {step.agent?.agent_manual && step.agent.agent_name && !group.agentNames.includes(step.agent.agent_name) && (
+                          <span className="block text-xs text-muted-foreground" data-testid={`coverage-guide-step-bot-${step.step_id}`}>
+                            {t("botForStep", { name: step.agent.agent_name })}
+                          </span>
+                        )}
                       </span>
                       <Button
                         size="sm"

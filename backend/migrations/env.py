@@ -17,7 +17,6 @@ import_all_models()
 try:  # noqa: SIM105
     from ee.models import (  # noqa: F401
         AuditLog,
-        BlogPost,
         CreditReservation,
         CreditTransaction,
         QuizCompletionEvent,
