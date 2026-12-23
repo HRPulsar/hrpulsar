@@ -1,9 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -15,13 +22,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Tooltip,
@@ -31,10 +31,25 @@ import {
 import { ApiError, api } from "@/lib/api";
 import { usePermissions } from "@/hooks/use-permissions";
 import { formatDate } from "@/lib/date-format";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { cn } from "@/lib/utils";
-import { BADGE_OUTLINE, resolveBadgeColor } from "@/lib/badge-tones";
+import { BADGE_OUTLINE } from "@/lib/badge-tones";
 import { labelForRound } from "@/lib/manager-assessment-rounds";
 import { AiVerdictBadge } from "./ai-verdict-badge";
+import {
+  ScoreAction,
+  StageSelect,
+  formatOnScale,
+  stageToneFor,
+  useCandidacyActions,
+} from "./candidacy-actions";
+import {
+  DecisionMissingNote,
+  DecisionStatusBadge,
+  decisionBucket,
+  type DecisionBucket,
+} from "./decision-status";
+import { FunnelKanban } from "./funnel-kanban";
 import { AI_ANALYSIS_PRICING } from "@/lib/recruitment-types";
 import type {
   BulkAnalyzeResponse,
@@ -58,12 +73,11 @@ const SORT_LS_PREFIX = "hrp:vacancy-candidates:sort:";
 // so the parameter went with it.
 export function formatAiScore(
   row: Pick<CandidateVacancyEnrichedRow, "ai_score_normalized">,
+  locale: string,
 ): string {
   // Tenant assessment scale (e.g. 0..5) — one decimal matches how
   // manager scores render.
-  const value = row.ai_score_normalized;
-  if (value === null || value === undefined) return "—";
-  return value.toFixed(1);
+  return formatScore(row.ai_score_normalized, locale);
 }
 
 function readPersistedSort(vacancyId: string): {
@@ -100,15 +114,69 @@ function persistSort(
   );
 }
 
-function formatPercent(value: number | null | undefined): string {
+// HRP-1322 — Decisions (the table) or Pipeline (the board) over the same
+// rows. One choice for every vacancy, kept the way the sort is.
+type CandidatesView = "decisions" | "pipeline";
+
+const VIEW_LS_KEY = "hrp:vacancy-candidates:view";
+
+function readPersistedView(): CandidatesView {
+  if (typeof window === "undefined") return "decisions";
+  try {
+    return window.localStorage.getItem(VIEW_LS_KEY) === "pipeline"
+      ? "pipeline"
+      : "decisions";
+  } catch {
+    return "decisions";
+  }
+}
+
+// The enriched endpoint pages at 50 by default; both views have to hold
+// everyone on the vacancy, so the table asks for the endpoint's maximum.
+// ponytail: a vacancy past 200 people shows the first 200 (terminal stages
+// sort last, so those are cut first) under a line that says so; page the
+// enriched read if a vacancy ever holds that many in earnest.
+const ROWS_LIMIT = 200;
+
+type BucketFilter = "all" | DecisionBucket;
+
+// The status filter of a vacancy, kept per vacancy the way its sort is, so
+// Back from a candidate lands on the same narrowed list.
+const BUCKET_LS_PREFIX = "hrp:vacancy-candidates:bucket:";
+
+function readPersistedBucket(vacancyId: string): BucketFilter {
+  if (typeof window === "undefined") return "all";
+  try {
+    const raw = window.localStorage.getItem(BUCKET_LS_PREFIX + vacancyId);
+    return raw === "decide" || raw === "waiting" || raw === "closed"
+      ? raw
+      : "all";
+  } catch {
+    return "all";
+  }
+}
+
+const BUCKET_FILTERS: { value: BucketFilter; labelKey: string }[] = [
+  { value: "all", labelKey: "decisionsFilterAll" },
+  { value: "decide", labelKey: "decisionsFilterDecide" },
+  { value: "waiting", labelKey: "decisionsFilterWaiting" },
+  { value: "closed", labelKey: "decisionsFilterClosed" },
+];
+
+function formatPercent(value: number | null | undefined, locale: string): string {
   if (value === null || value === undefined) return "—";
-  return `${value.toFixed(1)}%`;
+  return `${formatScore(value, locale)}%`;
 }
 
 interface VacancyCandidatesTableProps {
   vacancyId: string;
   reloadToken: number;
-  onRowCountChange?: (count: number) => void;
+  /** How many people the vacancy holds, as the page knows it - the read
+   * stops at ROWS_LIMIT, so past it the rows do not say. */
+  total?: number;
+  /** The count the rows prove - the length of a read that was not cut -
+   * or ``null`` when the read was cut and the count has to be asked for. */
+  onRowCountChange?: (count: number | null) => void;
   /** HRP-836: a closed or cancelled vacancy's funnel is read-only. */
   readOnly?: boolean;
 }
@@ -118,27 +186,10 @@ interface VacancyCandidatesTableProps {
 // on the same cadence.
 const ANALYSIS_POLL_MS = 5000;
 
-const STAGE_TONE: Record<string, string> = {
-  active: BADGE_OUTLINE.blue,
-  terminal_positive: BADGE_OUTLINE.emerald,
-  terminal_negative: BADGE_OUTLINE.rose,
-  terminal_neutral: BADGE_OUTLINE.neutral,
-};
-
-/** HRP-357 REDO: active stages are always blue (per-stage colors made the
- * funnel too loud); only terminal stages keep their own color. */
-function stageToneFor(stage: VacancyStage | null | undefined): string {
-  if (!stage?.stage_type || stage.stage_type === "active") {
-    return STAGE_TONE.active;
-  }
-  const color = resolveBadgeColor(stage.color);
-  if (color) return BADGE_OUTLINE[color];
-  return STAGE_TONE[stage.stage_type] ?? STAGE_TONE.active;
-}
-
 export function VacancyCandidatesTable({
   vacancyId,
   reloadToken,
+  total,
   onRowCountChange,
   readOnly = false,
 }: VacancyCandidatesTableProps) {
@@ -149,39 +200,90 @@ export function VacancyCandidatesTable({
   const { canManageSection, canEvaluateCandidates } = usePermissions();
   const canManage = canManageSection("recruitment") && !readOnly;
   const canMoveStage = canEvaluateCandidates && !readOnly;
+  // HRP-1322: whoever cannot act still sees the controls, with the reason.
+  const actionsLockedReason = canMoveStage
+    ? null
+    : readOnly
+      ? t("decisionLockedVacancyClosed")
+      : t("decisionLockedNoAccess");
   const [rows, setRows] = useState<CandidateVacancyEnrichedRow[]>([]);
   const [stages, setStages] = useState<VacancyStage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<{
-    cvId: string;
-    targetStage: VacancyStage;
-  } | null>(null);
+  const [view, setView] = useState<CandidatesView>(readPersistedView);
+  const [bucket, setBucket] = useState<BucketFilter>(() =>
+    readPersistedBucket(vacancyId),
+  );
+  // Every pick of a filter, the one already on included - the board scrolls
+  // to its people on each, and setting the same bucket alone renders nothing.
+  const [bucketPicks, setBucketPicks] = useState(0);
   // HRP-181 REDO #1: confirm before detaching a candidate from the vacancy.
   const [deleting, setDeleting] = useState<{
     cvId: string;
     candidateName: string;
   } | null>(null);
+  // The last read stopped at its limit and the vacancy holds more than
+  // is shown - still so after a removal takes the rows under the limit.
+  const [cut, setCut] = useState(false);
+  const truncated = cut && total !== undefined && total > rows.length;
 
   // ``silent`` is for the HRP-493 poll below: a background re-read must
   // not raise the loading state (the table would blank out every five
   // seconds) and must not toast, or one flaky tick stacks an error
   // notification on the recruiter every five seconds.
+  //
+  // Only the newest read lands - read against read. What it says about a
+  // row is merged with the row on screen and the higher ``version`` wins:
+  // a read that left before a PATCH answers with the old row and the saved
+  // one stays, a read after a 412 brings the server's newer one. A row
+  // removed here stays removed whatever a read that left before says.
+  const loadSeq = useRef(0);
+  const removed = useRef(new Set<string>());
+  // The count callback is told when a read lands; it is no reason to read.
+  // A page passing a new function on each render must not re-read the
+  // table (and a draft vacancy re-read on the count must not loop). Set in
+  // a layout effect: a read landing between a render and its effects
+  // reports to the callback of that render, not the one before.
+  const rowCountChanged = useRef(onRowCountChange);
+  useLayoutEffect(() => {
+    rowCountChanged.current = onRowCountChange;
+  }, [onRowCountChange]);
+  // Whether the last read stopped at the limit - the poll asks for the
+  // count only when the list has just grown to it.
+  const wasCut = useRef(false);
   const load = useCallback(
     async (silent = false) => {
+      const seq = ++loadSeq.current;
       try {
         if (!silent) setLoading(true);
         const [list, funnel] = await Promise.all([
           api.get<CandidateVacancyEnrichedRow[]>(
-            `/recruitment/vacancies/${vacancyId}/candidates/enriched`,
+            `/recruitment/vacancies/${vacancyId}/candidates/enriched?limit=${ROWS_LIMIT}`,
           ),
           api.get<VacancyStage[]>(
             `/recruitment/vacancies/${vacancyId}/funnel-stages`,
           ),
         ]);
-        setRows(list);
+        if (seq !== loadSeq.current) return;
+        const fresh = list.filter((r) => !removed.current.has(r.id));
+        setRows((prev) => {
+          const shown = new Map(prev.map((r) => [r.id, r]));
+          return fresh.map((r) => {
+            const held = shown.get(r.id);
+            return held && held.version > r.version ? held : r;
+          });
+        });
         setStages(funnel);
-        onRowCountChange?.(list.length);
+        const isCut = list.length >= ROWS_LIMIT;
+        setCut(isCut);
+        // A read cut at the limit does not know the total: it is asked for.
+        // The background poll asks once, when the list has just grown to the
+        // limit, not on every tick while it stays there - that would be a
+        // vacancy read every five seconds for a count that rarely moves.
+        if (!isCut) rowCountChanged.current?.(fresh.length);
+        else if (!silent || !wasCut.current) rowCountChanged.current?.(null);
+        wasCut.current = isCut;
       } catch (err) {
+        if (seq !== loadSeq.current) return;
         if (!silent) {
           toast.error(
             err instanceof Error
@@ -193,7 +295,7 @@ export function VacancyCandidatesTable({
         if (!silent) setLoading(false);
       }
     },
-    [vacancyId, onRowCountChange, t],
+    [vacancyId, t],
   );
 
   useEffect(() => {
@@ -219,67 +321,53 @@ export function VacancyCandidatesTable({
     return () => clearInterval(timer);
   }, [analysisInFlight, load]);
 
-  const applyStageChange = useCallback(
-    async (row: CandidateVacancyEnrichedRow, targetStage: VacancyStage) => {
+  // HRP-1322: one set of short actions for both views - the row the server
+  // answers with replaces the one in state, so the table and the board show
+  // the new stage, score and status at once.
+  const replaceRow = useCallback((updated: CandidateVacancyEnrichedRow) => {
+    setRows((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+  }, []);
+  const reload = useCallback(() => void load(), [load]);
+  const actions = useCandidacyActions({
+    rows,
+    stages,
+    onUpdated: replaceRow,
+    onStale: reload,
+  });
+  const onStageSelected = actions.selectStage;
+
+  const selectBucket = useCallback(
+    (next: BucketFilter) => {
+      setBucket(next);
+      setBucketPicks((n) => n + 1);
       try {
-        // HRP-181 REDO Sweep S2: send the version-based If-Match so the
-        // backend's optimistic lock returns 412 when another editor moved
-        // this row first — without the header the 412 branch below was
-        // unreachable and two recruiters could race a stage move.
-        const updated = await api.patch<CandidateVacancyEnrichedRow>(
-          `/recruitment/candidate-vacancies/${row.id}`,
-          { stage_id: targetStage.id },
-          { headers: { "If-Match": `W/"${row.version}"` } },
-        );
-        setRows((prev) => prev.map((r) => (r.id === row.id ? updated : r)));
-        toast.success(
-          t("candidatesTableToastMovedTo", { stage: targetStage.name }),
-        );
-      } catch (err) {
-        const msg =
-          err instanceof ApiError && err.status === 412
-            ? t("candidatesTableRowChanged")
-            : err instanceof Error
-              ? err.message
-              : t("candidatesTableStageChangeFailed");
-        toast.error(msg);
-        if (err instanceof ApiError && err.status === 412) {
-          load();
-        }
+        // Only a narrowed list is remembered; "all" is no entry at all.
+        if (next === "all")
+          window.localStorage.removeItem(BUCKET_LS_PREFIX + vacancyId);
+        else window.localStorage.setItem(BUCKET_LS_PREFIX + vacancyId, next);
+      } catch {
+        /* the filter just does not outlive the page */
       }
     },
-    [load, t],
+    [vacancyId],
   );
 
-  const onStageSelected = useCallback(
-    (row: CandidateVacancyEnrichedRow, value: string) => {
-      const targetStage = stages.find((s) => s.id === value);
-      if (!targetStage || targetStage.id === row.stage_id) return;
-      if (
-        targetStage.stage_type === "terminal_positive" ||
-        targetStage.stage_type === "terminal_negative"
-      ) {
-        setPending({ cvId: row.id, targetStage });
-        return;
-      }
-      applyStageChange(row, targetStage);
-    },
-    [applyStageChange, stages],
-  );
-
-  const confirmTerminal = useCallback(async () => {
-    if (!pending) return;
-    const row = rows.find((r) => r.id === pending.cvId);
-    if (row) await applyStageChange(row, pending.targetStage);
-    setPending(null);
-  }, [applyStageChange, pending, rows]);
+  const selectView = useCallback((next: CandidatesView) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(VIEW_LS_KEY, next);
+    } catch {
+      /* the choice just does not outlive the page */
+    }
+  }, []);
 
   const confirmDelete = useCallback(async () => {
     if (!deleting) return;
     try {
       await api.delete(`/recruitment/candidate-vacancies/${deleting.cvId}`);
+      removed.current.add(deleting.cvId);
       setRows((prev) => prev.filter((r) => r.id !== deleting.cvId));
-      onRowCountChange?.(rows.length - 1);
+      onRowCountChange?.(cut ? null : rows.length - 1);
       toast.success(
         t("candidatesTableToastRemoved", { name: deleting.candidateName }),
       );
@@ -292,12 +380,7 @@ export function VacancyCandidatesTable({
     } finally {
       setDeleting(null);
     }
-  }, [deleting, onRowCountChange, rows.length, t]);
-
-  const pendingCandidate = useMemo(
-    () => (pending ? rows.find((r) => r.id === pending.cvId) : null),
-    [pending, rows],
-  );
+  }, [cut, deleting, onRowCountChange, rows.length, t]);
 
   // HRP-204 — bulk resume-only analyze. Recruiter / Admin gate is
   // enforced server-side; we still hide the bar when no row qualifies.
@@ -379,10 +462,14 @@ export function VacancyCandidatesTable({
       const aTerminal = isTerminal(a.stage?.stage_type);
       const bTerminal = isTerminal(b.stage?.stage_type);
       if (aTerminal !== bTerminal) return aTerminal ? 1 : -1;
-      const key: keyof CandidateVacancyEnrichedRow =
-        sortBy === "manager" ? "manager_percent" : "ai_percent";
-      const av = (a[key] ?? null) as number | null;
-      const bv = (b[key] ?? null) as number | null;
+      // A score typed into the short dialog reaches no competence cell, so
+      // it has no ``manager_percent``; its own "% of scale" sorts with it.
+      const value = (row: CandidateVacancyEnrichedRow): number | null =>
+        sortBy === "manager"
+          ? (row.manager_percent ?? row.manager_score_percent ?? null)
+          : (row.ai_percent ?? null);
+      const av = value(a);
+      const bv = value(b);
       if (av === null && bv === null) {
         return (
           new Date(b.added_at).getTime() - new Date(a.added_at).getTime()
@@ -393,6 +480,23 @@ export function VacancyCandidatesTable({
       return sign * (av - bv);
     });
   }, [rows, sortBy, sortDir]);
+
+  // The status filter narrows both views alike - they always hold the
+  // same people.
+  const bucketCounts = useMemo(() => {
+    const counts = { all: rows.length, decide: 0, waiting: 0, closed: 0 };
+    for (const row of rows) counts[decisionBucket(row.decision_status)] += 1;
+    return counts;
+  }, [rows]);
+  const visibleRows = useMemo(
+    () =>
+      bucket === "all"
+        ? sortedRows
+        : sortedRows.filter(
+            (row) => decisionBucket(row.decision_status) === bucket,
+          ),
+    [bucket, sortedRows],
+  );
 
   if (loading && rows.length === 0) {
     return (
@@ -426,124 +530,202 @@ export function VacancyCandidatesTable({
           onDone={() => void load()}
         />
       )}
-      <SortControl
-        sortBy={sortBy}
-        sortDir={sortDir}
-        onChange={(by, dir) => {
-          setSortBy(by);
-          setSortDir(dir);
-        }}
-      />
-      {/* Desktop ≥ md: 10 columns — HRP-662 dropped the AI DATA one. */}
-      <div
-        className="hidden md:block overflow-x-auto rounded-md border"
-        data-testid="vacancy-candidates-table"
-      >
-        <table className="min-w-[1200px] w-full text-sm">
-          <thead className="bg-muted/50 text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th className="px-3 py-2 font-medium">{tc("candidate")}</th>
-              <th className="px-3 py-2 font-medium">
-                {t("candidatesTableColLastPosition")}
-              </th>
-              <th className="px-3 py-2 text-right font-medium">
-                {t("candidatesTableColExp")}
-              </th>
-              <th className="px-3 py-2 font-medium">
-                {t("candidatesTableColStage")}
-              </th>
-              {/* HRP-662: each of the three comparison columns says what
-                  its number is. Two of them are % of the vacancy profile
-                  scored by a different assessor; the third counts where
-                  the two disagree. None of that was written anywhere. */}
-              <th
-                className="px-3 py-2 text-center font-medium"
-                title={t("candidatesTableColManagerHint")}
-              >
-                {t("candidatesTableColManager")}
-              </th>
-              <th
-                className="px-3 py-2 text-center font-medium"
-                title={t("candidatesTableColAiHint")}
-              >
-                {t("candidatesTableColAi")}
-              </th>
-              <th
-                className="px-3 py-2 text-center font-medium"
-                title={t("candidatesTableColDivergenceHint")}
-              >
-                {t("candidatesTableColDivergence")}
-              </th>
-              <th className="px-3 py-2 font-medium">
-                {t("candidatesTableColAiVerdict")}
-              </th>
-              <th className="px-3 py-2 text-right font-medium">
-                {t("candidatesTableColAdded")}
-              </th>
-              <th
-                className="px-3 py-2 text-right font-medium"
-                aria-label={t("columnActions")}
-              />
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {sortedRows.map((row) => (
-              <Row
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pb-2">
+        <div
+          className="inline-flex rounded-md bg-muted p-0.5"
+          role="group"
+          aria-label={t("candidatesViewLabel")}
+          data-testid="vacancy-candidates-view-switch"
+        >
+          <ViewButton
+            value="decisions"
+            label={t("candidatesViewDecisions")}
+            active={view === "decisions"}
+            onSelect={selectView}
+          />
+          <ViewButton
+            value="pipeline"
+            label={t("candidatesViewPipeline")}
+            active={view === "pipeline"}
+            onSelect={selectView}
+          />
+        </div>
+        <div
+          className="flex flex-wrap items-center gap-1 text-xs"
+          role="group"
+          aria-label={t("columnStatus")}
+          data-testid="vacancy-candidates-status-filter"
+        >
+          {BUCKET_FILTERS.map(({ value, labelKey }) => (
+            <SortButton
+              key={value}
+              value={value}
+              label={t(labelKey, { count: bucketCounts[value] })}
+              testid={`vacancy-candidates-status-filter-${value}`}
+              active={bucket === value}
+              onSelect={selectBucket}
+            />
+          ))}
+        </div>
+      </div>
+      {/* Whoever cannot act reads why once, above the list, not only in
+          the tooltip of each locked control. */}
+      {actionsLockedReason && (
+        <p
+          className="pb-2 text-xs text-muted-foreground"
+          data-testid="vacancy-candidates-locked"
+        >
+          {actionsLockedReason}
+        </p>
+      )}
+      {truncated && (
+        <p
+          className="pb-2 text-xs text-muted-foreground"
+          data-testid="vacancy-candidates-truncated"
+        >
+          {t("candidatesTableTruncated", { shown: rows.length, total })}
+        </p>
+      )}
+      {view === "pipeline" ? (
+        <FunnelKanban
+          vacancyId={vacancyId}
+          stages={stages}
+          rows={visibleRows}
+          filterPicks={bucketPicks}
+          canMoveStage={canMoveStage}
+          disabledReason={actionsLockedReason}
+          isBusy={actions.isBusy}
+          onStageSelected={onStageSelected}
+          onScore={actions.openScore}
+        />
+      ) : (
+        <>
+          <SortControl
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onChange={(by, dir) => {
+              setSortBy(by);
+              setSortDir(dir);
+            }}
+          />
+          {visibleRows.length === 0 && (
+            <p
+              className="py-6 text-center text-sm text-muted-foreground"
+              data-testid="vacancy-candidates-filter-empty"
+            >
+              {t("decisionsFilterEmpty")}
+            </p>
+          )}
+          {/* Desktop ≥ md: 10 columns — HRP-662 dropped the AI DATA one.
+              HRP-1322: the queue status sits under the name, so the table
+              is no wider than it was. */}
+          <div
+            className={
+              visibleRows.length === 0
+                ? "hidden"
+                : "@container hidden md:block overflow-x-auto rounded-md border"
+            }
+            data-testid="vacancy-candidates-table"
+          >
+            {/* HRP-1331: the table fits its box from 768 px up, sidebar
+                open, in every language - no horizontal scroll. As the box
+                narrows the secondary columns go first: Added, Exp., Last
+                position, then Divergence (the amber score cells and the
+                "Scores diverge" status still say it). The widths are the
+                columns' measured minimum in ru, the widest, plus a margin. */}
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-2 py-2 font-medium">{tc("candidate")}</th>
+                  <th className={cn("px-2 py-2 font-medium", HIDE_LAST_POSITION)}>
+                    {t("candidatesTableColLastPosition")}
+                  </th>
+                  <th className={cn("px-2 py-2 text-right font-medium", HIDE_EXP)}>
+                    {t("candidatesTableColExp")}
+                  </th>
+                  <th className="px-2 py-2 font-medium">
+                    {t("candidatesTableColStage")}
+                  </th>
+                  {/* HRP-662: each of the three comparison columns says what
+                      its number is. Two of them are % of the vacancy profile
+                      scored by a different assessor; the third counts where
+                      the two disagree. None of that was written anywhere. */}
+                  <th
+                    className="px-2 py-2 text-center font-medium"
+                    title={t("candidatesTableColManagerHint")}
+                  >
+                    {t("candidatesTableColManager")}
+                  </th>
+                  <th
+                    className="px-2 py-2 text-center font-medium"
+                    title={t("candidatesTableColAiHint")}
+                  >
+                    {t("candidatesTableColAi")}
+                  </th>
+                  <th
+                    className={cn("px-2 py-2 text-center font-medium", HIDE_DIVERGENCE)}
+                    title={t("candidatesTableColDivergenceHint")}
+                  >
+                    {t("candidatesTableColDivergence")}
+                  </th>
+                  <th className="px-2 py-2 font-medium">
+                    {t("candidatesTableColAiVerdict")}
+                  </th>
+                  <th className={cn("px-2 py-2 text-right font-medium", HIDE_ADDED)}>
+                    {t("candidatesTableColAdded")}
+                  </th>
+                  <th
+                    className="px-2 py-2 text-right font-medium"
+                    aria-label={t("columnActions")}
+                  />
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {visibleRows.map((row) => (
+                  <Row
+                    key={row.id}
+                    row={row}
+                    vacancyId={vacancyId}
+                    stages={stages}
+                    canMoveStage={canMoveStage}
+                    busy={actions.isBusy(row.id)}
+                    lockedReason={actionsLockedReason}
+                    canRemove={canManage}
+                    onStageSelected={onStageSelected}
+                    onScore={actions.openScore}
+                    onDelete={(cvId, candidateName) =>
+                      setDeleting({ cvId, candidateName })
+                    }
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile < md: card list */}
+          <div className="md:hidden space-y-2">
+            {visibleRows.map((row) => (
+              <MobileCard
                 key={row.id}
                 row={row}
                 vacancyId={vacancyId}
                 stages={stages}
                 canMoveStage={canMoveStage}
+                busy={actions.isBusy(row.id)}
+                lockedReason={actionsLockedReason}
                 canRemove={canManage}
                 onStageSelected={onStageSelected}
+                onScore={actions.openScore}
                 onDelete={(cvId, candidateName) =>
                   setDeleting({ cvId, candidateName })
                 }
               />
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </>
+      )}
 
-      {/* Mobile < md: card list */}
-      <div className="md:hidden space-y-2">
-        {sortedRows.map((row) => (
-          <MobileCard
-            key={row.id}
-            row={row}
-            vacancyId={vacancyId}
-            stages={stages}
-            canMoveStage={canMoveStage}
-            canRemove={canManage}
-            onStageSelected={onStageSelected}
-            onDelete={(cvId, candidateName) =>
-              setDeleting({ cvId, candidateName })
-            }
-          />
-        ))}
-      </div>
-
-      <ConfirmDialog
-        open={!!pending}
-        onOpenChange={(o) => {
-          if (!o) setPending(null);
-        }}
-        title={
-          pending
-            ? t("candidatesTableMoveTitle", {
-                name:
-                  pendingCandidate?.candidate_name ??
-                  t("candidatesTableCandidateFallback"),
-                stage: pending.targetStage.name,
-              })
-            : ""
-        }
-        description={t("candidatesTableTerminalDescription")}
-        confirmLabel={t("candidatesTableConfirmMove")}
-        destructive={pending?.targetStage.stage_type === "terminal_negative"}
-        onConfirm={confirmTerminal}
-        testId="vacancy-stage-terminal-confirm-modal"
-      />
+      {actions.dialogs}
       <ConfirmDialog
         open={!!deleting}
         onOpenChange={(o) => {
@@ -566,28 +748,116 @@ export function VacancyCandidatesTable({
   );
 }
 
+function ViewButton({
+  value,
+  label,
+  active,
+  onSelect,
+}: {
+  value: CandidatesView;
+  label: string;
+  active: boolean;
+  onSelect: (value: CandidatesView) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(value)}
+      className={cn(
+        "rounded px-3 py-1 text-sm",
+        active
+          ? "bg-background font-medium shadow-sm"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+      data-testid={`vacancy-candidates-view-${value}`}
+      aria-pressed={active}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** HRP-1322: the two overall scores the queue status compares, on the
+ * vacancy scale - on the row itself, not only in a tooltip. Shown once the
+ * manager has scored; before that the status does not compare them. */
+function StatusScores({
+  row,
+  testId,
+}: {
+  row: CandidateVacancyEnrichedRow;
+  testId: string;
+}) {
+  const t = useTranslations("recruitment");
+  const locale = useLocale();
+  if (row.manager_score === null) return null;
+  return (
+    // Wraps rather than run over the name: in German the pair is wider
+    // than half a phone card.
+    <p
+      className="mt-0.5 text-xs tabular-nums text-muted-foreground"
+      data-testid={testId}
+    >
+      {t("pipelineCardScores", {
+        ai: formatOnScale(row.ai_score_on_scale, row.scale_max, locale),
+        manager: formatOnScale(row.manager_score, row.scale_max, locale),
+      })}
+    </p>
+  );
+}
+
+/** The AI score of a cell without a % match: on the vacancy scale, the one
+ * the status compares it on; the tenant-scale value only for an old row
+ * that does not carry it. */
+function aiScoreLabel(row: CandidateVacancyEnrichedRow, locale: string): string {
+  return row.ai_score_on_scale != null
+    ? formatOnScale(row.ai_score_on_scale, row.scale_max, locale)
+    : formatAiScore(row, locale);
+}
+
 interface RowProps {
   row: CandidateVacancyEnrichedRow;
   vacancyId: string;
   stages: VacancyStage[];
   canMoveStage: boolean;
+  /** A save of this row is on its way. */
+  busy: boolean;
+  lockedReason: string | null;
   canRemove: boolean;
   onStageSelected: (row: CandidateVacancyEnrichedRow, value: string) => void;
+  onScore: (row: CandidateVacancyEnrichedRow) => void;
   onDelete: (cvId: string, candidateName: string) => void;
 }
+
+// HRP-1331: when the Decisions table drops its secondary columns - by the
+// width of its own box (a container query), so the sidebar opening at 1024 px
+// and a classic 15 px scrollbar on the page count. Literal class strings:
+// Tailwind only sees whole ones.
+// Measured minimums with a long surname, de the widest, scrollbar shown:
+// every column 1051 px (1099 with the 192 px stage floor from 1110), 947
+// without Added, 906 without Exp. too, 789 without Last position too, and
+// 657 without Divergence too, with the 112 px stage floor - under the
+// 671 px box of a 768 px screen with a scrollbar.
+const HIDE_ADDED = "@max-[1070px]:hidden";
+const HIDE_EXP = "@max-[975px]:hidden";
+const HIDE_LAST_POSITION = "@max-[925px]:hidden";
+const HIDE_DIVERGENCE = "@max-[810px]:hidden";
 
 function Row({
   row,
   vacancyId,
   stages,
   canMoveStage,
+  busy,
+  lockedReason,
   canRemove,
   onStageSelected,
+  onScore,
   onDelete,
 }: RowProps) {
   const t = useTranslations("recruitment");
-  const stageTone = stageToneFor(row.stage);
+  const locale = useLocale();
   const divergent = row.score_divergence;
+  const cardHref = `/recruitment/candidates/${row.candidate_id}?vacancyId=${vacancyId}`;
   return (
     <tr
       data-testid={`vacancy-candidates-row-${row.id}`}
@@ -598,89 +868,108 @@ function Row({
         row.is_employee && "bg-indigo-50/60 dark:bg-indigo-950/20",
       )}
     >
-      <td className="px-3 py-2 align-top">
-        <Link
-          href={`/recruitment/candidates/${row.candidate_id}?vacancyId=${vacancyId}`}
-          className="font-medium hover:underline"
-        >
+      <td className="px-2 py-2 align-top">
+        <Link href={cardHref} className="font-medium hover:underline">
           {row.candidate_name}
         </Link>
+        {/* HRP-1331: a narrow column puts the badge on the next line, and
+            its text wraps ("Interne Kandidatin/interner Kandidat" is 200 px
+            on one line), as the status chip below does. */}
         {row.is_employee && (
-          <Badge
-            variant="outline"
-            className={cn("ml-2 border text-[10px]", BADGE_OUTLINE.indigo)}
-            data-testid={`vacancy-candidates-row-${row.id}-internal-badge`}
-          >
-            {t("internalCandidateBadge")}
-          </Badge>
+          <>
+            {" "}
+            <Badge
+              variant="outline"
+              className={cn(
+                "h-auto border text-left text-[10px] whitespace-normal",
+                BADGE_OUTLINE.indigo,
+              )}
+              data-testid={`vacancy-candidates-row-${row.id}-internal-badge`}
+            >
+              {t("internalCandidateBadge")}
+            </Badge>
+          </>
         )}
+        {/* HRP-1331 (QA 18.12): the column is the name and the status
+            chip only. The scores have their Manager and AI columns, what is
+            missing shows there ("Not assessed", "Not analysed yet"), and
+            the resume is on the candidate page the name opens. The phone
+            card keeps its own score line. */}
+        <div className="mt-1">
+          <DecisionStatusBadge
+            status={row.decision_status}
+            testId={`vacancy-candidates-row-${row.id}-status`}
+          />
+        </div>
       </td>
-      <td className="px-3 py-2 align-top text-muted-foreground">
+      <td className={cn("px-2 py-2 align-top text-muted-foreground", HIDE_LAST_POSITION)}>
         {row.last_position || "—"}
       </td>
-      <td className="px-3 py-2 align-top text-right tabular-nums text-muted-foreground">
+      <td
+        className={cn(
+          "px-2 py-2 align-top text-right tabular-nums text-muted-foreground",
+          HIDE_EXP,
+        )}
+      >
         {row.years_of_experience !== null
           ? `${row.years_of_experience}y`
           : "—"}
       </td>
-      <td className="px-3 py-2 align-top">
-        <Select
-          value={row.stage_id ?? undefined}
-          onValueChange={(v) => onStageSelected(row, v)}
-          disabled={!canMoveStage}
-        >
-          <SelectTrigger
-            size="sm"
-            className={cn("min-w-[140px] border", stageTone)}
-            data-testid={`vacancy-candidates-row-${row.id}-stage-select`}
-          >
-            <SelectValue placeholder={t("candidatesTableSetStage")}>
-              {/* HRP-181 REDO #2: render the stage name, not the raw uuid */}
-              {(value) =>
-                stages.find((s) => s.id === value)?.name ??
-                row.stage?.name ??
-                t("candidatesTableSetStage")
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {stages.map((s) => (
-              <SelectItem key={s.id} value={s.id}>
-                {s.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <td className="px-2 py-2 align-top">
+        <StageSelect
+          row={row}
+          stages={stages}
+          disabled={!canMoveStage || busy}
+          disabledReason={lockedReason}
+          onSelect={onStageSelected}
+          testId={`vacancy-candidates-row-${row.id}-stage-select`}
+          // HRP-1331: the column's floor - 112 px in the narrowest box, 144
+          // from 810, 192 from 1110 (a 1440 px screen, scrollbar shown; whole
+          // "Interview with manager") - and above it the select takes its
+          // share of the spare width, up to the whole name. A cut name is
+          // whole in the title.
+          className="w-full max-w-72 min-w-28 @min-[810px]:min-w-36 @min-[1110px]:min-w-48"
+        />
       </td>
       <td
         className={cn(
-          "px-3 py-2 align-top text-center tabular-nums",
-          divergent && "bg-amber-50",
+          "px-2 py-2 align-top text-center tabular-nums",
+          divergent && "bg-amber-50 dark:bg-amber-950/20",
         )}
         data-testid={`vacancy-candidates-row-${row.id}-manager-score`}
       >
         <ScoreCell
           percent={row.manager_percent}
           score={
-            row.manager_score !== null ? row.manager_score.toFixed(1) : null
+            row.manager_score !== null
+              ? formatOnScale(row.manager_score, row.scale_max, locale)
+              : null
           }
+          scoreTestId={`vacancy-candidates-row-${row.id}-manager-score-value`}
           percentTestId={`vacancy-candidates-row-${row.id}-manager-percent`}
           emptyLabel={t("candidatesTableManagerNotAssessed")}
           emptyHint={t("candidatesTableManagerNotAssessedHint")}
           emptyTestId={`vacancy-candidates-row-${row.id}-manager-empty`}
           tooltipSuffix={managerRoundLine(t, row)}
         />
+        <ScoreAction
+          row={row}
+          canScore={canMoveStage}
+          lockedReason={lockedReason}
+          onScore={onScore}
+          testId={`vacancy-candidates-row-${row.id}-score-btn`}
+        />
       </td>
       <td
         className={cn(
-          "px-3 py-2 align-top text-center tabular-nums",
-          divergent && "bg-amber-50",
+          "px-2 py-2 align-top text-center tabular-nums",
+          divergent && "bg-amber-50 dark:bg-amber-950/20",
         )}
         data-testid={`vacancy-candidates-row-${row.id}-ai-score`}
       >
         <ScoreCell
           percent={row.ai_percent}
-          score={formatAiScore(row)}
+          score={aiScoreLabel(row, locale)}
           scoreTestId={`vacancy-candidates-row-${row.id}-ai-score-value`}
           percentTestId={`vacancy-candidates-row-${row.id}-ai-percent`}
           emptyLabel={t("candidatesTableAiNotAnalyzed")}
@@ -689,12 +978,12 @@ function Row({
         />
       </td>
       <td
-        className="px-3 py-2 align-top text-center"
+        className={cn("px-2 py-2 align-top text-center", HIDE_DIVERGENCE)}
         data-testid={`vacancy-candidates-row-${row.id}-divergence`}
       >
         <DivergenceBadge row={row} vacancyId={vacancyId} />
       </td>
-      <td className="px-3 py-2 align-top">
+      <td className="px-2 py-2 align-top">
         <AiVerdictBadge
           verdict={row.ai_verdict}
           aiReadiness={row.ai_readiness}
@@ -720,10 +1009,15 @@ function Row({
           </p>
         )}
       </td>
-      <td className="px-3 py-2 align-top text-right text-xs text-muted-foreground">
+      <td
+        className={cn(
+          "px-2 py-2 align-top text-right text-xs text-muted-foreground",
+          HIDE_ADDED,
+        )}
+      >
         {formatDate(row.added_at)}
       </td>
-      <td className="px-3 py-2 align-top text-right">
+      <td className="px-2 py-2 align-top text-right">
         {canRemove && (
           <button
             type="button"
@@ -747,8 +1041,12 @@ interface MobileCardProps {
   vacancyId: string;
   stages: VacancyStage[];
   canMoveStage: boolean;
+  /** A save of this row is on its way. */
+  busy: boolean;
+  lockedReason: string | null;
   canRemove: boolean;
   onStageSelected: (row: CandidateVacancyEnrichedRow, value: string) => void;
+  onScore: (row: CandidateVacancyEnrichedRow) => void;
   onDelete: (cvId: string, candidateName: string) => void;
 }
 
@@ -757,11 +1055,15 @@ function MobileCard({
   vacancyId,
   stages,
   canMoveStage,
+  busy,
+  lockedReason,
   canRemove,
   onStageSelected,
+  onScore,
   onDelete,
 }: MobileCardProps) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const stageTone = stageToneFor(row.stage);
   return (
     <div
@@ -776,6 +1078,7 @@ function MobileCard({
           <Link
             href={`/recruitment/candidates/${row.candidate_id}?vacancyId=${vacancyId}`}
             className="block truncate text-sm font-semibold hover:underline"
+            data-testid={`vacancy-candidates-mobile-row-${row.id}-open`}
           >
             {row.candidate_name}
           </Link>
@@ -794,11 +1097,29 @@ function MobileCard({
             </p>
           )}
         </div>
-        <Badge variant="outline" className={cn("border", stageTone)}>
-          {row.stage?.name ?? "—"}
-        </Badge>
+        {/* At most half the card: a long status wraps here instead of
+            squeezing the name out. */}
+        <div className="flex max-w-[50%] flex-col items-end gap-1 text-right">
+          <DecisionStatusBadge
+            status={row.decision_status}
+            testId={`vacancy-candidates-mobile-row-${row.id}-status`}
+          />
+          <DecisionMissingNote
+            row={row}
+            testId={`vacancy-candidates-mobile-row-${row.id}-missing`}
+          />
+          <StatusScores
+            row={row}
+            testId={`vacancy-candidates-mobile-row-${row.id}-status-scores`}
+          />
+          <Badge variant="outline" className={cn("border", stageTone)}>
+            {row.stage?.name ?? "—"}
+          </Badge>
+        </div>
       </div>
-      <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+      {/* HRP-1331: Exp takes its own width, the two scores share the rest -
+          "not analysed yet" in ru does not fit a third of a phone card. */}
+      <div className="mt-2 grid grid-cols-[auto_1fr_1fr] gap-2 text-xs text-muted-foreground">
         <div>
           <p className="uppercase tracking-wide">
             {t("candidatesTableMobileExp")}
@@ -816,13 +1137,23 @@ function MobileCard({
           <ScoreCell
             percent={row.manager_percent}
             score={
-              row.manager_score !== null ? row.manager_score.toFixed(1) : null
+              row.manager_score !== null
+                ? formatOnScale(row.manager_score, row.scale_max, locale)
+                : null
             }
+            scoreTestId={`vacancy-candidates-mobile-row-${row.id}-manager-score-value`}
             percentTestId={`vacancy-candidates-mobile-row-${row.id}-manager-percent`}
             emptyLabel={t("candidatesTableManagerNotAssessed")}
             emptyHint={t("candidatesTableManagerNotAssessedHint")}
             emptyTestId={`vacancy-candidates-mobile-row-${row.id}-manager-empty`}
             tooltipSuffix={managerRoundLine(t, row)}
+          />
+          <ScoreAction
+            row={row}
+            canScore={canMoveStage}
+            lockedReason={lockedReason}
+            onScore={onScore}
+            testId={`vacancy-candidates-mobile-row-${row.id}-score-btn`}
           />
         </div>
         <div>
@@ -831,7 +1162,7 @@ function MobileCard({
           </p>
           <ScoreCell
             percent={row.ai_percent}
-            score={formatAiScore(row)}
+            score={aiScoreLabel(row, locale)}
             scoreTestId={`vacancy-candidates-mobile-row-${row.id}-ai-score-value`}
             percentTestId={`vacancy-candidates-mobile-row-${row.id}-ai-percent`}
             emptyLabel={t("candidatesTableAiNotAnalyzed")}
@@ -840,38 +1171,20 @@ function MobileCard({
           />
         </div>
       </div>
-      {(row.divergence_count ?? 0) > 0 && (
+      {row.score_divergence && (
         <div className="mt-2">
           <DivergenceBadge row={row} vacancyId={vacancyId} />
         </div>
       )}
       <div className="mt-2 flex items-center justify-between gap-2">
-        <Select
-          value={row.stage_id ?? undefined}
-          onValueChange={(v) => onStageSelected(row, v)}
-          disabled={!canMoveStage}
-        >
-          <SelectTrigger
-            size="sm"
-            className={cn("border", stageTone)}
-            data-testid={`vacancy-candidates-mobile-row-${row.id}-stage-select`}
-          >
-            <SelectValue placeholder={t("candidatesTableSetStage")}>
-              {(value) =>
-                stages.find((s) => s.id === value)?.name ??
-                row.stage?.name ??
-                t("candidatesTableSetStage")
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {stages.map((s) => (
-              <SelectItem key={s.id} value={s.id}>
-                {s.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <StageSelect
+          row={row}
+          stages={stages}
+          disabled={!canMoveStage || busy}
+          disabledReason={lockedReason}
+          onSelect={onStageSelected}
+          testId={`vacancy-candidates-mobile-row-${row.id}-stage-select`}
+        />
         <AiVerdictBadge
           verdict={row.ai_verdict}
           aiReadiness={row.ai_readiness}
@@ -1048,6 +1361,7 @@ function ScoreCell({
   tooltipSuffix?: string | null;
 }) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const hasScore = score !== null && score !== "—";
   const hasPercent = percent !== null && percent !== undefined;
   if (!hasScore && !hasPercent) {
@@ -1078,7 +1392,7 @@ function ScoreCell({
         title={tooltip}
         data-testid={percentTestId}
       >
-        {formatPercent(percent)}
+        {formatPercent(percent, locale)}
       </span>
     );
   }
@@ -1097,7 +1411,26 @@ interface DivergenceBadgeProps {
 
 function DivergenceBadge({ row, vacancyId }: DivergenceBadgeProps) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const count = row.divergence_count ?? 0;
+  if (count === 0 && row.score_divergence) {
+    // HRP-1322: no competence diverges, the two overall scores do - a
+    // manager score typed into the short dialog reaches no competence
+    // cell. Same amber chip, so a "Scores diverge" status always has one.
+    return (
+      <Badge
+        className="border-amber-400 bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200"
+        title={t("candidatesTableDivergenceOverallHint", {
+          manager: formatOnScale(row.manager_score, row.scale_max, locale),
+          ai: formatOnScale(row.ai_score_on_scale, row.scale_max, locale),
+        })}
+        data-testid={`vacancy-candidates-row-${row.id}-divergence-overall`}
+      >
+        <AlertTriangle className="mr-1 size-3" />
+        {t("candidatesTableDivergenceOverall")}
+      </Badge>
+    );
+  }
   if (count === 0) {
     return (
       <span
@@ -1116,8 +1449,8 @@ function DivergenceBadge({ row, vacancyId }: DivergenceBadgeProps) {
   // beyond that is summarised by the trailing "and N more" line.
   const preview = row.divergence_top ?? [];
   const lines = preview.map((c) => {
-    const m = c.manager_score === null ? "—" : c.manager_score.toFixed(1);
-    const ai = c.ai_score === null ? "—" : c.ai_score.toFixed(1);
+    const m = formatScore(c.manager_score, locale);
+    const ai = formatScore(c.ai_score, locale);
     return {
       key: c.competence_id,
       text: t("candidatesTableDivergenceLine", {

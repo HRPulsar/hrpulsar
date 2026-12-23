@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="HRPulsar mark">
-<path d="M 100 28 A 72 72 0 1 1 32.342 124.625" fill="none" stroke="#0D1220" stroke-width="14" stroke-linecap="round"></path>
-<path d="M 32.342 124.625 A 72 72 0 0 1 32.342 75.375" fill="none" stroke="#0D1220" stroke-width="14" stroke-linecap="round"></path>
-<circle cx="100" cy="100" r="9" fill="#0D1220"></circle>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="19 19 162 162" role="img" aria-label="HRPulsar"><path d="M100 32A68 68 0 1 1 56.29 152.09" fill="none" stroke="#0F172A" stroke-width="26" stroke-linecap="round"/><circle cx="100" cy="100" r="13" fill="#0F172A"/><path d="M32.37 107.11A68 68 0 0 1 36.1 76.74" fill="none" stroke="#0F172A" stroke-width="26" stroke-linecap="round"/></svg>

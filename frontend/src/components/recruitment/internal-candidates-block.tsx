@@ -29,16 +29,12 @@ import type { VacancyInternalCandidates } from "@/lib/recruitment-types";
  */
 export function InternalCandidatesBlock({
   vacancyId,
-  reloadToken = 0,
   onAdded,
   readOnly = false,
 }: {
   vacancyId: string;
   /** HRP-836: a closed or cancelled vacancy takes no new candidates. */
   readOnly?: boolean;
-  /** HRP-687: bumped when the vacancy's library competences change, so
-   *  `has_library_competences` (and the Post button) refresh without an F5. */
-  reloadToken?: number;
   /** HRP-711: an employee just became a candidate — the table below this
    *  block is now one row out of date. */
   onAdded?: () => void;
@@ -73,7 +69,7 @@ export function InternalCandidatesBlock({
 
   useEffect(() => {
     void load();
-  }, [load, reloadToken]);
+  }, [load]);
 
   const post = useCallback(async () => {
     setBusy(true);

@@ -27,7 +27,7 @@ from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.modules.recruitment.common import _get_applicable_stages
+from app.modules.recruitment.common import _get_applicable_stages, stage_display_name
 from app.modules.recruitment.models import (
     AIAssessment,
     CandidateVacancy,
@@ -103,7 +103,7 @@ async def vacancy_analytics(
         funnel.append(
             {
                 "stage_id": stage.id,
-                "stage_name": stage.name,
+                "stage_name": stage_display_name(stage.code, stage.name),
                 "candidate_count": bucket,
                 "median_seconds_in_stage": median(ms) if ms else None,
                 "reached_count": reached,
@@ -181,13 +181,19 @@ async def vacancy_analytics(
         # ("Hired" / "Rejected" are just the defaults), so a vacancy that
         # renamed or split them reads consistently across the two views.
         "positive_stage_names": [
-            stage.name for stage in stages if stage.stage_type == "terminal_positive"
+            stage_display_name(stage.code, stage.name)
+            for stage in stages
+            if stage.stage_type == "terminal_positive"
         ],
         "negative_stage_names": [
-            stage.name for stage in stages if stage.stage_type == "terminal_negative"
+            stage_display_name(stage.code, stage.name)
+            for stage in stages
+            if stage.stage_type == "terminal_negative"
         ],
         "neutral_stage_names": [
-            stage.name for stage in stages if stage.stage_type == "terminal_neutral"
+            stage_display_name(stage.code, stage.name)
+            for stage in stages
+            if stage.stage_type == "terminal_neutral"
         ],
         "total_candidates": len(cv_rows),
         # HRP-785: (candidates on a terminal-positive stage / all

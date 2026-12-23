@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-22
+
+### Added
+- Coverage: an archived process or project is restored from its kebab to the status it was archived from; its page no longer invites to act - "What to do next" reads "What is not done" and the table's next-action buttons are off (HRP-1286)
+- Coverage: a step's note written through the API shows in the step's panel (HRP-1326)
+- Recruitment: one search on the vacancy list, a vacancy and a candidate page finds vacancies by title, position and division and people by name, resume text and interview transcripts (HRP-1322)
+
+### Changed
+- Company: the window for a child division opens with its parent's subject area, and picking another parent puts that parent's area in the field; it stays editable (HRP-1281)
+- Coverage: archived processes and projects stay out of the list until "Show archived (N)" is ticked, the list shows the status as a chip and its totals say they count accepted work only; a process page puts the type and the status after its title, then the steps, the owner and the date, and the goal cut to about a hundred characters behind "Read more"; "To finish" is now "What to do next", and the assign windows no longer open with the search box focused (HRP-1255)
+- Coverage: the window that opens a hire need for a step no longer says the draft vacancy lands in Recruitment (HRP-1310)
+- Coverage: a bot stands on a step only once the company puts it there - bots whose capabilities cover a step are offered in its panel ("Fits", "Put on this step") instead of the first by name taking it; a step with no bot and no runs takes its AI role from its capabilities, not from that bot, and shows the offer; a bot already on a step or reporting its runs stays there, and a bot of another AI role keeps the step with that role named on it; ready bot instructions stay ready (HRP-1325)
+- Coverage: a step whose own bot reported a run in the last 30 days no longer asks for a bot instruction - it leaves "Create bot instructions" and "Create all N instructions", and its panel marks the instruction optional (HRP-1323)
+- Coverage: a step done by code (a Code bot on it, or marked so) reads "Code does it" and "Your code: {name}" instead of AI, its panel shows the role, the code's name and "Not done by code" instead of the bot and the bot instruction, and it is left out of the AI roles (HRP-1324)
+- Recruitment: a vacancy opens on its people in two views, Decisions and Pipeline, with one queue status per candidate; the vacancy list leads with open vacancies and says what blocks a draft; the candidate page carries the decision - status, stage, scores and the short actions - next to the resume; Overview is the first vacancy tab, the Pipeline board opens at the first stage with someone in it and every status filter pick brings it there, and the name on a board card opens the candidate page (HRP-1322)
+- Brand: the app, its sign-in pages, favicon and app icons, emails and the README show the new HRPulsar logo (HRP-1332)
+
+### Fixed
+- Coverage: a step whose estimated hours per run are under 0.01 keeps them as 0.01 instead of losing them, and a new breakdown records how many estimates it dropped as unusable (HRP-1327)
+- Coverage: the comment on a reclassified step can give the step capabilities, remove them and change its result type (HRP-1328)
+- Coverage: a step's card on the map keeps naming who drafts or does the step when no checker or owner is set - that now shows on its second line - and a step people do names who answers for it (HRP-1293)
+- Recruitment: the screens fit any width from 768 px in every language without sideways scrolling (secondary columns drop as the screen narrows: Created and Division in the vacancy list, Added, Exp., Last position and then Divergence on the Decisions tab; only the Pipeline board scrolls), scores are written the way the interface language writes numbers, an empty value reads "—", the candidate's applications card reads "stage · added date" without a status code, the phone layout keeps the Add candidate button and the scores on screen, the demo tour banner no longer covers the page, a draft's publish hint sits on its status chip, the Decisions Candidate column shows only the name and the status, and a closed candidacy offers no score action (HRP-1331)
+- Coverage: a price reads in the interface language with the right plural form ("1.5 credits", "1 credit"), a long AI role name in the step panel stays aligned, the bot kit button keeps its padding, and putting a bot of another AI role on a step always asks before the role changes (HRP-1331)
+- Demo: the vacancy and candidate screens of the demo company no longer show empty fields where real hiring would have a value (HRP-1353)
+- Recruitment: the default funnel stages a company has not renamed read in the reader's language - the interface language on screen, the recipient's in emails, the requester's in XLSX reports - instead of the language the workspace was created in, and switching the interface language on a page with unsaved edits asks before dropping them (HRP-1357)
+
 ## [2.8.1] - 2026-12-07
 
 ### Added

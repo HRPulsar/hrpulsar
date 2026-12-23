@@ -95,7 +95,7 @@ export function ProcessMap({
               {group.rows.map((row) => {
                 const lane = laneOf(row);
                 const todos = stepTodos(row, ctx);
-                const meta = metaOf(row, lane, todos);
+                const meta = metaOf(row, todos);
                 const second = secondOf(row, lane);
                 const dim = focus !== null && !todos.includes(focus);
                 const isSelected = row.step_id === selected;
@@ -149,7 +149,9 @@ export function ProcessMap({
                                   )}
                                 </span>
                                 <span className={`flex items-center gap-1.5 text-xs ${META_TONE[meta.tone]}`}>
-                                  {todos.length > 0 && !nobody && <ActionDot />}
+                                  {/* The dot stands by the line its open item is on: a
+                                      checker nobody named is the second line's. */}
+                                  {todos.some((k) => k !== "checkers") && !nobody && <ActionDot />}
                                   {meta.text}
                                 </span>
                                 <SecondLine row={row} parts={second} className="-mt-1 text-xs text-muted-foreground" />

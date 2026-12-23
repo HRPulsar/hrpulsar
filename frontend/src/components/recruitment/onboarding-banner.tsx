@@ -135,10 +135,9 @@ export function RecruitmentOnboardingBanner() {
   const isWelcome = state.step === "welcome";
 
   return (
-    <div
-      className="sticky top-0 z-30 border-b bg-muted/40 backdrop-blur supports-[backdrop-filter]:bg-muted/30"
-      data-testid="recruitment-onboarding"
-    >
+    // HRP-1331: in the flow of the page, not stuck over it - a sticky,
+    // see-through strip covered the headings scrolling under it.
+    <div className="border-b bg-muted/40" data-testid="recruitment-onboarding">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
         <div
           className="flex items-center gap-2"

@@ -9,6 +9,7 @@ into a sibling service module.
 
 import logging
 import uuid
+from functools import lru_cache
 
 from fastapi import status
 from sqlalchemy import or_, select
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
+from app.core.i18n import catalog_locales, current_locale, translate
 from app.modules.recruitment.models import (
     Candidate,
     CandidateVacancy,
@@ -264,6 +266,68 @@ def resolve_user_role(user, *, full: bool) -> str | None:
     return None
 
 
+# HRP-181 REDO: canonical default funnel (FR-08). Order, names, codes,
+# colors and terminal classification are spec-mandated — keep aligned
+# with the seed in ``hrp181redo02_seed_default_stages``. Tuples are
+# ``(code, en_name, sort_order, stage_type, color)``.
+#
+# HRP-781: ``en_name`` is the English baseline only — it is what
+# ``recruitment.stage.<code>`` holds in the en catalog (pinned by
+# ``test_hrp781_stage_name_locale.py``) and what the migration matches on
+# to recognise an untouched row. Seeded rows take the name from the
+# catalog in the tenant's locale; HRP-1357: whoever shows a name to a
+# person passes it through ``stage_display_name``, which reads an untouched
+# one in the reader's language.
+DEFAULT_RECRUITMENT_STAGES: tuple[tuple[str, str, int, str, str], ...] = (
+    ("new", "New", 10, "active", "slate"),
+    ("screening", "Screening", 20, "active", "blue"),
+    ("tech_interview", "Tech interview", 30, "active", "indigo"),
+    ("manager_interview", "Interview with manager", 40, "active", "violet"),
+    ("final_interview", "Final interview", 50, "active", "purple"),
+    ("offer", "Offer", 60, "active", "amber"),
+    # HRP-790: the two post-offer steps. Existing tenants get them from
+    # ``hrp790stages01``. ``hired`` stays terminal-positive.
+    ("offer_accepted", "Offer accepted", 65, "active", "teal"),
+    ("hired", "Hired", 70, "terminal_positive", "emerald"),
+    ("probation_completed", "Probation completed", 75, "terminal_positive", "green"),
+    ("rejected", "Rejected", 80, "terminal_negative", "rose"),
+    ("withdrew", "Withdrew", 90, "terminal_neutral", "gray"),
+)
+
+
+@lru_cache(maxsize=1)
+def _catalog_stage_names() -> dict[str, frozenset[str]]:
+    """Default stage code -> its name in every shipped catalog (HRP-1357).
+
+    A stored default name can come from any of them - whatever the
+    tenant's locale was at seed time. ``catalog_locales`` lists the
+    catalogs this build can load, ee ones included where ee is installed,
+    so a language added later is recognised without touching this code.
+    """
+    return {
+        code: frozenset(
+            translate(f"recruitment.stage.{code}", locale)
+            for locale in catalog_locales()
+        )
+        for code, *_ in DEFAULT_RECRUITMENT_STAGES
+    }
+
+
+def stage_display_name(code: str | None, name: str, locale: str | None = None) -> str:
+    """A funnel stage's name in the reader's language (HRP-1357).
+
+    The seed writes default names once, in the tenant's locale (HRP-781),
+    but one workspace has readers in several languages. A stage nobody
+    renamed - a default code still named as some catalog names it - reads
+    in ``locale``; any other name is the company's own and reads as stored.
+    ``locale`` defaults to the serving request's interface locale; callers
+    outside a request (emails, XLSX reports) pass the reader's.
+    """
+    if code is None or name not in _catalog_stage_names().get(code, ()):
+        return name
+    return translate(f"recruitment.stage.{code}", locale or current_locale())
+
+
 def _stage_to_read_dict(stage: VacancyStage | None) -> dict | None:
     if stage is None:
         return None
@@ -271,7 +335,7 @@ def _stage_to_read_dict(stage: VacancyStage | None) -> dict | None:
         "id": stage.id,
         "tenant_id": stage.tenant_id,
         "vacancy_id": stage.vacancy_id,
-        "name": stage.name,
+        "name": stage_display_name(stage.code, stage.name),
         "code": stage.code,
         "sort_order": stage.sort_order,
         "is_terminal": stage.is_terminal,

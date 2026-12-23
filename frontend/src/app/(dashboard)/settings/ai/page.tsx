@@ -59,6 +59,7 @@ import {
 } from "@/components/ui/select";
 import { Hint } from "@/components/ui/hint";
 import { cn } from "@/lib/utils";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 const USE_PRESET_DEFAULT = "__preset__";
 
@@ -167,6 +168,7 @@ function AISettingsPageContent() {
     const patch = buildPatchDiff(baseForm, form);
     return Object.keys(patch).length > 0 ? patch : null;
   }, [baseForm, form]);
+  useUnsavedChangesGuard(diff !== null);
 
   const formValid = form ? isFormValid(form) : false;
 

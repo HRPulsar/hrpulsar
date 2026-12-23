@@ -40,7 +40,9 @@ function numFmt(locale: string): Intl.NumberFormat {
   return fmt;
 }
 
-function formatScore(locale: string, value: number | null): string {
+// HRP-1331: not the shared formatScore(value, locale) - this one drops a
+// trailing zero ("4", not "4.0") and takes the locale first.
+function formatMatrixScore(locale: string, value: number | null): string {
   return value === null ? "—" : numFmt(locale).format(value);
 }
 
@@ -61,10 +63,10 @@ function renderAIScore(
   cell: AssessmentMatrixCell,
 ): string {
   if (cell.ai_status === "not_covered") return t("assessmentsTabScoreNa");
-  if (cell.ai_status === "missing") return formatScore(locale, cell.ai_score);
+  if (cell.ai_status === "missing") return formatMatrixScore(locale, cell.ai_score);
   if (cell.ai_status !== "ready" && cell.ai_score === null)
     return t("assessmentsTabScoreFail");
-  return formatScore(locale, cell.ai_score);
+  return formatMatrixScore(locale, cell.ai_score);
 }
 
 export function AssessmentsTab({ vacancyId }: AssessmentsTabProps) {
@@ -341,7 +343,7 @@ export function AssessmentsTab({ vacancyId }: AssessmentsTabProps) {
                         className="flex w-full flex-col items-center gap-0.5 px-2 py-1.5 text-center font-mono text-xs hover:bg-accent/10"
                       >
                         <span>
-                          M:{formatScore(locale, cell.manager_score)}
+                          M:{formatMatrixScore(locale, cell.manager_score)}
                           {cell.manager_evaluator_count > 1 && (
                             <span className="ml-0.5 text-[9px] text-muted-foreground">
                               ×{cell.manager_evaluator_count}
@@ -489,7 +491,7 @@ function CompactFooter({
                 {detail.manager_entries.map((e, idx) => (
                   <li key={idx} className="flex items-baseline gap-2">
                     <Badge variant="outline" className="font-mono">
-                      {formatScore(locale, e.score)}
+                      {formatMatrixScore(locale, e.score)}
                     </Badge>
                     <span>{e.evaluator_label}</span>
                     {e.comment && (
@@ -514,7 +516,7 @@ function CompactFooter({
                   <Badge variant="outline" className="font-mono">
                     {detail.ai_latest.status === "not_covered"
                       ? t("assessmentsTabScoreNa")
-                      : formatScore(locale, detail.ai_latest.score)}
+                      : formatMatrixScore(locale, detail.ai_latest.score)}
                   </Badge>
                   <span className="text-muted-foreground">
                     {matrixAiStatusLabel(t, detail.ai_latest.status)}

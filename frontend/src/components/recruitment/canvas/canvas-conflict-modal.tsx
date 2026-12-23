@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ export function CanvasConflictModal({
   onResolve,
 }: CanvasConflictModalProps) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const entries = useMemo(
     () => Array.from(conflicts.values()),
     [conflicts],
@@ -104,7 +106,7 @@ export function CanvasConflictModal({
                   {t("canvasConflictYours")}
                 </span>
                 <span className="font-mono">
-                  {entry.mine === null ? "—" : entry.mine.toFixed(1)}
+                  {formatScore(entry.mine, locale)}
                 </span>
                 <Button
                   size="sm"

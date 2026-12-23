@@ -9,7 +9,7 @@ analysis payload populated (the demo's first-screen promise).
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from app.config import settings
@@ -28,10 +28,13 @@ from app.modules.assessment.models import (
 from app.modules.company.models import Division
 from app.modules.competence.models import Competence, Indicator, Material, SkillLevel
 from app.modules.demo.seed import (
+    _held_interview_stage,
     _seed_company_structure,
     _seed_employees,
+    _seed_question_sets,
     _seed_recruitment_extras,
     _seed_salary,
+    _seed_stage_history,
     clone_seed_into_demo_tenant,
 )
 from app.modules.demo.seed_data import (
@@ -41,8 +44,10 @@ from app.modules.demo.seed_data import (
     VACANCIES,
     candidates,
 )
+from app.modules.demo.seed_data_company import GRADE_SPECIALIZATIONS
 from app.modules.demo.seed_data_competences import (
     COMPETENCES,
+    GRADE_COMPETENCE_LINKS,
     INDICATORS,
     MATERIALS,
 )
@@ -50,6 +55,7 @@ from app.modules.demo.seed_data_recruitment_extras import (
     EXTRA_CANDIDATES,
     EXTRA_VACANCIES,
 )
+from app.modules.demo.seed_i18n import translate
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.employee.issues import collect_issue_facts, issue_cohorts
 from app.modules.employee.models import Compensation, Employee, WorkExperience
@@ -74,7 +80,7 @@ from app.modules.talent_market.models import (
     TalentCard,
     TalentCardSpecialization,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -2647,7 +2653,6 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
     ``AIAnalysisRun``, a manager score by an ``AssessmentRound``, and
     every candidate by a parsed resume the card can render.
     """
-    from app.modules.demo.seed_i18n import translate
     from app.modules.recruitment.candidate_service import (
         get_candidate_full_card,
         list_vacancy_candidates_enriched,
@@ -2655,9 +2660,6 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
     from app.modules.recruitment.manager_assessment_models import AssessmentRound
     from app.modules.recruitment.models import AIAnalysisRun
     from app.modules.recruitment.schemas import CandidateCanonicalCardRead
-
-    # The one vacancy the seeded position ladder cannot name (see below).
-    CS_VACANCY_TITLE = translate("Customer Success Lead — Enterprise")
 
     await _flag_demo(db, tenant)
     await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
@@ -2696,13 +2698,10 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
         rows, total = await list_vacancy_candidates_enriched(db, tenant.id, vacancy.id)
         assert rows, f"{vacancy.title} has no candidates"
         assert total == len(rows)
-        # Every vacancy names a position now — the Position column read
-        # ``---`` on all seven before this ticket. The one exception is
-        # Customer Success Lead: the seeded ladder carries no Customer
-        # Success position, and naming the nearest commercial one made
-        # the list print "Account Executive" for a CS role.
-        if vacancy.title != CS_VACANCY_TITLE:
-            assert vacancy.position_id is not None, vacancy.title
+        # Every vacancy names a position — the Position column read
+        # ``---`` on all seven before this ticket; Customer Success Lead
+        # got its own rung in HRP-1353.
+        assert vacancy.position_id is not None, vacancy.title
 
         unscored = 0
         cv_by_id = {
@@ -2842,3 +2841,301 @@ async def test_seeded_analyses_follow_the_prompt_contract(
             cv.ai_score,
             matrix_ai[cv.id],
         )
+
+
+@pytest.mark.asyncio
+async def test_demo_recruitment_screens_have_no_empty_fields(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1353: the fields the recruitment screens print are filled.
+
+    The vacancy Overview, the Questions tab, the candidate card and the
+    Analytics time on a stage printed "---" across the demo. Each vacancy
+    carries its texts, a hiring manager and its position's specialization
+    and grade; each candidacy a question set and the moves that brought it
+    to its stage; each candidate a phone, a LinkedIn profile and a note.
+    """
+    from app.modules.auth.models import User
+    from app.modules.recruitment.models import (
+        Question,
+        QuestionSet,
+        VacancyStage,
+        vacancy_grades_table,
+        vacancy_specializations_table,
+    )
+
+    await _flag_demo(db, tenant)
+    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    vacancies = (
+        (await db.execute(select(Vacancy).where(Vacancy.tenant_id == tenant.id)))
+        .scalars()
+        .all()
+    )
+    # The specialization a vacancy's title belongs to - the Recruitment
+    # Lead once inherited the Recruiter's Product Management.
+    families = {
+        "Backend": "Backend Development",
+        "Frontend": "Frontend Development",
+        "Designer": "Product Design",
+        "Customer Success": "Sales",
+        "Recruitment": "People Operations",
+    }
+    for v in vacancies:
+        for text in (v.requirements, v.responsibilities, v.conditions):
+            assert text, v.title
+        for tasks in (v.tasks_main, v.tasks_additional, v.tasks_kpi):
+            assert (tasks or {}).get("text"), v.title
+        assert v.hiring_manager_id is not None, v.title
+        linked = {}
+        for table, column in (
+            (vacancy_specializations_table, "specialization_id"),
+            (vacancy_grades_table, "grade_id"),
+        ):
+            rows = (
+                await db.execute(
+                    select(DictionaryItem.title)
+                    .join(table, table.c[column] == DictionaryItem.id)
+                    .where(table.c.vacancy_id == v.id)
+                )
+            ).scalars()
+            linked[column] = list(rows)
+            assert len(linked[column]) == 1, (v.title, table.name)
+        family = next(spec for word, spec in families.items() if word in v.title)
+        assert linked["specialization_id"] == [family], v.title
+        if v.title == "Recruitment Lead":
+            assert linked["grade_id"] == ["Lead"]
+        # The hiring manager shares a surname with none of the candidates.
+        manager = await db.get(User, v.hiring_manager_id)
+        assert manager is not None
+        applicants = (
+            await db.execute(
+                select(Candidate.full_name)
+                .join(CandidateVacancy, CandidateVacancy.candidate_id == Candidate.id)
+                .where(CandidateVacancy.vacancy_id == v.id)
+            )
+        ).scalars()
+        for name in applicants:
+            assert name.split()[-1] != manager.last_name, (v.title, name)
+
+    stages = (
+        await db.execute(
+            select(VacancyStage.id, VacancyStage.code, VacancyStage.sort_order)
+            .where(
+                VacancyStage.tenant_id == tenant.id,
+                VacancyStage.vacancy_id.is_(None),
+            )
+            .order_by(VacancyStage.sort_order)
+        )
+    ).all()
+    first_stage = stages[0].id
+    sort_of = {str(stage.id): stage.sort_order for stage in stages}
+    code_of = {str(stage.id): stage.code for stage in stages}
+    sort_of_code = {stage.code: stage.sort_order for stage in stages}
+    # The stage each candidate's held interview took place on, off the
+    # fixture that seeds the interview.
+    held_stage_of = {
+        translate(spec["email"]): _held_interview_stage(spec)
+        for spec in [*candidates(), *EXTRA_CANDIDATES]
+    }
+    email_of = dict(
+        (
+            await db.execute(
+                select(Candidate.id, Candidate.email).where(
+                    Candidate.tenant_id == tenant.id
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    moved_after_interview = tomas_checked = False
+    cvs = (
+        (
+            await db.execute(
+                select(CandidateVacancy).where(CandidateVacancy.tenant_id == tenant.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for cv in cvs:
+        sets = (
+            (
+                await db.execute(
+                    select(QuestionSet).where(QuestionSet.candidate_vacancy_id == cv.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(sets) == 1, cv.id
+        asked = (
+            (
+                await db.execute(
+                    select(Question).where(Question.question_set_id == sets[0].id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # The generator's own bounds for a set.
+        assert 8 <= len(asked) <= 15, (cv.id, len(asked))
+        if cv.stage_id == first_stage:
+            assert not cv.status_history, cv.id
+        else:
+            assert cv.status_history, cv.id
+            assert cv.status_history[-1]["to_stage_id"] == str(cv.stage_id)
+            assert cv.added_at < datetime.fromisoformat(
+                cv.status_history[0]["changed_at"]
+            )
+        held = [
+            i.interview_date
+            for i in (
+                await db.execute(
+                    select(Interview).where(Interview.candidate_vacancy_id == cv.id)
+                )
+            ).scalars()
+            if i.interview_date is not None and i.interview_date < datetime.now(UTC)
+        ]
+        # Added, and moved up to the interview's stage, before the first
+        # interview that already took place; moved past it after it, by
+        # yesterday.
+        if held:
+            assert cv.added_at < min(held), cv.id
+            held_on = sort_of_code[held_stage_of[email_of[cv.candidate_id]]]
+            for move in cv.status_history:
+                changed = datetime.fromisoformat(move["changed_at"])
+                if sort_of[move["to_stage_id"]] <= held_on:
+                    assert changed < min(held), cv.id
+                else:
+                    moved_after_interview = True
+                    assert min(held) < changed, cv.id
+                    assert changed <= datetime.now(UTC) - timedelta(days=1), cv.id
+        if email_of[cv.candidate_id] == translate("tomas.becker@example.com"):
+            # Screened in Screening, then moved on to the tech interview.
+            entered = {
+                code_of[move["to_stage_id"]]: datetime.fromisoformat(move["changed_at"])
+                for move in cv.status_history
+            }
+            assert entered["screening"] < min(held) < entered["tech_interview"]
+            tomas_checked = True
+        assert sets[0].generated_at == cv.added_at, cv.id
+    # Elena, on Offer, went through her later rounds after the technical one.
+    assert moved_after_interview and tomas_checked
+
+    seeded = (
+        (await db.execute(select(Candidate).where(Candidate.tenant_id == tenant.id)))
+        .scalars()
+        .all()
+    )
+    for c in seeded:
+        assert c.phone, c.id
+        assert c.linkedin_url.startswith("https://www.linkedin.com/in/"), c.id
+        assert c.linkedin_url.endswith("-hrp-demo"), c.id
+        assert c.notes and "demo" not in c.notes.lower(), c.id
+        # The candidates list's Added date is the earliest candidacy's.
+        assert c.created_at == min(cv.added_at for cv in cvs if cv.candidate_id == c.id)
+
+
+@pytest.mark.asyncio
+async def test_demo_seed_passes_leave_hand_added_candidacies_alone(
+    db: AsyncSession, tenant, user
+):
+    """HRP-1353: the stage-history and question-set passes touch only the
+    seed's own candidacies, and once.
+
+    The investor tenant (``seed_demo_investor.py``) lives on and keeps the
+    candidates its users add by hand; a re-run must not rewrite their
+    history, back-date them or hand them a question set, nor give a
+    seeded candidacy a second set.
+    """
+    from app.modules.recruitment.models import QuestionSet, VacancyStage
+
+    await _flag_demo(db, tenant)
+    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    vacancy = (
+        await db.execute(
+            select(Vacancy).where(
+                Vacancy.tenant_id == tenant.id,
+                Vacancy.title == "Senior Backend Engineer — Payments",
+            )
+        )
+    ).scalar_one()
+    stage_id = (
+        await db.execute(
+            select(VacancyStage.id)
+            .where(
+                VacancyStage.tenant_id == tenant.id,
+                VacancyStage.vacancy_id.is_(None),
+                VacancyStage.stage_type == "active",
+            )
+            .order_by(VacancyStage.sort_order.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+    added = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    history = [{"to_stage_id": str(stage_id), "changed_at": added.isoformat()}]
+    candidate = Candidate(
+        tenant_id=tenant.id,
+        full_name="Hand Added",
+        email="hand.added@example.com",
+        source="manual",
+        created_at=added,
+    )
+    db.add(candidate)
+    await db.flush()
+    manual = CandidateVacancy(
+        tenant_id=tenant.id,
+        candidate_id=candidate.id,
+        vacancy_id=vacancy.id,
+        status="offer",
+        stage_id=stage_id,
+        attached_by=user.id,
+        status_history=history,
+        added_at=added,
+        created_at=added,
+    )
+    db.add(manual)
+    await db.commit()
+
+    await _seed_stage_history(
+        db, tenant.id, owner_user_id=user.id, now=datetime.now(UTC)
+    )
+    await _seed_question_sets(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
+
+    await db.refresh(manual)
+    await db.refresh(candidate)
+    assert manual.status_history == history
+    assert manual.added_at == added
+    assert manual.created_at == added
+    assert candidate.created_at == added
+    sets_per_cv = dict(
+        (
+            await db.execute(
+                select(QuestionSet.candidate_vacancy_id, func.count())
+                .where(QuestionSet.tenant_id == tenant.id)
+                .group_by(QuestionSet.candidate_vacancy_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    assert manual.id not in sets_per_cv
+    assert sets_per_cv and set(sets_per_cv.values()) == {1}
+
+
+def test_every_ladder_cell_requires_a_competence():
+    """HRP-1353: a cell without competence links leaves its position's
+    matrix unconfigured - the Positions list and the position page warn,
+    and the specialization page shows the cell with no competences."""
+    linked = {
+        (link["grade_key"], link["specialization_key"])
+        for link in GRADE_COMPETENCE_LINKS
+    }
+    for cell in GRADE_SPECIALIZATIONS:
+        assert (cell["grade_key"], cell["specialization_key"]) in linked, cell

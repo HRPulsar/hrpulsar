@@ -36,6 +36,7 @@ import { ChevronDown, ChevronUp, ExternalLink, Pencil } from "lucide-react";
 import { toast } from "sonner";
 
 import { trimLongText } from "@/lib/long-text";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 // HRP-319: max-height ≈ 20 lines of textarea content. 1.5rem ≈ a single text line
 // with the default leading, so 30rem caps the textarea at ~20 rows before the
@@ -328,6 +329,7 @@ export function VacancyOverviewSection({
   }
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(initial);
+  useUnsavedChangesGuard(editing && isDirty);
 
   function handleCancel() {
     if (isDirty && !window.confirm(t("vacancyOverviewDiscardConfirm"))) {

@@ -59,6 +59,7 @@ import {
   type ResumeExcerptFocusDetail,
 } from "@/lib/resume-excerpt-focus";
 import {
+  formatScore,
   analysisFailureText,
   CANDIDATE_INTERVIEWS_ANCHOR_ID,
 } from "@/lib/recruitment-helpers";
@@ -97,6 +98,11 @@ interface Props {
   /** HRP-680: hands the active run's citations to the page so the
    * parsed-resume card can mark the items they were quoted from. */
   onExcerptsChange?: (excerpts: ResumeExcerpt[]) => void;
+  /** HRP-1322: a run that was in flight is not any more - it finished,
+   * failed or was cancelled - so the AI score and the queue status may have
+   * moved. Called once per such change, never on a poll that changed
+   * nothing. */
+  onAnalysisSettled?: () => void;
 }
 
 export function AiInsightsSection({
@@ -105,6 +111,7 @@ export function AiInsightsSection({
   initialVacancyId,
   hasParsedResume = false,
   onExcerptsChange,
+  onAnalysisSettled,
 }: Props) {
   const t = useTranslations("recruitment");
   // Credit pricing copy is SaaS-only; on-prem (community) builds have no
@@ -303,6 +310,14 @@ export function AiInsightsSection({
   // run list every 3 s so the InFlightCard stepper ticks forward
   // without forcing the recruiter to hit Refresh.
   const inFlightRunId = inFlightRun?.id ?? null;
+  // The run objects change identity on every poll; the id of the run in
+  // flight changes only when that run ends (or another starts).
+  const lastInFlightRunId = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = lastInFlightRunId.current;
+    lastInFlightRunId.current = inFlightRunId;
+    if (previous && previous !== inFlightRunId) onAnalysisSettled?.();
+  }, [inFlightRunId, onAnalysisSettled]);
   useEffect(() => {
     if (!inFlightRunId) return;
     const handle = window.setInterval(() => {
@@ -1051,6 +1066,7 @@ function DivergenceSummary({
   cvId: string;
 }) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const [matrix, setMatrix] = useState<AssessmentMatrixData | null>(null);
 
   useEffect(() => {
@@ -1137,9 +1153,9 @@ function DivergenceSummary({
                 >
                   {t(key, {
                     name: names.get(cell.competence_id) ?? cell.competence_id,
-                    manager: manager.toFixed(1),
-                    ai: ai.toFixed(1),
-                    delta: Math.abs(ai - manager).toFixed(1),
+                    manager: formatScore(manager, locale),
+                    ai: formatScore(ai, locale),
+                    delta: formatScore(Math.abs(ai - manager), locale),
                   })}
                 </li>
               );

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
+from app.core.i18n import current_locale
 from app.core.redis import redis_client
 from app.modules.auth.models import User
 from app.modules.recruitment.common import (
@@ -131,7 +132,9 @@ async def enqueue_report(
     audience = (data.audience or "recruiter").lower()
     if audience not in {"recruiter", "hiring_manager"}:
         audience = "recruiter"
-    report_data: dict = {"audience": audience}
+    # HRP-1357: the language the requester sees the screens in, so the
+    # workbook names untouched default stages the way the screen does.
+    report_data: dict = {"audience": audience, "locale": current_locale()}
     # Omitting the field means "every active candidate" (the wizard's
     # "All active" scope sends no whitelist). Sending an empty list is a
     # different statement: the caller picked a scope — Finalists, Custom —

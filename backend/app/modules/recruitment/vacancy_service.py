@@ -9,11 +9,11 @@ resolves - including any billing/audit wrapper installed on this module.
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 
 from fastapi import UploadFile, status
-from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -24,11 +24,13 @@ from app.modules.auth.models import User
 from app.modules.company.models import Division
 from app.modules.position.models import Position
 from app.modules.recruitment.common import (
+    DEFAULT_RECRUITMENT_STAGES,
     _get_applicable_stages,
     _get_vacancy,
     _publish_event,
     _stage_to_read_dict,
     ensure_vacancy_unlocked,
+    stage_display_name,
     vacancy_locks,
 )
 from app.modules.recruitment.models import (
@@ -58,6 +60,9 @@ logger = logging.getLogger(__name__)
 def _vacancy_to_read(
     vacancy: Vacancy,
     *,
+    # HRP-1322: required, not defaulted - a call site that forgot it would
+    # tell the list a draft is ready to publish when it is not.
+    publish_blocker: str | None,
     has_profile: bool = False,
     active_invites_count: int = 0,
     position_title: str | None = None,
@@ -123,6 +128,7 @@ def _vacancy_to_read(
         "candidates_count": len(vacancy.candidates) if vacancy.candidates else 0,
         "has_profile": has_profile,
         "active_invites_count": active_invites_count,
+        "publish_blocker": publish_blocker,
         # HRP-678
         "internal_search_allowed": vacancy.internal_search_allowed,
     }
@@ -1107,6 +1113,7 @@ async def _vacancy_to_read_joined(
     users, positions, divisions = await _joined_display_names(db, tenant_id, [vacancy])
     return _vacancy_to_read(
         vacancy,
+        publish_blocker=(await _publish_blockers(db, tenant_id, [vacancy]))[vacancy.id],
         has_profile=has_profile,
         active_invites_count=active_invites_count,
         position_title=positions.get(vacancy.position_id),
@@ -1166,17 +1173,28 @@ async def list_vacancies(
         count_query = count_query.where(Vacancy.title.icontains(search, autoescape=True))
 
     total = (await db.execute(count_query)).scalar() or 0
+    # HRP-1322: live hiring first, then the drafts, then the rest - in the
+    # query, so the order holds across pages.
+    status_rank = case(
+        (Vacancy.status == "open", 0), (Vacancy.status == "draft", 1), else_=2
+    )
     result = await db.execute(
-        query.order_by(Vacancy.created_at.desc()).offset(skip).limit(limit)
+        # ``id`` last: two vacancies created in one instant keep their
+        # places from page to page.
+        query.order_by(status_rank, Vacancy.created_at.desc(), Vacancy.id.desc())
+        .offset(skip)
+        .limit(limit)
     )
     vacancies = list(result.scalars().unique().all())
     users, positions, divisions = await _joined_display_names(db, tenant_id, vacancies)
+    blockers = await _publish_blockers(db, tenant_id, vacancies)
     items: list[dict] = []
     for v in vacancies:
         has_profile, invites = await _vacancy_extras(db, v)
         items.append(
             _vacancy_to_read(
                 v,
+                publish_blocker=blockers[v.id],
                 has_profile=has_profile,
                 active_invites_count=invites,
                 owner_name=users.get(v.owner_id),
@@ -1509,27 +1527,62 @@ def _note_status_change(before: str, after: str) -> None:
     annotate(payload_diff={"status": {"before": before, "after": after}})
 
 
+async def _vacancy_ids_with_competences(
+    db: AsyncSession, tenant_id: uuid.UUID, vacancy_ids: Iterable[uuid.UUID]
+) -> set[uuid.UUID]:
+    """HRP-427: which of these vacancies hold anything in "Competences &
+    indicators" - a library competence or a competence of the vacancy
+    profile. One statement for any number of vacancies (HRP-1322): the
+    list asks it for a whole page, Publish for one."""
+    ids = list(vacancy_ids)
+    if not ids:
+        return set()
+    has_library = exists().where(
+        VacancyCompetence.vacancy_id == Vacancy.id,
+        VacancyCompetence.tenant_id == tenant_id,
+    )
+    rows = await db.execute(
+        select(Vacancy.id, has_library, VacancyProfile.profile_data["competences"])
+        .outerjoin(
+            VacancyProfile,
+            and_(
+                VacancyProfile.vacancy_id == Vacancy.id,
+                VacancyProfile.tenant_id == tenant_id,
+            ),
+        )
+        .where(Vacancy.id.in_(ids), Vacancy.tenant_id == tenant_id)
+    )
+    return {
+        vacancy_id
+        for vacancy_id, library, profile_competences in rows
+        if library or profile_competences
+    }
+
+
 async def _has_competences(
     db: AsyncSession, tenant_id: uuid.UUID, vacancy_id: uuid.UUID
 ) -> bool:
-    """HRP-427: whether the "Competences & indicators" block holds anything -
-    a library competence or a competence of the vacancy profile."""
-    if await db.scalar(
-        select(
-            exists().where(
-                VacancyCompetence.vacancy_id == vacancy_id,
-                VacancyCompetence.tenant_id == tenant_id,
-            )
-        )
-    ):
-        return True
-    profile_data = await db.scalar(
-        select(VacancyProfile.profile_data).where(
-            VacancyProfile.vacancy_id == vacancy_id,
-            VacancyProfile.tenant_id == tenant_id,
-        )
+    return vacancy_id in await _vacancy_ids_with_competences(
+        db, tenant_id, [vacancy_id]
     )
-    return bool((profile_data or {}).get("competences"))
+
+
+async def _publish_blockers(
+    db: AsyncSession, tenant_id: uuid.UUID, vacancies: list[Vacancy]
+) -> dict[uuid.UUID, str | None]:
+    """HRP-1322: what Publish would refuse each of these drafts on, as a
+    code - today the one thing it checks, an empty "Competences &
+    indicators" block (``vacancy_publish_requires_competences``).
+
+    ``None`` for a draft Publish would take, for every other status, and
+    for an archived draft: that one is refused as archived whatever it
+    holds, so naming its competences would send the reader the wrong way.
+    """
+    drafts = {v.id for v in vacancies if v.status == "draft" and v.archived_at is None}
+    ready = await _vacancy_ids_with_competences(db, tenant_id, drafts)
+    return {
+        v.id: "no_competences" if v.id in drafts - ready else None for v in vacancies
+    }
 
 
 async def change_vacancy_status(
@@ -1665,36 +1718,6 @@ async def close_vacancy(
 # ---------------------------------------------------------------------------
 
 
-# HRP-181 REDO: canonical default funnel (FR-08). Order, names, codes,
-# colors and terminal classification are spec-mandated — keep aligned
-# with the seed in ``hrp181redo02_seed_default_stages``. Tuples are
-# ``(code, en_name, sort_order, stage_type, color)``.
-#
-# HRP-781: ``en_name`` is the English baseline only — it is what
-# ``recruitment.stage.<code>`` holds in the en catalog (pinned by
-# ``test_hrp781_stage_name_locale.py``) and what the migration matches on
-# to recognise an untouched row. Seeded rows take the name from the
-# catalog in the tenant's locale, because every consumer reads
-# ``VacancyStage.name`` straight out of the DB — candidate lists, funnel
-# analytics, XLSX reports, emails — and none of them could localize a
-# stored English string after the fact.
-DEFAULT_RECRUITMENT_STAGES: tuple[tuple[str, str, int, str, str], ...] = (
-    ("new", "New", 10, "active", "slate"),
-    ("screening", "Screening", 20, "active", "blue"),
-    ("tech_interview", "Tech interview", 30, "active", "indigo"),
-    ("manager_interview", "Interview with manager", 40, "active", "violet"),
-    ("final_interview", "Final interview", 50, "active", "purple"),
-    ("offer", "Offer", 60, "active", "amber"),
-    # HRP-790: the two post-offer steps. Existing tenants get them from
-    # ``hrp790stages01``. ``hired`` stays terminal-positive.
-    ("offer_accepted", "Offer accepted", 65, "active", "teal"),
-    ("hired", "Hired", 70, "terminal_positive", "emerald"),
-    ("probation_completed", "Probation completed", 75, "terminal_positive", "green"),
-    ("rejected", "Rejected", 80, "terminal_negative", "rose"),
-    ("withdrew", "Withdrew", 90, "terminal_neutral", "gray"),
-)
-
-
 async def _tenant_stage_locale(db: AsyncSession, tenant_id: uuid.UUID) -> str:
     """Locale the tenant's default stage names are written in (HRP-781).
 
@@ -1772,7 +1795,7 @@ async def list_stages(
             "id": s.id,
             "tenant_id": s.tenant_id,
             "vacancy_id": s.vacancy_id,
-            "name": s.name,
+            "name": stage_display_name(s.code, s.name),
             "code": s.code,
             "sort_order": s.sort_order,
             "is_terminal": s.is_terminal,
@@ -1798,7 +1821,7 @@ async def create_stage(
         "id": stage.id,
         "tenant_id": stage.tenant_id,
         "vacancy_id": stage.vacancy_id,
-        "name": stage.name,
+        "name": stage_display_name(stage.code, stage.name),
         "code": stage.code,
         "sort_order": stage.sort_order,
         "is_terminal": stage.is_terminal,
@@ -1832,7 +1855,7 @@ async def update_stage(
         "id": stage.id,
         "tenant_id": stage.tenant_id,
         "vacancy_id": stage.vacancy_id,
-        "name": stage.name,
+        "name": stage_display_name(stage.code, stage.name),
         "code": stage.code,
         "sort_order": stage.sort_order,
         "is_terminal": stage.is_terminal,
@@ -1882,7 +1905,7 @@ async def create_vacancy_stage_override(
         "id": stage.id,
         "tenant_id": stage.tenant_id,
         "vacancy_id": stage.vacancy_id,
-        "name": stage.name,
+        "name": stage_display_name(stage.code, stage.name),
         "code": stage.code,
         "sort_order": stage.sort_order,
         "is_terminal": stage.is_terminal,

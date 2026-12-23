@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { Loader2, RotateCcw, X } from "lucide-react";
 
 import { api } from "@/lib/api";
@@ -76,9 +77,8 @@ function operationLabel(
   return t("canvasVersionsOpUpdated");
 }
 
-function formatChange(event: AssessmentHistoryEvent): string {
-  const fmt = (v: number | null) => (v === null ? "—" : v.toFixed(1));
-  return `${fmt(event.old_score)} → ${fmt(event.new_score)}`;
+function formatChange(event: AssessmentHistoryEvent, locale: string): string {
+  return `${formatScore(event.old_score, locale)} → ${formatScore(event.new_score, locale)}`;
 }
 
 export function CanvasVersionsSheet({
@@ -92,6 +92,7 @@ export function CanvasVersionsSheet({
   revertOnlyEvaluatorId,
 }: CanvasVersionsSheetProps) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const [filters, setFilters] = useState<FilterState>(() =>
     emptyFilters(candidateVacancyId, evaluatorId),
   );
@@ -313,7 +314,7 @@ export function CanvasVersionsSheet({
                   <p>
                     <strong>{event.user_name ?? "—"}</strong>{" "}
                     <span className="text-muted-foreground">·</span>{" "}
-                    <span className="font-mono">{formatChange(event)}</span>
+                    <span className="font-mono">{formatChange(event, locale)}</span>
                   </p>
                   {event.new_comment && (
                     <p className="truncate text-muted-foreground">
@@ -364,11 +365,8 @@ export function CanvasVersionsSheet({
                   previous:
                     revertEvent.old_score === null
                       ? t("canvasVersionsRevertNoScore")
-                      : revertEvent.old_score.toFixed(1),
-                  current:
-                    revertEvent.new_score === null
-                      ? "—"
-                      : revertEvent.new_score.toFixed(1),
+                      : formatScore(revertEvent.old_score, locale),
+                  current: formatScore(revertEvent.new_score, locale),
                 })
               : undefined
           }

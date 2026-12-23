@@ -90,6 +90,8 @@ function mkRow(
     ai_key_risk: null,
     ai_risk_mitigation: null,
     ai_analysis_in_progress: true,
+    decision_status: "needs_decision",
+    has_resume: true,
     version: 1,
     added_at: "2026-07-14T09:00:00Z",
     ...overrides,

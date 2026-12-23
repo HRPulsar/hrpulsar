@@ -106,6 +106,10 @@ export interface WorkContainer {
   /** HRP-862: the figures of the last computed coverage, for the list; null
    * until the coverage was opened once. A stored cache - read it defensively. */
   coverage_summary: CoverageListSummary | null;
+  /** HRP-1313: the demo's prepared steps answer a breakdown of this text,
+   * so it costs nothing. Answered for one container; null in the list,
+   * which does not ask - "not known", not "no". */
+  preset_breakdown?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -143,10 +147,16 @@ export interface WorkStep {
    * the pack by id (HRP-911) - the tenant's own may share a built-in code. */
   manual_mode: AutomationMode | null;
   manual_pack_id: string | null;
-  /** HRP-1291: the tenant's bot of the step's AI role put on the step; null -
-   * the role's own ("Default for {role}"). The backend always sends it;
-   * optional for the step fixtures typed before it. */
+  /** HRP-1291 / HRP-1325: the bot the company put on the step; null - none
+   * (no bot stands on a step unless one is put there). The backend always
+   * sends it; optional for the step fixtures typed before it. */
   manual_agent_id?: string | null;
+  /** HRP-1324: code does the step (set by the company, or when a new role
+   * took its code bot off), and the code's name as shown ("Python") - a
+   * label only; null - none typed. The backend always sends both; optional
+   * for the step fixtures typed before them. */
+  by_code?: boolean;
+  code_name?: string | null;
   /** HRP-868: the step's own hourly rate; null falls back to the tenant's. */
   hourly_rate: number | null;
   primitive_codes: string[];
@@ -181,6 +191,8 @@ export const RUNS_PER_YEAR_MIN = 1;
 export const RUNS_PER_YEAR_MAX = 1_000_000;
 /** HRP-1280: the longest phase name a step takes (schemas `PHASE_MAX`). */
 export const PHASE_MAX = 80;
+/** HRP-1324: the longest code name a step takes (schemas `CODE_NAME_MAX`). */
+export const CODE_NAME_MAX = 200;
 
 export type StepPatch = Partial<
   Pick<
@@ -202,6 +214,8 @@ export type StepPatch = Partial<
     | "manual_mode"
     | "manual_pack_id"
     | "manual_agent_id"
+    | "by_code"
+    | "code_name"
     | "hourly_rate"
   >
 >;
@@ -303,11 +317,15 @@ export interface CoverageAgent {
   pack_code: string | null;
   /** HRP-863: the company named this pack on the step. */
   pack_manual?: boolean;
+  /** HRP-1325: the bot the company put on the step, and nobody else. */
   agent_id: string | null;
   agent_name: string | null;
-  /** HRP-1291: the bot was put on this step by hand (`manual_agent_id`);
-   * the backend always sends it. */
+  /** HRP-1291: the bot was put on this step by hand (`manual_agent_id`) -
+   * since HRP-1325 every bot of a step is; the backend always sends it. */
   agent_manual?: boolean;
+  /** HRP-1324: the bot's category in the registry; null without a bot. The
+   * backend always sends it. */
+  agent_category?: "chat" | "code" | "data" | "customer_outreach" | "image" | "agent" | "other" | null;
   /** HRP-1295: the bot has an active run report key - for every reader,
    * who sees no registry. The backend always sends it. */
   reporting?: boolean;
@@ -358,6 +376,9 @@ export interface CoverageBot {
   agent_id: string;
   name: string;
   pack_id: string;
+  /** HRP-1325: the role's code, for its name next to a bot of another
+   * role. The backend always sends it. */
+  pack_code?: string | null;
 }
 
 export interface CoverageStep {
@@ -381,6 +402,11 @@ export interface CoverageStep {
   quality: Quality | null;
   verdict: Verdict;
   agent: CoverageAgent | null;
+  /** HRP-1325: the company's bots that could be put on the step - ids of
+   * `Coverage.bots`, in its order - offered while none stands on it and no
+   * person is named to do it. The backend always sends it; optional for
+   * the step fixtures typed before it. */
+  fitting_bot_ids?: string[];
   /** The first of `executors`, or the person the match found when it found
    * exactly one. */
   human: CoverageHuman | null;
@@ -419,6 +445,17 @@ export interface CoverageStep {
   /** HRP-1295: null - no bot ever reported a run of the step. The backend
    * always sends it; optional for the step fixtures typed before it. */
   runs?: CoverageRuns | null;
+  /** HRP-1323: the step still asks for its bot instruction - an AI step
+   * without a ready one, unless its own bot reported a run in 30 days. The
+   * backend's rule (`coverage.needs_instruction`), not repeated here. */
+  needs_instruction?: boolean;
+  /** HRP-1324: the step's flag and code name as stored, and whether code
+   * does the step - the backend's rule (`coverage.compute`): an AI step with
+   * the flag or a bot of the category `code`. The backend always sends them;
+   * optional for the step fixtures typed before them. */
+  by_code?: boolean;
+  code_name?: string | null;
+  code_does?: boolean;
 }
 
 export type SkillStatus = "none" | "generating" | "ready" | "failed";
@@ -546,6 +583,8 @@ export interface RegisteredAgent {
   id: string;
   name: string;
   pack_id: string | null;
+  /** The role's code; the registry always sends it. */
+  pack_code?: string | null;
   primitive_overrides: { code: string; mode: "add" | "remove" }[];
   effective_primitive_codes: string[];
 }
@@ -610,6 +649,8 @@ export const workApi = {
   updateContainer: (
     id: string,
     body: Partial<Pick<WorkContainer, "title" | "description" | "goal">> & {
+      /** HRP-1286: `draft` on an archived container restores it - read the
+       * status it came back to (`draft` or `active`) off the answer. */
       status?: "draft" | "archived";
       owner_id?: string | null;
     },
@@ -678,15 +719,12 @@ export const workApi = {
   registerAgent: (body: { name: string; pack_id: string }) =>
     api.post<{ id: string }>("/ai-workforce/agents", body),
   listPacks: () => api.get<AgentPack[]>("/ai-workforce/packs"),
-  // HRP-1199: the agents named before, offered on the next step; binding
-  // one adds the step's codes to it rather than registering it twice.
+  // HRP-1199: the agents named before, offered on the next step; picking
+  // one puts it on the step (HRP-1325) rather than registering it twice.
   listAgents: () =>
     api.get<{ items: RegisteredAgent[]; total: number }>(
       "/ai-workforce/agents?is_active=true&limit=200",
     ),
-  getAgent: (id: string) => api.get<RegisteredAgent>(`/ai-workforce/agents/${id}`),
-  setAgentPrimitives: (id: string, primitives: RegisteredAgent["primitive_overrides"]) =>
-    api.put<RegisteredAgent>(`/ai-workforce/agents/${id}/primitives`, { primitives }),
   // HRP-1295: the bot's run report key - a new one revokes the one before.
   issueRunKey: (agentId: string) => api.post<RunKeyIssued>(`/ai-workforce/agents/${agentId}/run-key`),
   revokeRunKey: (agentId: string) => api.delete<void>(`/ai-workforce/agents/${agentId}/run-key`),

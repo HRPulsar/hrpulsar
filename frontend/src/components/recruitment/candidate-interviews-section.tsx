@@ -98,6 +98,9 @@ interface Props {
    *  round is created, so the round names cached here are re-read
    *  instead of going stale until F5. */
   roundsVersion?: number;
+  /** HRP-1322: an upload's transcription and analysis have finished - the
+   * analysis may have moved the AI score, so the page re-reads the status. */
+  onProcessingDone?: () => void;
 }
 
 interface FileProgress {
@@ -140,6 +143,7 @@ export function CandidateInterviewsSection({
   initialVacancyId,
   candidateEmail,
   roundsVersion = 0,
+  onProcessingDone,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [vacancyId, setVacancyId] = useState<string | undefined>(
@@ -271,6 +275,11 @@ export function CandidateInterviewsSection({
       i.transcription_status === "processing" ||
       i.analysis_status === "processing",
   );
+  const wasProcessing = useRef(false);
+  useEffect(() => {
+    if (wasProcessing.current && !hasActiveProcessing) onProcessingDone?.();
+    wasProcessing.current = hasActiveProcessing;
+  }, [hasActiveProcessing, onProcessingDone]);
   useEffect(() => {
     if (!hasActiveProcessing) return;
     const timer = setInterval(() => {

@@ -55,8 +55,8 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     review keeps its checker's share with people (HRP-861), so the
     figure never promises more than the summary does. One group per pack,
     not per code: the tenant's own pack may share a built-in one's code
-    (HRP-911). ``frontend/.../agent-guide.tsx::agentGroups`` is the same
-    rule.
+    (HRP-911). HRP-1324: a step code does is no agent's - not in.
+    ``frontend/.../agent-guide.tsx::agentGroups`` is the same rule.
     """
     groups: dict[tuple[Any, str], dict[str, Any]] = {}
     for row in rows:
@@ -66,6 +66,7 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             or not agent
             or not agent["pack_code"]
             or row["mode"] not in coverage.CANDIDATE_MODES
+            or row["code_does"]
         ):
             continue
         group = groups.setdefault(
@@ -73,17 +74,12 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 "pack_id": agent["pack_id"],
                 "pack_code": agent["pack_code"],
-                "agent_names": set(),
                 "steps": [],
                 "hours": 0.0,
             },
         )
         group["steps"].append(row)
         group["hours"] += coverage.freed_hours(row)
-        # HRP-1291: the role's bots only; a bot put on a step by hand is
-        # named under that step.
-        if agent["agent_name"] and not agent.get("agent_manual"):
-            group["agent_names"].add(agent["agent_name"])
     for group in groups.values():
         group["steps"].sort(key=lambda r: r["position"])
     return sorted(
@@ -151,13 +147,10 @@ def build_readme(
         code = group["pack_code"]
         label = pack_label(code, packs.get(group["pack_id"]), locale)
         lines += ["", f"## {number}. {label} (`{code}`)", ""]
-        names = ", ".join(sorted(group["agent_names"]))
-        if names:
-            lines.append("- " + translate("work_bundle.your_bot", locale, name=names))
-        elif any(row["agent"]["agent_id"] is None for row in group["steps"]):
+        # HRP-1325: a bot stands on a step, named under it; the role's line
+        # only says where none was put yet.
+        if any(row["agent"]["agent_id"] is None for row in group["steps"]):
             lines.append("- " + translate("work_bundle.your_bot_missing", locale))
-        # HRP-1291: else every step of the role has a bot of its own, named
-        # under the step - no role line.
         lines.append(
             "- "
             + (
@@ -168,6 +161,7 @@ def build_readme(
         )
         lines.append("- " + translate("work_bundle.steps", locale))
         for row in group["steps"]:
+            agent = row["agent"]
             bucket = coverage.BUCKET_OF_MODE[row["mode"]]
             mode = translate(f"work_bundle.lane_{bucket}", locale)
             path = paths.get(row["step_id"])
@@ -192,13 +186,8 @@ def build_readme(
                     )
                 )
             )
-            # HRP-1291: the step's own bot, when it is not one the role's
-            # line already names.
-            agent = row["agent"]
-            if (
-                agent.get("agent_manual")
-                and agent["agent_name"] not in group["agent_names"]
-            ):
+            # HRP-1291: the step's own bot.
+            if agent["agent_name"]:
                 lines.append(
                     "    - "
                     + translate(

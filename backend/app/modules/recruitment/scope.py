@@ -654,6 +654,16 @@ async def vacancy_query_scope(
         await assert_in_scope(db, current_user, scope, _by_vacancy(vacancy_id))
 
 
+async def candidate_query_scope(
+    candidate_id: uuid.UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    scope: RecruitmentScope = Depends(recruitment_scope),
+) -> None:
+    if candidate_id is not None:
+        await assert_in_scope(db, current_user, scope, _by_candidate(candidate_id))
+
+
 async def candidate_vacancy_query_scope(
     candidate_vacancy_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),

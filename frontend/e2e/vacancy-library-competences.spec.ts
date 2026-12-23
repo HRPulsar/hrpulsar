@@ -49,6 +49,9 @@ test.describe("Vacancy library competences (HRP-687)", () => {
     await expect(postBtn).toBeVisible({ timeout: 15000 });
     await expect(postBtn).toBeDisabled();
 
+    // HRP-1322: the vacancy opens on its people (the bridge above); the
+    // competences are on its card, one tab away.
+    await page.getByTestId("recruitment-vacancy-tab-overview").click();
     await page.getByTestId("vacancy-competences-add-from-dict-btn").click();
     await expect(
       page.getByTestId("vacancy-competences-library-dialog"),
@@ -75,6 +78,7 @@ test.describe("Vacancy library competences (HRP-687)", () => {
     await expect(
       page.getByTestId(`vacancy-library-competence-level-${competence.id}`),
     ).toBeVisible();
+    await page.getByTestId("recruitment-vacancy-tab-candidates").click();
     await expect(postBtn).toBeEnabled({ timeout: 10000 });
 
     await postBtn.click();

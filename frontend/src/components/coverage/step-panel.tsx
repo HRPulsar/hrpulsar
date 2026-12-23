@@ -7,22 +7,27 @@
 // and the hand override. The mode and the AI quality live here, not on the
 // rows.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { ChevronRight, FileText, X } from "lucide-react";
 
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { AssigneeField } from "@/components/coverage/assign-person-dialog";
 import { LANE_LOOK } from "@/components/coverage/lane-look";
 import {
-  LANE_LABEL,
   LANE_MODE,
   type Lane,
   type TodoContext,
   awaitingRole,
+  codeBotName,
+  codeDoes,
+  codeName,
   hoursAfter,
   laneOf,
+  stepLaneLabel,
   stepTodos,
   suggestionOf,
   whoOf,
@@ -38,6 +43,7 @@ import {
   type AgentPack,
   type AutomationMode,
   CANDIDATE_MODES,
+  CODE_NAME_MAX,
   type CoverageBot,
   type CoverageHuman,
   type CoverageStep,
@@ -70,8 +76,12 @@ const QUALITY_TEXT = {
 
 interface StepPanelProps {
   row: CoverageStep;
+  /** HRP-1326: the step's note (`WorkStep.notes`, written through the API). */
+  notes?: string | null;
   ctx: TodoContext;
   canEdit: boolean;
+  /** HRP-1286: the process is archived - what is off says so, not who may edit. */
+  archived?: boolean;
   canOpenHireNeed: boolean;
   canRegisterAgent: boolean;
   capabilityLabel: (code: string) => string;
@@ -85,7 +95,8 @@ interface StepPanelProps {
   onAssign: (field: AssigneeField) => void;
   onGrounds: (people: CoverageHuman[], count: number) => void;
   onEditHours: () => void;
-  onOverride: (patch: StepPatch) => void;
+  /** Resolves whether the change landed, where the host waits for it. */
+  onOverride: (patch: StepPatch) => void | Promise<boolean>;
   /** A person was confirmed here: the saved step, for the page's copy. */
   onSaved: (step: WorkStep) => void;
   /** Something outside the steps changed (a bot was connected). */
@@ -103,6 +114,9 @@ export function StepPanel(props: StepPanelProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus({ preventScroll: true }), [row.step_id]);
   const agentStep = row.verdict === "agent" && !!row.agent;
+  // HRP-1326: an empty note, or one of spaces alone, takes no room.
+  const note = props.notes?.trim();
+  const noteId = useId();
 
   return (
     <div className="text-sm" data-testid="coverage-step-panel" data-step={row.step_id} data-lane={lane}>
@@ -125,12 +139,31 @@ export function StepPanel(props: StepPanelProps) {
           {row.title}
         </h3>
         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${LANE_LOOK[lane].chip}`} data-testid={`coverage-verdict-${row.step_id}`} data-verdict={row.verdict}>
-          {t(LANE_LABEL[lane])}
+          {t(stepLaneLabel(row, lane))}
         </span>
         {row.description && (
           <p className="text-muted-foreground" data-testid={`coverage-description-${row.step_id}`}>
             {row.description}
           </p>
+        )}
+        {note && (
+          // The company's own text: as written, line breaks kept, a long
+          // word wrapped inside the panel; a long note scrolls in its own
+          // box rather than pushing the bot and the checker down the panel -
+          // a box the keyboard reaches and scrolls, named by its heading.
+          <div className="text-muted-foreground" data-testid={`coverage-step-notes-${row.step_id}`}>
+            <p id={noteId} className="text-[11px] font-semibold uppercase tracking-wider">
+              {t("panelNote")}
+            </p>
+            <div
+              role="region"
+              tabIndex={0}
+              aria-labelledby={noteId}
+              className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {note}
+            </div>
+          </div>
         )}
         <SubjectAreaLine row={row} canEdit={canEdit} onSaved={props.onSaved} />
       </div>
@@ -145,7 +178,8 @@ export function StepPanel(props: StepPanelProps) {
         )}
       </Section>
 
-      {aiLike && <AiSection {...props} lane={lane} todos={todos} />}
+      {/* HRP-1324: code does it - a role and the code's name, no bot. */}
+      {aiLike && (codeDoes(row) ? <CodeSection {...props} lane={lane} /> : <AiSection {...props} lane={lane} todos={todos} />)}
       {showChecker && <CheckerSection {...props} lane={lane} />}
       {(!aiLike || !agentStep) && row.verdict !== "unclassified" && !awaitingRole(row) && (
         <DoerSection {...props} lane={lane} />
@@ -184,6 +218,8 @@ function Section({
 function PlainWords({ row, lane, canEdit }: { row: CoverageStep; lane: Lane; canEdit: boolean }) {
   const t = useTranslations("coverage");
   if (row.verdict === "unclassified") return <>{t(canEdit ? "plainUnclassified" : "plainUnclassifiedReadOnly")}</>;
+  // HRP-1324: code on the step is not called an AI, nor given an AI's light.
+  if (codeDoes(row)) return <>{t(lane === "ai" ? "plainAiCode" : "plainReviewCode")}</>;
   // No light on an AI nobody picked yet (HRP-863).
   const quality = row.quality && !awaitingRole(row) ? ` ${t(QUALITY_TEXT[row.quality])}` : "";
   if (lane === "ai") return <>{t("plainAi") + quality}</>;
@@ -266,15 +302,45 @@ function SubjectAreaLine({
   );
 }
 
+/** One change of a step at a time: `busy` while its request is out, and
+ * after it landed until the step's row is read again for it - the row
+ * would offer the same change once more. A reading of the coverage in
+ * between (a poll of an instruction being written) brings a row from
+ * before the save: the landing waits for the one after it. */
+function useOneChange(row: CoverageStep) {
+  const [sending, setSending] = useState(false);
+  const [sentFrom, setSentFrom] = useState<CoverageStep | null>(null);
+  const latest = useRef(row);
+  useEffect(() => {
+    latest.current = row;
+  }, [row]);
+  const run = async (change: () => Promise<boolean> | boolean | void): Promise<boolean> => {
+    setSending(true);
+    setSentFrom(row);
+    try {
+      // `then`, not a call: a change that throws at once is caught too.
+      const landed = (await Promise.resolve().then(change).catch(() => false)) ?? false;
+      setSentFrom(landed ? latest.current : null);
+      return landed;
+    } finally {
+      setSending(false);
+    }
+  };
+  return { busy: sending || sentFrom === row, run };
+}
+
 function usePatch(stepId: string, onSaved: (step: WorkStep) => void) {
   const t = useTranslations("coverage");
   const [saving, setSaving] = useState(false);
+  /** True when the step was saved. */
   const save = async (patch: StepPatch) => {
     setSaving(true);
     try {
       onSaved(await workApi.updateStep(stepId, patch));
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -287,16 +353,17 @@ function AiSection({
   lane,
   todos,
   canEdit,
+  archived = false,
   canRegisterAgent,
   packs,
   bots = [],
   onLoadPacks,
   onOverride,
   onSkill,
+  onSaved,
   onChanged,
 }: StepPanelProps & { lane: Lane; todos: TodoKey[] }) {
   const t = useTranslations("coverage");
-  const tc = useTranslations("common");
   const packLabel = usePackLabel();
   const who = whoOf(row);
   const agent = row.agent;
@@ -307,22 +374,37 @@ function AiSection({
   // window of "I have a bot for this" - registering is the registry's right.
   const roleBots = bots.filter((b) => b.pack_id === agent?.pack_id);
   const [addingBot, setAddingBot] = useState(false);
+  // HRP-1325: a bot stands on the step only once the company puts it there;
+  // the ones that fit (the backend's list, ids of the process's bots) are
+  // offered. One of another role comes with its role - a bot stands by the
+  // step's role - and that makes a ready instruction one of another role:
+  // said before it happens.
+  const fitting = (row.fitting_bot_ids ?? []).flatMap((id) => bots.find((b) => b.agent_id === id) ?? []);
+  const ownRole = (bot: CoverageBot) => bot.pack_id === agent?.pack_id;
+  const { saving: putting, save } = usePatch(row.step_id, onSaved);
+  // One PATCH a step: "Put" stays off while it is out and until the step's
+  // row is read again for it (`useOneChange`).
+  const { busy: sent, run } = useOneChange(row);
+  const put = (bot: CoverageBot) =>
+    run(() =>
+      save({
+        manual_agent_id: bot.agent_id,
+        ...(ownRole(bot) ? {} : { manual_pack_id: bot.pack_id }),
+        // HRP-1324: a step marked as code's that shows as an AI step (no
+        // role took it) is a model's once a bot is put on it.
+        ...(row.by_code ? { by_code: false } : {}),
+      }),
+    );
+  const [roleChange, setRoleChange] = useState<CoverageBot | null>(null);
   return (
     <Section title={t(lane === "review" ? "panelWhoDrafts" : "panelWhoDoes")}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">{t("aiRole")}</p>
-          <p className="font-semibold" data-testid={`coverage-agent-${row.step_id}`}>
-            {agent?.pack_code ? (
-              <PackChip code={agent.pack_code} label={packLabel(agent.pack_code)} testId={`coverage-pack-chip-${row.step_id}`} />
-            ) : (
-              t(awaitingRole(row) ? "aiRoleChoose" : "aiRoleNone")
-            )}
-          </p>
+          <RoleName row={row} />
           {who.kind === "bot" ? (
             <p className="text-xs text-indigo-800 dark:text-indigo-300" data-testid={`coverage-step-bot-${row.step_id}`}>
               {t("botForStep", { name: who.name })}
-              {/* HRP-1291: another bot of the step's role, or the role's own back. */}
+              {/* HRP-1291: another bot of the step's role; HRP-1325: or none. */}
               {canEdit && agent?.pack_id && (
                 <>
                   {" · "}
@@ -336,10 +418,9 @@ function AiSection({
                       ...(canRegisterAgent ? [{ value: ADD_BOT, label: t("botAddAnother"), testKey: "add" }] : []),
                     ]}
                     value={agent.agent_id}
-                    // The way back only where it leads elsewhere: with one
-                    // bot of the role the default is that same bot.
-                    manual={(agent.agent_manual ?? false) && roleBots.length > 1}
-                    resetLabel={t("botDefaultFor", { role: packLabel(agent.pack_code) })}
+                    // The company put this bot here, so it can take it off.
+                    manual
+                    resetLabel={t("botTakeOff")}
                     emptyLabel={t("botNone")}
                     onPick={(id) => (id === ADD_BOT ? setAddingBot(true) : onOverride({ manual_agent_id: id }))}
                   >
@@ -357,49 +438,82 @@ function AiSection({
         {canRegisterAgent && agent?.pack_id && !agent.agent_id && who.kind !== "assigned" && (
           <RegisterAgentInline
             packId={agent.pack_id}
-            codes={row.codes}
             packManual={agent.pack_manual}
-            stepId={row.step_id}
+            stepIds={[row.step_id]}
+            readyStepIds={row.skill_status === "ready" ? [row.step_id] : []}
             testId={`coverage-btn-use-agent-${row.step_id}`}
             onRegistered={onChanged}
           />
         )}
       </div>
+      {fitting.length > 0 && (
+        // ponytail: every bot that fits is listed; fold the tail if a
+        // company ever registers dozens that hold the same codes.
+        <ul className="mt-2 space-y-1" data-testid={`coverage-fitting-bots-${row.step_id}`}>
+          {fitting.map((bot) => (
+            <li key={bot.agent_id} className="flex items-center justify-between gap-3 text-xs">
+              <span className="min-w-0 truncate text-muted-foreground" title={bot.name}>
+                {ownRole(bot) || !bot.pack_code
+                  ? t("botFits", { name: bot.name })
+                  : t("botFitsRole", { name: bot.name, role: packLabel(bot.pack_code) })}
+              </span>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="shrink-0 text-indigo-700 underline-offset-4 hover:underline disabled:opacity-50 dark:text-indigo-300"
+                  disabled={sent || putting}
+                  // HRP-1331 (QA 18.12): a bot of another role always asks -
+                  // it changes the step's role; a step with no role yet just
+                  // takes the bot's.
+                  onClick={() => (!agent?.pack_id || ownRole(bot) ? void put(bot) : setRoleChange(bot))}
+                  data-testid={`coverage-btn-put-bot-${row.step_id}-${bot.agent_id}`}
+                >
+                  {t("botPut")}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {roleChange && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setRoleChange(null)}
+          title={t("botRoleChangeTitle", { role: packLabel(roleChange.pack_code ?? null) })}
+          description={[
+            t("botRoleChangeText", {
+              name: roleChange.name,
+              role: packLabel(roleChange.pack_code ?? null),
+              count: 1,
+            }),
+            row.skill_status === "ready" && t("botRoleChangeReady", { ready: 1 }),
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          confirmLabel={t("botRoleChangeConfirm")}
+          confirmVariant="default"
+          loading={putting}
+          onConfirm={async () => {
+            await put(roleChange);
+            setRoleChange(null);
+          }}
+          confirmTestId={`coverage-btn-put-bot-${row.step_id}-confirm`}
+        />
+      )}
       {addingBot && agent?.pack_id && (
         <RegisterAgentDialog
           packId={agent.pack_id}
-          codes={row.codes}
-          // Only the bots of the step's role: one of another role would be
-          // taught the step's codes and could take the step's role with it.
+          // Only the bots of the step's role: one of another role would
+          // bring its own role to the step.
           packManual
-          stepId={row.step_id}
+          stepIds={[row.step_id]}
+          readyStepIds={row.skill_status === "ready" ? [row.step_id] : []}
           testId={`coverage-btn-add-bot-${row.step_id}`}
           onRegistered={onChanged}
           onClose={() => setAddingBot(false)}
         />
       )}
-      {canEdit && candidate && (
-        <StepOverrideMenu
-          testId={`coverage-btn-change-pack-${row.step_id}`}
-          trigger={<button type="button" className="mt-1.5 text-xs text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline" />}
-          options={
-            packs &&
-            packs.map((pack) =>
-              pack.tenant_id
-                ? { value: pack.id, label: t("ownPack", { name: pack.title_en }), testKey: `own-${pack.code}` }
-                : { value: pack.id, label: packLabel(pack.code), testKey: pack.code },
-            )
-          }
-          value={agent?.pack_id ?? null}
-          manual={agent?.pack_manual ?? false}
-          resetLabel={t("manualReset")}
-          emptyLabel={tc("loading")}
-          onOpen={onLoadPacks}
-          onPick={(id) => onOverride({ manual_pack_id: id })}
-        >
-          {agent ? t("changeAiRole") : t("setAiRole")}
-        </StepOverrideMenu>
-      )}
+      {canEdit && candidate && <RoleMenu row={row} packs={packs} onLoadPacks={onLoadPacks} onOverride={onOverride} />}
       {instruction && (
         <div className="mt-3 flex items-start justify-between gap-3 border-t border-dashed pt-3">
           <div className="min-w-0">
@@ -409,14 +523,25 @@ function AiSection({
               data-testid={`coverage-skill-status-${row.step_id}`}
               data-status={row.skill_status}
             >
-              {t(row.skill_status === "ready" ? "botInstructionReady" : "botInstructionHint")}
+              {t(
+                row.skill_status === "ready"
+                  ? "botInstructionReady"
+                  : // HRP-1323: the step's bot reports its runs - it works without the file.
+                    who.kind === "bot" && !row.needs_instruction
+                    ? "botInstructionOptional"
+                    : "botInstructionHint",
+              )}
             </p>
           </div>
           <Button
             size="sm"
             variant={todos.includes("instructions") ? "default" : "outline"}
             disabled={row.skill_status === "generating" || (!canEdit && row.skill_status !== "ready")}
-            title={!canEdit && row.skill_status !== "ready" ? t("instructionReadOnlyHint") : undefined}
+            title={
+              !canEdit && row.skill_status !== "ready"
+                ? t(archived ? "archivedReadOnly" : "instructionReadOnlyHint")
+                : undefined
+            }
             onClick={onSkill}
             data-testid={`coverage-btn-get-skill-${row.step_id}`}
           >
@@ -434,6 +559,157 @@ function AiSection({
           canRegisterAgent={canRegisterAgent && who.kind === "bot"}
           onChanged={onChanged}
         />
+      )}
+    </Section>
+  );
+}
+
+/** The step's AI role under "Role" (HRP-1324: one label for AI and code). */
+function RoleName({ row }: { row: CoverageStep }) {
+  const t = useTranslations("coverage");
+  const packLabel = usePackLabel();
+  const agent = row.agent;
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">{t("aiRole")}</p>
+      <p className="font-semibold" data-testid={`coverage-agent-${row.step_id}`}>
+        {agent?.pack_code ? (
+          <PackChip code={agent.pack_code} label={packLabel(agent.pack_code)} testId={`coverage-pack-chip-${row.step_id}`} />
+        ) : (
+          t(awaitingRole(row) ? "aiRoleChoose" : "aiRoleNone")
+        )}
+      </p>
+    </>
+  );
+}
+
+/** The role picker: the system's roles and the company's own. */
+function RoleMenu({
+  row,
+  packs,
+  onLoadPacks,
+  onOverride,
+  disabled = false,
+}: Pick<StepPanelProps, "row" | "packs" | "onLoadPacks" | "onOverride"> & { disabled?: boolean }) {
+  const t = useTranslations("coverage");
+  const tc = useTranslations("common");
+  const packLabel = usePackLabel();
+  const agent = row.agent;
+  return (
+    <StepOverrideMenu
+      testId={`coverage-btn-change-pack-${row.step_id}`}
+      trigger={<button type="button" className="mt-1.5 text-xs text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline" />}
+      options={
+        packs &&
+        packs.map((pack) =>
+          pack.tenant_id
+            ? { value: pack.id, label: t("ownPack", { name: pack.title_en }), testKey: `own-${pack.code}` }
+            : { value: pack.id, label: packLabel(pack.code), testKey: pack.code },
+        )
+      }
+      value={agent?.pack_id ?? null}
+      manual={agent?.pack_manual ?? false}
+      resetLabel={t("manualReset")}
+      emptyLabel={tc("loading")}
+      onOpen={onLoadPacks}
+      disabled={disabled}
+      onPick={(id) => void onOverride({ manual_pack_id: id })}
+    >
+      {agent ? t("changeAiRole") : t("setAiRole")}
+    </StepOverrideMenu>
+  );
+}
+
+/** HRP-1324 (QA 21.12): who does a step code does - the role it covers,
+ * which can be changed, and the code's name, typed by the company. The
+ * field holds the typed name alone; the step's code bot names the code
+ * until one is typed, as the field's placeholder. No bot is picked here and
+ * no bot instruction written; the run reports are there where a bot stands
+ * to send them. "Not done by code" makes it an AI step again. */
+function CodeSection({
+  row,
+  lane,
+  canEdit,
+  canRegisterAgent,
+  packs,
+  onLoadPacks,
+  onOverride,
+  onSaved,
+  onChanged,
+}: StepPanelProps & { lane: Lane }) {
+  const t = useTranslations("coverage");
+  const { saving, save } = usePatch(row.step_id, onSaved);
+  const inputId = useId();
+  // The stored name, what the field holds and is compared with; the name
+  // shown is the bot's where none is stored (`codeName`).
+  const typed = row.code_name ?? "";
+  const shown = codeName(row);
+  // One change at a time: the role and "Not done by code" (`useOneChange`).
+  const { busy, run } = useOneChange(row);
+  const send = (patch: StepPatch) => run(() => onOverride(patch));
+  const testId = `coverage-code-name-${row.step_id}`;
+  return (
+    <Section title={t(lane === "review" ? "panelWhoDrafts" : "panelWhoDoes")}>
+      <RoleName row={row} />
+      {canEdit && <RoleMenu row={row} packs={packs} onLoadPacks={onLoadPacks} onOverride={send} disabled={busy} />}
+      {canEdit ? (
+        <form
+          className="mt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            (e.currentTarget.elements.namedItem("code_name") as HTMLInputElement).blur();
+          }}
+        >
+          <label htmlFor={inputId} className="text-xs text-muted-foreground">
+            {t("codeName")}
+          </label>
+          <Input
+            // A save reads the coverage again: the field starts from it.
+            key={`${row.step_id}:${typed}`}
+            id={inputId}
+            name="code_name"
+            defaultValue={typed}
+            maxLength={CODE_NAME_MAX}
+            // What a cleared field falls back to: the code bot's name.
+            placeholder={codeBotName(row) ?? t("codeNamePlaceholder")}
+            disabled={saving}
+            onBlur={(e) => {
+              const next = e.currentTarget.value.trim();
+              if (next !== typed) void save({ code_name: next || null });
+            }}
+            data-testid={testId}
+          />
+        </form>
+      ) : (
+        shown && (
+          <p className="mt-3" data-testid={testId}>
+            <span className="text-xs text-muted-foreground">{t("codeName")}</span>
+            <span className="block font-semibold">{shown}</span>
+          </p>
+        )
+      )}
+      {canEdit && (
+        <button
+          type="button"
+          className="mt-2 text-xs text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline disabled:opacity-50"
+          disabled={busy}
+          // A clean AI step: the flag and the name off, and the code bot off
+          // the step - one standing, or one left on it that would stand again
+          // under its old role; only an AI bot standing there stays.
+          onClick={() =>
+            void send({
+              by_code: false,
+              code_name: null,
+              ...(row.agent?.agent_id && row.agent.agent_category !== "code" ? {} : { manual_agent_id: null }),
+            })
+          }
+          data-testid={`coverage-btn-not-code-${row.step_id}`}
+        >
+          {t("notByCode")}
+        </button>
+      )}
+      {row.agent?.agent_id && (
+        <RunReports row={row} lane={lane} canEdit={canEdit} canRegisterAgent={canRegisterAgent} onChanged={onChanged} />
       )}
     </Section>
   );
@@ -690,7 +966,8 @@ function WhySection({ row, capabilityLabel }: StepPanelProps) {
                 ? t("plainUnclassifiedReadOnly")
                 : t("whyNoCapabilities")}
           </p>
-          {row.quality && !awaitingRole(row) && (
+          {/* HRP-1324: no AI's light on a step code does - as in PlainWords. */}
+          {row.quality && !awaitingRole(row) && !codeDoes(row) && (
             <p data-testid={`coverage-quality-${row.step_id}`} data-quality={row.quality}>
               {t(QUALITY_TEXT[row.quality])}
             </p>
@@ -719,14 +996,15 @@ function OverrideSection({ row, lane, onOverride }: StepPanelProps & { lane: Lan
           <StepOverrideMenu
             testId={`coverage-btn-change-mode-${row.step_id}`}
             trigger={<Button size="sm" variant="outline" />}
-            options={lanes.map((l) => ({ value: LANE_MODE[l], label: t(LANE_LABEL[l]), testKey: LANE_MODE[l] }))}
+            // HRP-1324: the step's own words, as its chip - code is not called AI.
+            options={lanes.map((l) => ({ value: LANE_MODE[l], label: t(stepLaneLabel(row, l)), testKey: LANE_MODE[l] }))}
             value={LANE_MODE[lane]}
             manual={row.mode_manual ?? false}
             resetLabel={t("manualReset")}
             emptyLabel={tc("loading")}
             onPick={(mode) => onOverride({ manual_mode: mode as AutomationMode | null })}
           >
-            {t(LANE_LABEL[lane])}
+            {t(stepLaneLabel(row, lane))}
           </StepOverrideMenu>
         </div>
       </details>

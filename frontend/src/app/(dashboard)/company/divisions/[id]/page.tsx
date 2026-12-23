@@ -64,7 +64,11 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { useAuth } from "@/context/auth-context";
 import { headCandidates } from "@/lib/division-heads";
 import { SubjectAreaSelect } from "@/components/subject-area-select";
-import type { SubjectArea } from "@/lib/subject-areas";
+import {
+  areaAfterParentChange,
+  inheritedSubjectArea,
+  type SubjectArea,
+} from "@/lib/subject-areas";
 import { holdsAdminLevel } from "@/lib/user-role-label";
 import { ArrowLeft, Pencil, Users, X } from "lucide-react";
 import { toast } from "sonner";
@@ -147,6 +151,8 @@ export default function DivisionDetailPage() {
   const filterSpecId = filters.specializationId;
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState(emptyDivisionForm);
+  // HRP-1281: the area in the field was put there by the form, not picked.
+  const [areaAuto, setAreaAuto] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pendingDowngrade, setPendingDowngrade] = useState<PendingRoleDowngrade[]>([]);
   const [downgradeIndex, setDowngradeIndex] = useState(0);
@@ -335,6 +341,7 @@ export default function DivisionDetailPage() {
 
   function openEditDialog() {
     if (!division) return;
+    setAreaAuto(false);
     setEditForm({
       name: division.name,
       description: division.description || "",
@@ -904,9 +911,10 @@ export default function DivisionDetailPage() {
               <Label>{t("subjectArea")}</Label>
               <SubjectAreaSelect
                 value={editForm.subject_area || null}
-                onChange={(area) =>
-                  setEditForm({ ...editForm, subject_area: area ?? "" })
-                }
+                onChange={(area) => {
+                  setEditForm({ ...editForm, subject_area: area ?? "" });
+                  setAreaAuto(false);
+                }}
                 noneLabel={t("subjectAreaNone")}
                 testId="division-detail-modal-edit-select-subject-area"
               />
@@ -918,7 +926,20 @@ export default function DivisionDetailPage() {
               <Label>{t("parentDivision")}</Label>
               <Select
                 value={editForm.parent_id}
-                onValueChange={(val) => setEditForm({ ...editForm, parent_id: val })}
+                // HRP-1281: a new parent brings its area, when it has one;
+                // one without, and the saved parent, take back what the form
+                // had put in the field.
+                onValueChange={(val) => {
+                  if (val === editForm.parent_id) return;
+                  const area = areaAfterParentChange(
+                    { value: editForm.subject_area, auto: areaAuto },
+                    inheritedSubjectArea(flatDivisions, val),
+                    division.subject_area ?? "",
+                    val === (division.parent_id ?? ""),
+                  );
+                  setEditForm({ ...editForm, parent_id: val, subject_area: area.value });
+                  setAreaAuto(area.auto);
+                }}
               >
                 <SelectTrigger
                   className="w-full"

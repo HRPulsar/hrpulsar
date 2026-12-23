@@ -183,6 +183,7 @@ const MESSAGE_KEY_MAPS: Record<string, string> = {
   "src/lib/types.ts::MATRIX_AI_STATUS_LABEL_KEYS": "recruitment",
   "src/lib/types.ts::CANDIDATE_VACANCY_STATUS_LABEL_KEYS": "recruitment",
   "src/lib/types.ts::REPORT_SECTION_LABEL_KEYS": "recruitment",
+  "src/lib/vacancy-tabs.ts::VACANCY_TAB_KEYS": "recruitment",
   "src/lib/types.ts::REPORT_STATUS_LABEL_KEYS": "recruitment",
   "src/lib/user-role-label.ts::SYSTEM_ROLE_KEYS": "sidebar",
   "src/lib/vacancy-status.ts::VACANCY_STATUS_BADGE_KEYS": "recruitment",

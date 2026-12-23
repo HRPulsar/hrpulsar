@@ -18,11 +18,15 @@ import {
   vacancyToFormValues,
   type VacancyFormValues,
 } from "../../_components/VacancyForm";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 const SKELETON_MIN_MS = 600;
 
 export default function EditVacancyPage() {
   const { id } = useParams<{ id: string }>();
+  // HRP-1322: Save, Cancel and the crumbs return to the card that was
+  // edited, on Overview - the vacancy's default tab is its people now.
+  const overviewHref = `/recruitment/requisitions/${id}?tab=overview`;
   const t = useTranslations("recruitment");
   const tc = useTranslations("common");
   const router = useRouter();
@@ -85,16 +89,7 @@ export default function EditVacancyPage() {
   const isDirty =
     JSON.stringify(form) !== JSON.stringify(initialRef.current);
 
-  useEffect(() => {
-    function handleBeforeUnload(e: BeforeUnloadEvent) {
-      if (isDirty) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    }
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [isDirty]);
+  useUnsavedChangesGuard(isDirty);
 
   async function handleSave() {
     if (!form.title.trim()) {
@@ -117,7 +112,7 @@ export default function EditVacancyPage() {
         headers,
       });
       toast.success(t("vacancyToastUpdated"));
-      router.push(`/recruitment/requisitions/${id}`);
+      router.push(overviewHref);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : t("vacancyUpdateFailed");
@@ -135,7 +130,7 @@ export default function EditVacancyPage() {
     if (isDirty && !window.confirm(t("vacancyLeaveUnsavedConfirm"))) {
       return;
     }
-    router.push(`/recruitment/requisitions/${id}`);
+    router.push(overviewHref);
   }
 
   if (loading) {
@@ -152,7 +147,7 @@ export default function EditVacancyPage() {
         <RecruitmentBreadcrumbs
           segments={[
             { label: t("vacanciesTitle"), href: "/recruitment/requisitions" },
-            { label: vacancy.title, href: `/recruitment/requisitions/${id}` },
+            { label: vacancy.title, href: overviewHref },
             { label: t("actionEdit") },
           ]}
         />
@@ -184,7 +179,7 @@ export default function EditVacancyPage() {
           { label: t("vacanciesTitle"), href: "/recruitment/requisitions" },
           {
             label: vacancy?.title ?? t("actionEdit"),
-            href: `/recruitment/requisitions/${id}`,
+            href: overviewHref,
           },
           { label: t("actionEdit") },
         ]}

@@ -11,14 +11,16 @@ import { formatAiScore } from "@/components/recruitment/vacancy-candidates-table
 
 describe("formatAiScore", () => {
   it("formats the tenant-scale normalized score with one decimal", () => {
-    expect(formatAiScore({ ai_score_normalized: 4.0 })).toBe("4.0");
+    expect(formatAiScore({ ai_score_normalized: 4.0 }, "en")).toBe("4.0");
+    // HRP-1331: in the reader's locale.
+    expect(formatAiScore({ ai_score_normalized: 4.5 }, "ru")).toBe("4,5");
   });
 
   it("returns em-dash when the normalized score is missing", () => {
-    expect(formatAiScore({ ai_score_normalized: null })).toBe("—");
+    expect(formatAiScore({ ai_score_normalized: null }, "en")).toBe("—");
   });
 
   it("treats undefined normalized as missing (legacy rows)", () => {
-    expect(formatAiScore({ ai_score_normalized: undefined })).toBe("—");
+    expect(formatAiScore({ ai_score_normalized: undefined }, "en")).toBe("—");
   });
 });

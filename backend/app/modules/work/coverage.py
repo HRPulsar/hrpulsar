@@ -6,7 +6,9 @@ Pure arithmetic over the annotation, no LLM. Three queries and sets:
 
 * the agent layer - a step is covered by a pack when its whole primitive
   set fits inside the pack's (``step ⊆ pack``); a registered agent of the
-  tenant matches on its effective set ``pack ∪ add − remove`` and is named;
+  tenant is named on a step only where the company put it there (HRP-1325)
+  - one whose effective set ``pack ∪ add − remove`` holds the step is
+  offered, not placed;
 * the human layer - a cascade of two sources per person: ``assessed`` (the
   latest completed assessment reached the passing score of the person's
   grade specialization, or 75 without one) over ``expected`` (the grade
@@ -98,12 +100,14 @@ MIN_STEPS_FOR_SHARES = 4
 AGENCY_RUNS_PER_YEAR = 12
 # W6 (§5.10): the open items are everything unclosed, not only "nobody
 # does this". A step an agent type covers but the tenant has not actually
-# automated - no agent of its own registered, or no skill file written -
-# is work not started, and it belongs on the same list. HRP-1198: so is a
-# step people do where nobody is assigned yet (``unassigned``) - the match
-# found someone, or someone this reader may not see, and the company has
-# not confirmed them. HRP-1280: or any step of people's hours (``stays``)
-# with nobody on it. The process screen lists them under To finish.
+# automated - no bot of its own put on it (HRP-1325), or no skill file
+# written for a bot that does not report its runs yet (HRP-1323) - is work
+# not started, and it belongs on the same list.
+# HRP-1198: so is a step people do where nobody is assigned yet
+# (``unassigned``) - the match found someone, or someone this reader may
+# not see, and the company has not confirmed them. HRP-1280: or any step
+# of people's hours (``stays``) with nobody on it. The process screen lists
+# them under To finish.
 GAP_KINDS = ("no_owner", "not_automated_yet", "unassigned")
 STRONG_VERDICTS = ("strong", "better_than_human")
 # W6 (§5.3): the quality traffic light of a step - how well an agent does
@@ -390,6 +394,12 @@ async def _step_runs(
     return found
 
 
+def reports_nobody(row: Mapping[str, Any]) -> bool:
+    """HRP-1324: code does the step and no bot stands on it - nothing on it
+    reports its runs, so it shows none and is no step that could."""
+    return bool(row["code_does"]) and row["agent"]["agent_id"] is None
+
+
 def runs_of(
     step: WorkStep,
     row: Mapping[str, Any],
@@ -399,8 +409,9 @@ def runs_of(
     """HRP-1295: the ``runs`` of a coverage row; None for a step never
     reported. The plan is the step's own, ``runs_per_year`` for 30 days.
     ``silent`` only on a step AI works on (``ai_step_bot``'s rule): a step
-    moved to people is not its bot's to run."""
-    if reported is None:
+    moved to people is not its bot's to run. HRP-1324: None on a step code
+    does with no bot - the runs of a bot gone from it are no one's there."""
+    if reported is None or reports_nobody(row):
         return None
     by_status = reported["by_status"]
     bots = reported["bots"]
@@ -421,21 +432,49 @@ def runs_of(
     }
 
 
+def needs_instruction(
+    row: Mapping[str, Any], reported: Mapping[str, Any] | None
+) -> bool:
+    """HRP-1323: the step still asks for its bot instruction - an AI step
+    (``ai_step_bot``'s rule) without a ready file, unless the bot that
+    stands on it reported a run of it in the last 30 days: that bot works
+    already, and the file is not what it waits for. With a bot and no
+    report the file is asked for - without it the bot will not start
+    reporting; a report from a bot that does not stand on the step changes
+    nothing. The one rule of ``todo``, the list's count
+    (``summary_of``) and the screen's To finish, which reads this field.
+    HRP-1324: a step code does asks for no instruction - it is a bot's."""
+    if (
+        row["verdict"] != "agent"
+        or row["mode"] not in CANDIDATE_MODES
+        or row["skill_status"] == "ready"
+        or row["code_does"]
+    ):
+        return False
+    bot = row["agent"]["agent_id"]
+    return bot is None or reported is None or bot not in reported["bots"]
+
+
 def fact_of(
     rows: Sequence[Mapping[str, Any]], steps: Sequence[WorkStep]
 ) -> dict[str, Any] | None:
-    """HRP-1295: ``hours.fact_30d`` - of the AI steps (an AI role takes the
-    step and its mode lets it produce the work, as ``bundle.agent_groups``),
-    the hours their reports of 30 days took off people against the plan of
-    the same steps. A step's share is the lane's: all of it where AI does
-    it, less the checker's part where AI drafts. ``escalated`` left the
-    hours with people and ``failed`` did nothing, so neither frees any. A
-    step without ``hours_per_run`` reports but frees nothing. None while no
-    AI step reported in 30 days."""
+    """HRP-1295: ``hours.fact_30d`` - of the steps a bot or code works on
+    (an AI role takes the step and its mode lets it produce the work;
+    HRP-1324: a step code does too, unlike ``bundle.agent_groups``, but not
+    one with no bot to report, ``reports_nobody``), the hours their reports
+    of 30 days took off people against the plan of the same steps. A step's
+    share is the lane's: all of it where AI does it, less the checker's part
+    where AI drafts. ``escalated`` left the hours with people and ``failed``
+    did nothing, so neither frees any. A step without ``hours_per_run``
+    reports but frees nothing. None while none of these steps reported in
+    30 days."""
     ai = [
         (r, s)
         for r, s in zip(rows, steps, strict=True)
-        if r["verdict"] == "agent" and r["mode"] in CANDIDATE_MODES
+        if r["verdict"] == "agent"
+        and r["mode"] in CANDIDATE_MODES
+        # HRP-1324: a step nobody on it can report for is not counted.
+        and not reports_nobody(r)
     ]
     reporting = [(r, s) for r, s in ai if r["runs"] and r["runs"]["count_30d"]]
     if not reporting:
@@ -489,6 +528,7 @@ async def _agent_layer(
             "name": a["name"],
             "pack_id": a["pack_id"],
             "pack_code": a["pack_code"],
+            "category": a["category"],
             "codes": set(a["effective_primitive_codes"]),
             "reporting": a["run_key"] is not None,
         }
@@ -856,51 +896,24 @@ async def _schedule_mapping(
 # --- Matching ---------------------------------------------------------------
 
 
-def _match_role(
-    codes: set[str], packs, agents, manual_pack_id: uuid.UUID | None = None
-) -> dict[str, Any] | None:
-    # Several agents of the registry may cover the step: the same one has
-    # to win every read, or the coverage tab renames the owner of a step
-    # between two refreshes. By name, as the registry is listed; the id
-    # settles a collation tie.
-    def first(found):
-        return min(found, key=lambda a: (a["name"], str(a["id"])), default=None)
+def step_role(
+    codes: set[str], packs, manual_pack_id: uuid.UUID | None = None
+) -> tuple[dict[str, Any] | None, bool]:
+    """The step's AI role - a pack, or None when no role takes the step -
+    and whether the company named it. The one rule of the role, for the
+    coverage row, for the bot a PATCH puts on the step
+    (``service._role_after``) and for the pack its instruction is written
+    for (``service.start_step_skill``): the pack the company named
+    (HRP-863 - the codes are not asked), else the first pack, in the
+    catalog's order, that holds every code of the step.
 
+    HRP-1325: never the bot's word. A bot on the step does not move its
+    role, so taking the bot off leaves the role as it was, and what a bot
+    of the role can or cannot do itself changes nothing."""
     named = manual_pack(manual_pack_id, packs)
     if named is not None:
-        # HRP-863: the company named the agent type, so the codes are not
-        # asked - the row reads as matched by this pack, with the tenant's
-        # own agent of it when one is registered.
-        agent = first([a for a in agents if a["pack_id"] == named["id"]])
-        return {
-            "pack_id": named["id"],
-            "pack_code": named["code"],
-            "pack_manual": True,
-            "agent_id": agent["id"] if agent else None,
-            "agent_name": agent["name"] if agent else None,
-            "agent_manual": False,
-        }
-    agent = first([a for a in agents if codes <= a["codes"]])
-    if agent:
-        return {
-            "pack_id": agent["pack_id"],
-            "pack_code": agent["pack_code"],
-            "pack_manual": False,
-            "agent_id": agent["id"],
-            "agent_name": agent["name"],
-            "agent_manual": False,
-        }
-    for pack in packs:
-        if codes <= pack["codes"]:
-            return {
-                "pack_id": pack["id"],
-                "pack_code": pack["code"],
-                "pack_manual": False,
-                "agent_id": None,
-                "agent_name": None,
-                "agent_manual": False,
-            }
-    return None
+        return named, True
+    return next((p for p in packs if codes <= p["codes"]), None), False
 
 
 def _match_agent(
@@ -910,48 +923,79 @@ def _match_agent(
     manual_pack_id: uuid.UUID | None = None,
     manual_agent_id: uuid.UUID | None = None,
 ) -> dict[str, Any] | None:
-    """The step's AI role and bot. HRP-1291: the bot the company put on the
-    step takes the role's place while it is active (``agents`` holds the
-    active ones) and of the role the step has - it never changes the role,
-    so the instruction and the hours stay the role's; ``agent_manual`` says
-    it did."""
-    row = _match_role(codes, packs, agents, manual_pack_id)
-    bot = next((a for a in agents if a["id"] == manual_agent_id), None)
-    if (
-        row is not None
-        and bot is not None
-        and bot["pack_id"] is not None
-        and bot["pack_id"] == row["pack_id"]
-    ):
-        return {
-            **row,
-            "agent_id": bot["id"],
-            "agent_name": bot["name"],
-            "agent_manual": True,
-        }
-    return row
+    """The step's AI role (``step_role``) and bot; None when no role takes
+    the step.
+
+    HRP-1325: the bot is the one the company put on the step
+    (``manual_agent_id``, HRP-1291) and nobody else - a bot that merely
+    fits is offered (``_fitting``), never placed: the first by name used to
+    be, and a code most roles share handed the step to a stranger's bot.
+    It stands while it is active (``agents`` holds the active ones) and of
+    the step's role - by its role, not by its own capabilities: a bot of
+    the role that lost a code of the step still stands. A bot of another
+    role is put on a step together with its role (``manual_pack_id``)."""
+    pack, named = step_role(codes, packs, manual_pack_id)
+    if pack is None:
+        return None
+    bot = next(
+        (
+            a
+            for a in agents
+            if a["id"] == manual_agent_id and a["pack_id"] == pack["id"]
+        ),
+        None,
+    )
+    return {
+        "pack_id": pack["id"],
+        "pack_code": pack["code"],
+        "pack_manual": named,
+        "agent_id": bot["id"] if bot else None,
+        "agent_name": bot["name"] if bot else None,
+        "agent_manual": bot is not None,
+        # HRP-1324: what the bot is - code is not called AI on the screen.
+        "agent_category": bot["category"] if bot else None,
+    }
+
+
+def _fitting(
+    codes: set[str], packs, agents, manual_pack_id: uuid.UUID | None = None
+) -> list[uuid.UUID]:
+    """HRP-1325: the company's bots that could be put on the step, as ids of
+    ``bots`` in the registry's order by name - every bot of the step's role
+    (it stands by its role, whatever it can do itself) and, while the
+    company named no role, every bot whose capabilities hold the step's
+    codes: put on the step, it brings its role. A bot with no AI role, or
+    of one switched off, is left out - it cannot stand on a step, and the
+    PATCH refuses it (``service._ensure_step_bot``, ``manual_pack``)."""
+    pack, named = step_role(codes, packs, manual_pack_id)
+    live = {p["id"] for p in packs}
+    return [
+        a["id"]
+        for a in agents
+        if a["pack_id"] in live
+        and (
+            (pack is not None and a["pack_id"] == pack["id"])
+            or (not named and codes <= a["codes"])
+        )
+    ]
 
 
 def _agent_of(
-    step: WorkStep,
-    primitives: Sequence[Primitive],
-    packs,
-    agents,
-    *,
-    manual_agent: bool = True,
+    step: WorkStep, primitives: Sequence[Primitive], packs, agents
 ) -> dict[str, Any] | None:
-    """The ``agent`` of a step with a cognitive code. The named pack and the
-    named bot only count in a mode where an agent produces the work: on a
-    blocked step they would take the row out of the open items while its
-    hours stay with people - covered by nobody. HRP-1295: ``reporting`` -
-    the bot of the row has an active run report key."""
+    """The ``agent`` of a step with a cognitive code (``_match_agent``).
+    The named pack and the step's bot only count in a mode where an agent
+    produces the work: on a blocked step they would take the row out of
+    the open items while its hours stay with people - covered by nobody.
+    HRP-1295: ``reporting`` - the bot of the row has an active run report
+    key."""
     candidate = effective_mode(step, primitives) in CANDIDATE_MODES
     row = _match_agent(
         {p.code for p in primitives},
         packs,
         agents,
         step.manual_pack_id if candidate else None,
-        step.manual_agent_id if candidate and manual_agent else None,
+        step.manual_agent_id if candidate else None,
     )
     if row is None:
         return None
@@ -962,21 +1006,15 @@ def _agent_of(
 
 
 async def step_agent(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    step: WorkStep,
-    *,
-    manual_agent: bool = True,
+    db: AsyncSession, tenant_id: uuid.UUID, step: WorkStep
 ) -> dict[str, Any] | None:
     """The ``agent`` of one step, as ``compute`` reads it; None for a step
-    with no cognitive code or no AI role. ``manual_agent=False`` leaves the
-    step's own bot out - the role's bot, for checking a bot against the
-    role."""
+    with no cognitive code or no AI role."""
     primitives = await _step_primitives(db, step.id)
     if not any(count_toward_coverage(p) for p in primitives):
         return None
     packs, agents = await _agent_layer(db, tenant_id)
-    return _agent_of(step, primitives, packs, agents, manual_agent=manual_agent)
+    return _agent_of(step, primitives, packs, agents)
 
 
 async def _step_primitives(db: AsyncSession, step_id: uuid.UUID) -> list[Primitive]:
@@ -998,8 +1036,9 @@ async def ai_step_bot(
 ) -> dict[str, Any] | None:
     """HRP-1295: the ``agent`` of a step AI works on - verdict ``agent`` (an
     AI role takes it and nobody was named to do it) in a mode an agent
-    produces work in, the rule of ``bundle.agent_groups``; None for any
-    other step, one moved to people included."""
+    produces work in; None for any other step, one moved to people
+    included. HRP-1324: a step code does is one - its code bot reports its
+    runs like any bot - though ``bundle.agent_groups`` leaves it out."""
     primitives = await _step_primitives(db, step.id)
     # As ``step_agent``: no capability coverage counts, no AI step - not
     # left to ``effective_mode`` ignoring the stored overrides of such a step.
@@ -1498,6 +1537,16 @@ async def compute(
             # the company named this one - not a skill of this agent type.
             # Kept, not deleted: naming the old pack back makes it ready again.
             skill = "none"
+        # HRP-1324: code does an AI step the company marked so, or one its
+        # code bot stands on - not a model, so no bot instruction and no bot
+        # to put on it; the role still says what kind of work. The code's
+        # name is a label only.
+        code_does = (
+            agent is not None
+            and verdict == "agent"
+            and mode in CANDIDATE_MODES
+            and (step.by_code or agent["agent_category"] == "code")
+        )
         result_rows.append(
             {
                 "step_id": step.id,
@@ -1518,6 +1567,17 @@ async def compute(
                 "quality": step_quality(primitives),
                 "verdict": verdict,
                 "agent": agent,
+                # HRP-1325: offered where a bot would do the work and none
+                # stands - not on a step people are named to do.
+                "fitting_bot_ids": (
+                    _fitting(codes, packs, agents, step.manual_pack_id)
+                    if cognitive
+                    and mode in CANDIDATE_MODES
+                    and not executors
+                    and not (agent and agent["agent_id"])
+                    and not code_does
+                    else []
+                ),
                 "human": human,
                 "human_backup": verdict == "agent" and bool(matches),
                 "candidates": matches,
@@ -1550,6 +1610,9 @@ async def compute(
                 "hours_per_year": step_hours(step),
                 "skill_status": skill,
                 "tentative": step.state != "accepted" or step.id in unsure,
+                "by_code": step.by_code,
+                "code_name": step.code_name,
+                "code_does": code_does,
             }
         )
 
@@ -1562,6 +1625,7 @@ async def compute(
     reported = await _step_runs(db, tenant_id, [s.id for s, _ in steps], now)
     for r, (step, _primitives) in zip(result_rows, steps, strict=True):
         r["runs"] = runs_of(step, r, reported.get(step.id), now)
+        r["needs_instruction"] = needs_instruction(r, reported.get(step.id))
 
     # HRP-913: a candidate's load, in two parts - the steps the company
     # assigned to them in every process not archived, and the steps of this
@@ -1607,13 +1671,14 @@ async def compute(
     # step whose mode lets an agent have it at all. A step the mode keeps with
     # a person counts in ``stays``, and counting its hours here as well made
     # the card read "120 of 156 already automated" next to 44 that stay.
+    # HRP-1324: code does a step today with or without a bot of its own.
     automated = sum(
         (
             r["hours_per_year"]
             for r in estimated
             if r["mode"] in CANDIDATE_MODES
             and r["verdict"] == "agent"
-            and r["agent"]["agent_id"] is not None
+            and (r["agent"]["agent_id"] is not None or r["code_does"])
         ),
         0.0,
     )
@@ -1690,7 +1755,12 @@ async def compute(
         # them - for every reader of the process, as the registry itself is
         # for the managers of the section only.
         "bots": [
-            {"agent_id": a["id"], "name": a["name"], "pack_id": a["pack_id"]}
+            {
+                "agent_id": a["id"],
+                "name": a["name"],
+                "pack_id": a["pack_id"],
+                "pack_code": a["pack_code"],
+            }
             for a in agents
             if a["pack_id"] is not None
         ],
@@ -1739,16 +1809,19 @@ def summary_of(result: dict[str, Any]) -> dict[str, Any]:
     roles that wait for a bot (none on a demo, HRP-1201). A step put in an
     AI lane by hand that no AI role matches yet waits for a role, not for
     people: one bot each - on a demo, for people. The frontend's
-    ``process-lanes.ts::toFinish`` is the same rule; change both."""
+    ``process-lanes.ts::toFinish`` is the same rule; change both - but for
+    the instructions, which it reads off the row (``needs_instruction``,
+    HRP-1323)."""
     hours, shares, rows = result["hours"], result["shares"], result["steps"]
-    candidates = set(result["candidate_step_ids"])
-    # The AI roles of the steps an agent produces work on, no bot named yet.
+    # The AI roles of the steps an agent produces work on, no bot named yet -
+    # code needs none (HRP-1324).
     waiting = {
         r["agent"]["pack_id"]
         for r in rows
         if r["verdict"] == "agent"
         and r["mode"] in CANDIDATE_MODES
         and r["agent"]["agent_id"] is None
+        and not r["code_does"]
     }
     # On a demo nobody waits on a bot (HRP-1201): such a step stays with
     # people, whose open item it already is (``todo``).
@@ -1783,13 +1856,7 @@ def summary_of(result: dict[str, Any]) -> dict[str, Any]:
             "bots": (
                 len(waiting) + len(awaiting_role) if result["agent_required"] else 0
             ),
-            # A step the company gave to a person needs no bot instruction.
-            "instructions": sum(
-                r["verdict"] == "agent"
-                and r["step_id"] in candidates
-                and r["skill_status"] != "ready"
-                for r in rows
-            ),
+            "instructions": sum(r["needs_instruction"] for r in rows),
         },
     }
 
@@ -1963,11 +2030,12 @@ def gap_kind(row: dict[str, Any], *, agent_required: bool = True) -> str | None:
     """Which open item a coverage row is, or None when it is none (§5.10).
     ``agent_required=False`` (the demo sandbox, HRP-1201) closes an agent's
     step on its skill file alone: a visitor has no agent of their own to
-    register, and the step must not wait on one. HRP-1198: a step people do
-    stays until the company names who does it - a match is not an
-    assignment. HRP-1280: so does every step whose hours are people's (the
-    ``stays`` bucket) - out of scope, or kept with people by its mode while
-    an AI role still matches it."""
+    register, and the step must not wait on one. HRP-1323: nor does a step
+    wait on a file its bot works without (``needs_instruction``). HRP-1198:
+    a step people do stays until the company names who does it - a match
+    is not an assignment. HRP-1280: so does every step whose hours are
+    people's (the ``stays`` bucket) - out of scope, or kept with people by
+    its mode while an AI role still matches it."""
     if row["verdict"] == "gap":
         return "no_owner"
     if not row["executors"] and (
@@ -1982,8 +2050,13 @@ def gap_kind(row: dict[str, Any], *, agent_required: bool = True) -> str | None:
         row["verdict"] == "agent"
         and row["mode"] in CANDIDATE_MODES
         and (
-            (agent_required and row["agent"]["agent_id"] is None)
-            or row["skill_status"] != "ready"
+            # HRP-1324: a step code does waits on no bot.
+            (
+                agent_required
+                and row["agent"]["agent_id"] is None
+                and not row["code_does"]
+            )
+            or row["needs_instruction"]
         )
     ):
         return "not_automated_yet"

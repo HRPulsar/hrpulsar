@@ -84,6 +84,23 @@ export default function AssessmentCanvasPage() {
   const pendingCandidatesParam = useRef<string | null>(
     searchParams.get("candidates"),
   );
+  // HRP-1322: Back returns where the canvas was opened. A candidate's
+  // divergence chip names that candidate: from the candidate page's rail
+  // (``back=candidate``) Back is that candidate's page in this vacancy -
+  // built from the matrix's own candidate, never a URL off the query -
+  // from the vacancy's people it is the people. Otherwise it is the canvas
+  // of the Assessments tab.
+  const candidatesParam = searchParams.get("candidates");
+  const backCandidateId =
+    searchParams.get("back") === "candidate"
+      ? data?.candidates.find((c) => c.candidate_vacancy_id === candidatesParam)
+          ?.candidate_id
+      : undefined;
+  const backHref = backCandidateId
+    ? `/recruitment/candidates/${backCandidateId}?vacancyId=${id}`
+    : candidatesParam
+      ? `/recruitment/requisitions/${id}`
+      : `/recruitment/requisitions/${id}?tab=assessments`;
   const [hideUnscored, setHideUnscored] = useState(false);
 
   const [selected, setSelected] = useState<SelectedCell | null>(null);
@@ -380,10 +397,7 @@ export default function AssessmentCanvasPage() {
             variant="ghost"
             size="sm"
             render={
-              <Link
-                href={`/recruitment/requisitions/${id}`}
-                data-testid="canvas-back-link"
-              >
+              <Link href={backHref} data-testid="canvas-back-link">
                 <ArrowLeft className="mr-1 size-4" />
                 {tc("back")}
               </Link>

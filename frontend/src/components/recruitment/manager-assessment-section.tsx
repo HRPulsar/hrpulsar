@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { api } from "@/lib/api";
 import {
   labelForRound,
@@ -265,6 +266,7 @@ export function ManagerAssessmentSection({
   const [loadingRounds, setLoadingRounds] = useState(false);
   const { user } = useAuth();
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   // HRP-629: below `manage` the manager reads the rounds and fills in only
   // their own sheet - the one they hold as an evaluator on the round. Making,
   // closing and staffing rounds and inviting outsiders is `manage`. The UI
@@ -391,8 +393,19 @@ export function ManagerAssessmentSection({
   const readsWholeRound = !sheet && (roundClosed || !isEvaluator);
 
   // ── Load rounds for the active CV ────────────────────────────────────
+  // HRP-1322: the last read wins. A round created here is followed by a
+  // read sent after its POST (``createRound``), so a snapshot that left
+  // before it, landing late, can neither drop the new round nor stand in
+  // for the rounds and evaluators it did not see. ``roundsCv`` is whose
+  // rounds the last read asked for, ``shownCv`` whose rounds are on
+  // screen (null: none).
+  const roundsSeq = useRef(0);
+  const roundsCv = useRef<string | null>(null);
+  const shownCv = useRef<string | null>(null);
   const loadRounds = useCallback(
     async (cvId: string) => {
+      const seq = ++roundsSeq.current;
+      roundsCv.current = cvId;
       setLoadingRounds(true);
       try {
         const rows = sortRounds(
@@ -400,6 +413,8 @@ export function ManagerAssessmentSection({
             `/v1/candidate-vacancies/${cvId}/assessment-rounds`,
           ),
         );
+        if (seq !== roundsSeq.current) return;
+        shownCv.current = cvId;
         setRounds(rows);
         const deepLink = pendingDeepLinkRound.current;
         // HRP-373 REDO: the current tab is read from the ref, not from a
@@ -425,17 +440,27 @@ export function ManagerAssessmentSection({
           selectRound(fallback.id);
         }
       } catch {
+        if (seq !== roundsSeq.current) return;
+        if (shownCv.current === cvId) {
+          // HRP-1322: a re-read of the rounds already on screen failed
+          // (after a round was created, an evaluator added): they stay, as
+          // does the tab. The reset below is for a vacancy being left.
+          toast.error(t("managerAssessmentRoundsRefreshFailed"));
+          return;
+        }
         // The failure path needs the same reset as the empty one: keeping
         // the previous vacancy's round selected leaves its sheet on screen
         // and points every autosave at a round on the vacancy the recruiter
         // has already left (HRP-550 review).
+        shownCv.current = null;
         setRounds([]);
         selectRound(null);
       } finally {
-        setLoadingRounds(false);
+        // A dropped answer leaves the spinner to the read that outran it.
+        if (seq === roundsSeq.current) setLoadingRounds(false);
       }
     },
-    [selectRound],
+    [selectRound, t],
   );
 
   useEffect(() => {
@@ -610,17 +635,36 @@ export function ManagerAssessmentSection({
   }, [aggregate]);
 
   async function createRound(type: RoundType) {
-    if (!activeCvId) return;
+    const cvId = activeCvId;
+    if (!cvId) return;
     try {
       const r = await api.post<RoundDto>(
-        `/v1/candidate-vacancies/${activeCvId}/assessment-rounds`,
+        `/v1/candidate-vacancies/${cvId}/assessment-rounds`,
         { type },
       );
-      // HRP-372: a round created now must slot into its place in the strip
-      // (a late Pre-interview belongs first), not append to the end.
-      setRounds((prev) => sortRounds([...prev, r]));
-      selectRound(r.id);
       onRoundsChanged?.();
+      // HRP-1322: the vacancy select moved while the POST was out - the
+      // read of the vacancy now selected decides what is on screen, and
+      // nothing of this answer goes onto another candidacy's rounds.
+      if (roundsCv.current !== cvId) return;
+      if (shownCv.current === cvId) {
+        // HRP-372: with this candidacy's rounds on screen, the round slots
+        // into its place in the strip at once (a late Pre-interview belongs
+        // first), not appended to the end, and never twice.
+        setRounds((prev) =>
+          sortRounds([...prev.filter((x) => x.id !== r.id), r]),
+        );
+        selectRound(r.id);
+      } else {
+        // Nothing of this candidacy on screen yet (its first read is out
+        // or failed, or the select came back to it): the read below brings
+        // the round with the rest, and opens it.
+        pendingDeepLinkRound.current = r.id;
+      }
+      // Then read again, after the POST so with the round. It is the last
+      // read and wins over one that left before - which holds neither the
+      // round nor, say, an evaluator added meanwhile.
+      void loadRounds(cvId);
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -1113,9 +1157,7 @@ export function ManagerAssessmentSection({
                   >
                     {t("managerAssessmentAverageScore", {
                       score:
-                        aggregate?.average != null
-                          ? aggregate.average.toFixed(1)
-                          : "—",
+                        formatScore(aggregate?.average, locale),
                     })}
                     {aggregate?.average_weight != null && (
                       <span

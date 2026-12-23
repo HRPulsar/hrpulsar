@@ -27,6 +27,7 @@ import {
 import { toast } from "sonner";
 import { formatDate } from "@/lib/date-format";
 import { getAvailableLocales, getDefaultLocale, localeLabel } from "@/lib/locale";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 /** Sentinel select value for "no personal choice" — sent as null so the
  * backend falls back to the tenant/deployment default. */
@@ -93,6 +94,15 @@ export default function ProfilePage() {
     confirm_password: "",
   });
   const [passwordSaving, setPasswordSaving] = useState(false);
+  // HRP-1357: a language change remounts the page; a typed new password
+  // and unsaved profile edits are asked about first. The current password
+  // is left out: password managers autofill it without the user typing.
+  useUnsavedChangesGuard(
+    Boolean(passwordForm.new_password || passwordForm.confirm_password) ||
+      profileForm.first_name !== (user?.first_name || "") ||
+      profileForm.last_name !== (user?.last_name || "") ||
+      profileForm.language !== (user?.language || DEFAULT_LANGUAGE),
+  );
 
   async function handleProfileUpdate() {
     setProfileSaving(true);

@@ -28,6 +28,7 @@ from app.modules.recruitment.common import (
     candidate_display_name,
     ensure_vacancy_unlocked,
     normalize_competence_id,
+    stage_display_name,
 )
 from app.modules.recruitment.models import (
     AIAnalysisRun,
@@ -54,6 +55,7 @@ from app.modules.recruitment.schemas import (
 from app.modules.recruitment.scope import refuse_fenced_assignees
 from app.modules.recruitment.score_normalization import (
     compute_normalized_ai_score,
+    gap_reaches,
     match_percent,
     scale_percent,
     weighted_levels,
@@ -759,7 +761,7 @@ async def list_assessment_history(
             new = payload.get("new_score")
             if old is None or new is None:
                 continue
-            if abs(float(new) - float(old)) < threshold:
+            if not gap_reaches(new, old, threshold):
                 continue
         filtered.append(row)
 
@@ -1977,7 +1979,23 @@ async def get_assessment_matrix(
     transcript came from an interview linked to that round. A candidate
     who never had the round reads as dashes across the row.
     """
+    matrix, _ = await _assessment_matrix_and_scale(
+        db, tenant_id, vacancy_id, round_filter=round_filter, only_cv_ids=only_cv_ids
+    )
+    return matrix
 
+
+async def _assessment_matrix_and_scale(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    vacancy_id: uuid.UUID,
+    *,
+    round_filter: str = "latest",
+    only_cv_ids: list[uuid.UUID] | None = None,
+) -> tuple[dict, _MatrixScale]:
+    """:func:`get_assessment_matrix` and the scale it was read on. The
+    candidates list puts the queue status on the scale's weighted levels,
+    which stay out of the public answer (HRP-1322)."""
     # Local imports avoid a circular dependency with settings_service
     # (which itself reads no service.py symbols).
     from app.modules.recruitment import settings_service
@@ -2024,6 +2042,7 @@ async def get_assessment_matrix(
         return {
             "vacancy_id": vacancy_id,
             "divergence_threshold": threshold,
+            "min_score": min_score,
             "max_score": max_score,
             "scale_name": scale_name,
             "round_slots": [],
@@ -2043,7 +2062,7 @@ async def get_assessment_matrix(
                 is not None
             ],
             "candidates": [],
-        }
+        }, matrix_scale
 
     cv_ids = [cv.id for cv in cvs]
 
@@ -2400,7 +2419,7 @@ async def get_assessment_matrix(
 
             divergence = False
             if manager_score is not None and ai_score is not None:
-                divergence = abs(manager_score - ai_score) >= threshold
+                divergence = gap_reaches(manager_score, ai_score, threshold)
                 if divergence:
                     divergence_count += 1
 
@@ -2441,7 +2460,11 @@ async def get_assessment_matrix(
                 "stage_id": cv.stage_id,
                 # HRP-361: ``CandidateVacancy.stage`` is lazy="selectin",
                 # already loaded with the CV rows above.
-                "stage_name": cv.stage.name if cv.stage else None,
+                "stage_name": (
+                    stage_display_name(cv.stage.code, cv.stage.name)
+                    if cv.stage
+                    else None
+                ),
                 "manager_percent": manager_percent,
                 "ai_percent": ai_percent,
                 "divergence_count": divergence_count,
@@ -2455,6 +2478,9 @@ async def get_assessment_matrix(
     return {
         "vacancy_id": vacancy_id,
         "divergence_threshold": threshold,
+        # HRP-1322: the floor of the vacancy scale, so a caller can put the
+        # overall AI score on it the way the cells are (``_ai_score_on_scale``).
+        "min_score": min_score,
         "max_score": max_score,
         "scale_name": scale_name,
         "total_competences": total_competences,
@@ -2464,7 +2490,7 @@ async def get_assessment_matrix(
         "round": normalized_round,
         "competences": competences_payload,
         "candidates": candidates_payload,
-    }
+    }, matrix_scale
 
 
 async def get_assessment_matrix_cell_detail(

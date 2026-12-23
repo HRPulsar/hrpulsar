@@ -6,7 +6,7 @@
 // list ranked by how much of the step each one holds, and saved together;
 // the checker stays one person, saved on the click.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
@@ -57,6 +57,7 @@ export function AssignPersonDialog({
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
   const many = field === "executor_employee_ids";
+  const popupRef = useRef<HTMLDivElement>(null);
   const [people, setPeople] = useState<Person[] | null>(null);
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
@@ -132,7 +133,16 @@ export function AssignPersonDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg" data-testid="coverage-modal-assign" data-field={field}>
+      <DialogContent
+        className="sm:max-w-lg"
+        // HRP-1255: open with the window focused, not the search box - a
+        // focused field drops the browser's list of saved emails over the
+        // people. Tab still reaches the field first.
+        ref={popupRef}
+        initialFocus={popupRef}
+        data-testid="coverage-modal-assign"
+        data-field={field}
+      >
         <DialogHeader>
           <DialogTitle>{many ? t("assignExecutorTitle") : t("assignAccountableTitle")}</DialogTitle>
           <DialogDescription>{t(many ? "assignExecutorsText" : "assignText")}</DialogDescription>
@@ -141,6 +151,9 @@ export function AssignPersonDialog({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={t("assignSearchPlaceholder")}
+          // HRP-1255: a search over the list below, not a field to fill -
+          // the browser's saved emails have no place over the people.
+          autoComplete="off"
           data-testid="coverage-modal-assign-search"
         />
         <PeopleSelectList

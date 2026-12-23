@@ -51,7 +51,11 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { useAuth } from "@/context/auth-context";
 import { headCandidates } from "@/lib/division-heads";
 import { SubjectAreaSelect } from "@/components/subject-area-select";
-import type { SubjectArea } from "@/lib/subject-areas";
+import {
+  areaAfterParentChange,
+  inheritedSubjectArea,
+  type SubjectArea,
+} from "@/lib/subject-areas";
 import { toast } from "sonner";
 import Link from "next/link";
 import { MoreHorizontal, Pencil, Plus, Trash2, Upload } from "lucide-react";
@@ -271,6 +275,8 @@ export default function CompanyPage() {
   const [tenantError, setTenantError] = useState<FormErrorState>(EMPTY_FORM_ERROR);
   const [divForm, setDivForm] = useState(emptyDivisionForm);
   const [editingDivId, setEditingDivId] = useState<string | null>(null);
+  // HRP-1281: the area in the field was put there by the form, not picked.
+  const [areaAuto, setAreaAuto] = useState(false);
   // Snapshot of the names attached to the division being edited; lets
   // the Manager/Deputy <Select> show a readable label even when the
   // picker list hasn't loaded the corresponding employee yet (HRP-59).
@@ -355,11 +361,14 @@ export default function CompanyPage() {
 
   // Division create
   function openCreateDivision(parentId?: string) {
+    // HRP-1281: a child starts under its parent's area; top level has none.
+    const parentArea = inheritedSubjectArea(flatDivisions, parentId);
+    setAreaAuto(parentArea !== null);
     setDivDialogMode("create");
     setDivForm({
       name: "",
       description: "",
-      subject_area: "",
+      subject_area: parentArea ?? "",
       parent_id: parentId || "",
       manager_id: "",
       deputy_manager_id: "",
@@ -372,6 +381,7 @@ export default function CompanyPage() {
   }
 
   function openEditDivision(d: Division) {
+    setAreaAuto(false);
     setDivDialogMode("edit");
     setDivForm({
       name: d.name,
@@ -667,9 +677,10 @@ export default function CompanyPage() {
               <Label>{t("subjectArea")}</Label>
               <SubjectAreaSelect
                 value={divForm.subject_area || null}
-                onChange={(area) =>
-                  setDivForm({ ...divForm, subject_area: area ?? "" })
-                }
+                onChange={(area) => {
+                  setDivForm({ ...divForm, subject_area: area ?? "" });
+                  setAreaAuto(false);
+                }}
                 noneLabel={t("subjectAreaNone")}
                 testId="company-modal-division-select-subject-area"
               />
@@ -681,9 +692,21 @@ export default function CompanyPage() {
               <Label>{t("parentDivision")}</Label>
               <Select
                 value={divForm.parent_id}
-                onValueChange={(val) =>
-                  setDivForm({ ...divForm, parent_id: val })
-                }
+                // HRP-1281: a new parent brings its area, when it has one;
+                // one without takes back what the form had put in the field.
+                onValueChange={(val) => {
+                  if (val === divForm.parent_id) return;
+                  // Undefined in the create window: nothing is saved yet.
+                  const saved = flatDivisions.find((d) => d.id === editingDivId);
+                  const area = areaAfterParentChange(
+                    { value: divForm.subject_area, auto: areaAuto },
+                    inheritedSubjectArea(flatDivisions, val),
+                    saved?.subject_area ?? "",
+                    Boolean(saved) && val === (saved?.parent_id ?? ""),
+                  );
+                  setDivForm({ ...divForm, parent_id: val, subject_area: area.value });
+                  setAreaAuto(area.auto);
+                }}
               >
                 <SelectTrigger className="w-full" data-testid="company-modal-division-select-parent">
                   <SelectValue placeholder={t("noneTopLevel")}>

@@ -11,7 +11,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LoadErrorState } from "@/components/load-error-state";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -31,7 +30,8 @@ import { Hint } from "@/components/ui/hint";
 import { Pagination } from "@/components/pagination";
 import { usePermissions } from "@/hooks/use-permissions";
 import { RecruitmentBreadcrumbs, RecruitmentTabs } from "@/components/recruitment";
-import { Briefcase, Plus, Search, X } from "lucide-react";
+import { RecruitmentSearch } from "@/components/recruitment/recruitment-search";
+import { Briefcase, Plus, X } from "lucide-react";
 import { VacancyActionsMenu } from "./_components/VacancyActionsMenu";
 import {
   VACANCY_STATUS_COLORS,
@@ -53,7 +53,6 @@ export default function VacancyListPage() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   // HRP-417: archived vacancies stay out of the list until asked for.
   const [showArchived, setShowArchived] = useState(false);
@@ -101,27 +100,18 @@ export default function VacancyListPage() {
   }
 
   function clearFilters() {
-    setSearchQuery("");
     setFilterStatus("");
     setShowArchived(false);
     setPage(1);
   }
 
-  const hasFilters = searchQuery || filterStatus || showArchived;
-
-  const filtered = searchQuery
-    ? vacancies.filter(
-        (v) =>
-          v.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (v.position_title || "").toLowerCase().includes(searchQuery.toLowerCase()),
-      )
-    : vacancies;
+  const hasFilters = filterStatus || showArchived;
 
   // HRP-290 follow-up: the status/archived filter is applied server-side, so
   // the server `total` already respects it and covers all pages — the header
-  // must show it, not the loaded page's length. Only the search box filters
-  // the loaded page client-side; count `filtered` just in that case.
-  const displayCount = searchQuery ? filtered.length : total;
+  // shows it, not the loaded page's length. HRP-1322: the search is its own
+  // request over every vacancy and candidate, so it filters nothing here.
+  const displayCount = total;
 
   if (loading) {
     return (
@@ -168,15 +158,10 @@ export default function VacancyListPage() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-48">
-          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            data-testid="recruitment-vacancy-input-search"
-            placeholder={t("vacancySearchPlaceholder")}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-8"
-          />
+        {/* Wide enough for the placeholder in every locale - from the
+            small breakpoint up; on a phone it takes the row as it is. */}
+        <div className="flex-1 sm:min-w-80">
+          <RecruitmentSearch />
         </div>
         <Select value={filterStatus} onValueChange={(val) => applyFilter(val)}>
           <SelectTrigger
@@ -232,7 +217,7 @@ export default function VacancyListPage() {
             void loadVacancies();
           }}
         />
-      ) : filtered.length === 0 ? (
+      ) : vacancies.length === 0 ? (
         <div
           data-testid="recruitment-vacancy-empty"
           className="rounded-lg border border-dashed p-12 text-center text-muted-foreground"
@@ -251,22 +236,26 @@ export default function VacancyListPage() {
         </div>
       ) : (
         <>
-          <div className="rounded-lg border">
+          {/* HRP-1331: fits its box from 768 px up. Measured minimum in ru,
+              the widest: 816 px with every column, 719 without Created, 588
+              without Division too - so Created goes below 840 px of box and
+              Division below 740 (a 768 px screen). */}
+          <div className="@container rounded-lg border">
             <Table data-testid="recruitment-vacancy-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t("columnTitle")}</TableHead>
                   <TableHead>{t("columnPosition")}</TableHead>
-                  <TableHead>{t("columnDivision")}</TableHead>
+                  <TableHead className="@max-[740px]:hidden">{t("columnDivision")}</TableHead>
                   <TableHead>{t("columnStatus")}</TableHead>
                   <TableHead>{t("candidatesTitle")}</TableHead>
                   <TableHead>{t("columnOwner")}</TableHead>
-                  <TableHead>{t("columnCreated")}</TableHead>
+                  <TableHead className="@max-[840px]:hidden">{t("columnCreated")}</TableHead>
                   <TableHead className="w-12 text-right"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((vacancy) => {
+                {vacancies.map((vacancy) => {
                   const isArchived = !!vacancy.archived_at;
                   // HRP-836: the close resolution rides next to the status.
                   const resolution =
@@ -279,7 +268,10 @@ export default function VacancyListPage() {
                       data-testid={`vacancy-list-row-${vacancy.id}`}
                       className={isArchived ? "opacity-60" : ""}
                     >
-                      <TableCell className="font-medium">
+                      {/* HRP-1331: the shared cell does not wrap; long
+                          values here wrap inside their own cell, so the
+                          table fits its box in every locale (see above). */}
+                      <TableCell className="font-medium whitespace-normal">
                         <Link
                           href={`/recruitment/requisitions/${vacancy.id}`}
                           className="hover:underline"
@@ -288,25 +280,49 @@ export default function VacancyListPage() {
                           {vacancy.title}
                         </Link>
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {vacancy.position_title || "---"}
+                      <TableCell className="text-muted-foreground whitespace-normal">
+                        {vacancy.position_title || "—"}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {vacancy.division_name || "---"}
+                      <TableCell className="text-muted-foreground whitespace-normal @max-[740px]:hidden">
+                        {vacancy.division_name || "—"}
                       </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="secondary"
-                          className={
-                            isArchived
-                              ? "bg-muted text-muted-foreground"
-                              : VACANCY_STATUS_COLORS[vacancy.status] || ""
-                          }
-                        >
-                          {isArchived
-                            ? t("vacancyBadgeArchived")
-                            : vacancyStatusBadgeLabel(t, vacancy.status)}
-                        </Badge>
+                      <TableCell className="whitespace-normal">
+                        {/* The chip and its hint stay on one line. */}
+                        <span className="inline-flex items-center gap-1 align-middle">
+                          <Badge
+                            variant="secondary"
+                            className={
+                              isArchived
+                                ? "bg-muted text-muted-foreground"
+                                : VACANCY_STATUS_COLORS[vacancy.status] || ""
+                            }
+                          >
+                            {isArchived
+                              ? t("vacancyBadgeArchived")
+                              : vacancyStatusBadgeLabel(t, vacancy.status)}
+                          </Badge>
+                          {/* HRP-1322: a draft says why it is not in live
+                              hiring yet - the one thing Publish refuses on.
+                              HRP-1331 (QA 18.12): as a hint on the chip, not
+                              a line in the cell; competences are added on
+                              the vacancy page. Hover, keyboard focus and a
+                              tap open it. */}
+                          {vacancy.status === "draft" && !isArchived && (
+                            <span
+                              className="inline-flex"
+                              data-testid={`vacancy-list-row-${vacancy.id}-blocker`}
+                              data-blocker={vacancy.publish_blocker ?? "none"}
+                            >
+                              <Hint
+                                text={
+                                  vacancy.publish_blocker === "no_competences"
+                                    ? t("vacancyBlockerNoCompetences")
+                                    : t("vacancyReadyToPublish")
+                                }
+                              />
+                            </span>
+                          )}
+                        </span>
                         {resolution && (
                           <span
                             className="ml-2 text-xs text-muted-foreground"
@@ -319,10 +335,10 @@ export default function VacancyListPage() {
                       <TableCell className="text-muted-foreground">
                         {vacancy.candidates_count ?? 0}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {vacancy.owner_name || "---"}
+                      <TableCell className="text-muted-foreground whitespace-normal">
+                        {vacancy.owner_name || "—"}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="text-muted-foreground @max-[840px]:hidden">
                         {formatDate(vacancy.created_at)}
                       </TableCell>
                       <TableCell className="text-right">

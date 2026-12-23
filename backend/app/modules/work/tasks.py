@@ -259,7 +259,11 @@ async def _force_terminate_running(
 def _hours(step: Mapping[str, Any]) -> dict[str, Any]:
     """W6: the two estimates, an out-of-range one dropped rather than
     clamped - a clamped number would be our invention, a missing one
-    reads as "hours not set" and stays out of the shares."""
+    reads as "hours not set" and stays out of the shares.
+
+    HRP-1327: positive hours below what the column holds are the one
+    exception - they become its smallest value. A step that takes seconds
+    has hours, and dropped they read as an estimate the model never gave."""
     hours, runs = step.get("hours_per_run"), step.get("runs_per_year")
     if runs is not None and math.isfinite(runs):
         # The schema takes a number: a model that answers 0.5 for a biennial
@@ -267,6 +271,8 @@ def _hours(step: Mapping[str, Any]) -> dict[str, Any]:
         # infinity (``json`` accepts both) are left for the range check
         # below to drop - ``round`` would raise on them.
         runs = round(runs)
+    if hours is not None and 0 < hours < HOURS_PER_RUN_MIN:
+        hours = HOURS_PER_RUN_MIN
     if hours is not None and not HOURS_PER_RUN_MIN <= hours <= HOURS_PER_RUN_MAX:
         logger.warning("work decomposition: dropped hours_per_run=%r", hours)
         hours = None
@@ -279,8 +285,13 @@ def _hours(step: Mapping[str, Any]) -> dict[str, Any]:
 def _normalise(steps: Sequence[Mapping[str, Any]], valid_codes: set[str]) -> dict:
     """Keep catalog codes only, and one evidence entry per kept code
     (HRP-776): evidence for an unknown or dropped code goes with it, a
-    quote is cut to ``QUOTE_MAX``. The hours estimate is range-checked."""
+    quote is cut to ``QUOTE_MAX``. The hours estimate is range-checked,
+    and how many of the model's numbers that check dropped goes into the
+    payload next to the steps (HRP-1327): a session whose steps show no
+    hours says through the API whether the model gave none or we threw
+    them away."""
     out = []
+    dropped = {"hours_per_run": 0, "runs_per_year": 0}
     for step in steps:
         wanted = list(dict.fromkeys(step.get("primitives") or []))
         codes = [c for c in wanted if c in valid_codes]
@@ -298,15 +309,18 @@ def _normalise(steps: Sequence[Mapping[str, Any]], valid_codes: set[str]) -> dic
                     "quote": (e.get("quote") or "")[:QUOTE_MAX],
                     "confidence": e["confidence"],
                 }
+        kept = _hours(step)
+        for key, value in kept.items():
+            dropped[key] += step.get(key) is not None and value is None
         out.append(
             {
                 **step,
-                **_hours(step),
+                **kept,
                 "primitives": codes,
                 "evidence": list(evidence.values()),
             }
         )
-    return {"steps": out}
+    return {"steps": out, "dropped": dropped}
 
 
 def _max_attempts(tenant_settings: Any) -> int:

@@ -598,7 +598,7 @@ def _redacted_email() -> str:
     return f"redacted-{uuid.uuid4().hex[:12]}@local"
 
 
-def _not_redacted(column: Any) -> Any:
+def not_redacted(column: Any) -> Any:
     """Rows whose JSON payload a previous erasure has not stamped yet."""
     return or_(column.is_(None), ~column.contains(REDACTED_MARK))
 
@@ -1414,7 +1414,7 @@ async def _redact_resume_derivatives(
         tenant_id,
         AIAnalysisRun.candidate_vacancy_id.in_(cv_ids)
         & AIAnalysisRun.interview_id.is_(None)
-        & _not_redacted(AIAnalysisRun.analysis_data),
+        & not_redacted(AIAnalysisRun.analysis_data),
     )
     await db.execute(
         update(CandidateQuestion)
@@ -1517,7 +1517,7 @@ async def _retention_batch(
     interviews = await due(
         Interview,
         cfg.interviews_days,
-        _not_redacted(Interview.analysis_data),
+        not_redacted(Interview.analysis_data),
         # A worker mid-run would write the transcript or analysis back;
         # such an interview waits for the next night.
         Interview.transcription_status != "processing",
@@ -1527,7 +1527,7 @@ async def _retention_batch(
         CandidateFile,
         cfg.resumes_days,
         CandidateFile.file_type == "resume",
-        _not_redacted(CandidateFile.parsed_data),
+        not_redacted(CandidateFile.parsed_data),
     )
     consents = await due(
         ConsentRequest,
@@ -1572,7 +1572,7 @@ async def _retention_batch(
                         CandidateFile.tenant_id == tenant_id,
                         CandidateFile.candidate_id.in_(touched),
                         CandidateFile.file_type == "resume",
-                        _not_redacted(CandidateFile.parsed_data),
+                        not_redacted(CandidateFile.parsed_data),
                     )
                 )
             ).scalars()

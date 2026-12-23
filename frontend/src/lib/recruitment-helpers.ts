@@ -436,3 +436,44 @@ export function analysisFailureText(
   const key = PRECHECK_REASON_KEYS[error];
   return key ? t(key) : error;
 }
+
+// HRP-1331: one formatter for every recruitment score on screen - "2.5" in
+// en, "2,5" in ru - with the fixed decimals the scores always had. Exports
+// (.csv/.xlsx) keep their plain numbers. Cached per locale and precision:
+// a table formats several scores per row.
+const scoreFormats = new Map<string, Intl.NumberFormat>();
+
+function scoreFormat(
+  locale: string,
+  kind: string,
+  options: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  const key = `${locale}:${kind}`;
+  let fmt = scoreFormats.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, options);
+    scoreFormats.set(key, fmt);
+  }
+  return fmt;
+}
+
+export function formatScore(
+  value: number | null | undefined,
+  locale: string,
+  digits = 1,
+): string {
+  if (value === null || value === undefined) return "—";
+  return scoreFormat(locale, String(digits), {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
+/** A score to edit: the reader's decimal separator, every decimal the value
+ * has (a rounded draft would change the score on a bare Enter), no grouping. */
+export function formatScoreDraft(value: number, locale: string): string {
+  return scoreFormat(locale, "draft", {
+    maximumFractionDigits: 20,
+    useGrouping: false,
+  }).format(value);
+}

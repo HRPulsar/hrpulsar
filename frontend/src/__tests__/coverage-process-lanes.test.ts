@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  botNames,
   hoursAfter,
   hoursSummary,
   laneOf,
@@ -37,6 +38,9 @@ function step(over: Partial<CoverageStep> = {}): CoverageStep {
     tentative: false,
     review_human_share: null,
     todo: null,
+    // The backend's word (HRP-1323): an AI step with no ready instruction
+    // whose bot has reported no run.
+    needs_instruction: true,
     ...over,
   };
 }
@@ -49,10 +53,7 @@ const person = (id: string, label: CoverageHuman["label"] = "assessed"): Coverag
   missing_codes: [],
 });
 
-const ctx = (ids: string[] = ["s1"], botsRequired = true) => ({
-  candidates: new Set(ids),
-  botsRequired,
-});
+const ctx = (botsRequired = true) => ({ botsRequired });
 
 describe("laneOf", () => {
   it("follows the bucket of the mode", () => {
@@ -72,7 +73,7 @@ describe("laneOf", () => {
 
 describe("stepTodos and nextAction", () => {
   it("orders people, checkers, bots, instructions", () => {
-    const row = step({ todo: "unassigned", verdict: "human", needs_accountable: true });
+    const row = step({ todo: "unassigned", verdict: "human", needs_accountable: true, needs_instruction: false });
     expect(stepTodos(row, ctx())).toEqual(["people", "checkers"]);
     expect(nextAction(row, ctx())).toBe("assign");
   });
@@ -94,19 +95,65 @@ describe("stepTodos and nextAction", () => {
     expect(nextAction(step(), ctx())).toBe("connect_bot");
     const withBot = step({ agent: { pack_id: "p1", pack_code: "triage", agent_id: "a", agent_name: "Bot" } });
     expect(nextAction(withBot, ctx())).toBe("create_instruction");
-    expect(nextAction({ ...withBot, skill_status: "ready" }, ctx())).toBeNull();
+    expect(nextAction({ ...withBot, skill_status: "ready", needs_instruction: false }, ctx())).toBeNull();
+  });
+
+  it("asks for no instruction where the backend does not: the step's bot reports its runs", () => {
+    // HRP-1323: no file, and nothing to do - the rule is not repeated here.
+    const reporting = step({
+      agent: { pack_id: "p1", pack_code: "triage", agent_id: "a", agent_name: "Bot" },
+      needs_instruction: false,
+    });
+    expect(stepTodos(reporting, ctx())).toEqual([]);
+    expect(nextAction(reporting, ctx())).toBeNull();
+    expect(toFinish([reporting], ctx()).find((i) => i.key === "instructions")!.stepIds).toEqual([]);
+  });
+
+  it("asks for no bot on a step code does (HRP-1324)", () => {
+    // The backend's word, the instruction's too: code needs neither.
+    const coded = step({ code_name: "Python", code_does: true, needs_instruction: false });
+    expect(stepTodos(coded, ctx())).toEqual([]);
+    expect(toFinish([coded, step({ step_id: "s2" })], ctx()).find((i) => i.key === "bots")!.stepIds).toEqual(["s2"]);
+  });
+
+  it("names a code step among the bots at work as its card does (HRP-1324)", () => {
+    const bot = { pack_id: "p1", pack_code: "triage", agent_id: "a", agent_name: "Claude" };
+    const script = { ...bot, agent_id: "b", agent_name: "sync.py", agent_category: "code" as const };
+    expect(
+      botNames([
+        step({ agent: bot }),
+        step({ step_id: "s2", by_code: true, code_name: "Python", code_does: true }),
+        // The name typed, not its code bot's; the code bot's where none is.
+        step({ step_id: "s3", agent: script, code_name: "Go", code_does: true }),
+        step({ step_id: "s4", agent: script, code_does: true }),
+        // No name at all: nothing to list.
+        step({ step_id: "s5", by_code: true, code_does: true }),
+        // A name on a step moved to people is not at work.
+        step({ step_id: "s6", code_name: "Rust", mode: "blocked_judgment" }),
+        step({ step_id: "s7" }),
+      ]),
+    ).toEqual(["Claude", "Python", "Go", "sync.py"]);
   });
 
   it("does not ask a demo visitor for a bot", () => {
-    expect(stepTodos(step(), ctx(["s1"], false))).toEqual(["instructions"]);
+    expect(stepTodos(step(), ctx(false))).toEqual(["instructions"]);
   });
 
   it("asks for no instruction on a step a person was given", () => {
-    expect(stepTodos(step({ verdict: "human", executors: [person("e1", "assigned")] }), ctx())).toEqual([]);
+    expect(
+      stepTodos(step({ verdict: "human", executors: [person("e1", "assigned")], needs_instruction: false }), ctx()),
+    ).toEqual([]);
   });
 
   it("puts an out-of-scope step nobody is on into people", () => {
-    const row = step({ in_scope: false, verdict: "out_of_scope", mode: "blocked_physical", agent: null, todo: "unassigned" });
+    const row = step({
+      in_scope: false,
+      verdict: "out_of_scope",
+      mode: "blocked_physical",
+      agent: null,
+      todo: "unassigned",
+      needs_instruction: false,
+    });
     expect(stepTodos(row, ctx())).toEqual(["people"]);
     expect(whoOf(row)).toEqual({ kind: "nobody" });
   });
@@ -120,7 +167,7 @@ describe("toFinish", () => {
       step({ step_id: "c", agent: { pack_id: "p2", pack_code: "x", agent_id: null, agent_name: null } }),
       step({ step_id: "d", mode: "draft_then_review", needs_accountable: true }),
     ];
-    const items = toFinish(rows, ctx(["a", "b", "c", "d"]));
+    const items = toFinish(rows, ctx());
     expect(items.map((i) => [i.key, i.stepIds.length])).toEqual([
       ["checkers", 1],
       ["people", 0],
@@ -134,6 +181,7 @@ describe("toFinish", () => {
     const done = step({
       agent: { pack_id: "p1", pack_code: "triage", agent_id: "a", agent_name: "Bot" },
       skill_status: "ready",
+      needs_instruction: false,
     });
     expect(toFinish([done], ctx()).every((i) => i.stepIds.length === 0)).toBe(true);
   });
@@ -218,7 +266,7 @@ describe("phaseGroups", () => {
 
 describe("toFinish on a demo", () => {
   it("does not list connecting a bot", () => {
-    const items = toFinish([step()], { candidates: new Set(["s1"]), botsRequired: false });
+    const items = toFinish([step()], { botsRequired: false });
     expect(items.map((i) => i.key)).toEqual(["checkers", "people", "instructions"]);
   });
 });
@@ -230,6 +278,7 @@ describe("a step put in an AI lane by hand with no AI role yet (HRP-863)", () =>
     verdict: "gap",
     agent: null,
     todo: "no_owner",
+    needs_instruction: false,
   });
 
   it("asks for the role, not for a person", () => {
@@ -238,8 +287,8 @@ describe("a step put in an AI lane by hand with no AI role yet (HRP-863)", () =>
   });
 
   it("waits with the people on a demo, which has no bots item", () => {
-    expect(stepTodos(manual, ctx(["s1"], false))).toEqual(["people"]);
-    expect(nextAction(manual, ctx(["s1"], false))).toBe("choose_role");
+    expect(stepTodos(manual, ctx(false))).toEqual(["people"]);
+    expect(nextAction(manual, ctx(false))).toBe("choose_role");
   });
 
   it("is an ordinary step once a role is named or someone is assigned", () => {

@@ -64,6 +64,26 @@ def compute_normalized_ai_score(
 
 
 # ---------------------------------------------------------------------------
+# HRP-1322 — "at least the threshold apart", for every divergence check
+# ---------------------------------------------------------------------------
+
+# Scores are floats: 2.3 - 1.3 is 0.9999999999999998, and whether two
+# scores sit "a full point apart" must not hang on that last bit.
+_GAP_TOLERANCE = 1e-9
+
+
+def gap_reaches(a: float, b: float, threshold: float) -> bool:
+    """Whether two scores sit at least ``threshold`` apart.
+
+    The one comparison behind "the manager and the AI diverge": the cells
+    of the assessment matrix, the overall scores of the decisions queue,
+    the XLSX report and the next round's questions all ask it here, so a
+    boundary pair reads the same everywhere.
+    """
+    return abs(float(a) - float(b)) >= float(threshold) - _GAP_TOLERANCE
+
+
+# ---------------------------------------------------------------------------
 # HRP-774 — one "% of scale" for a manager's level
 # ---------------------------------------------------------------------------
 

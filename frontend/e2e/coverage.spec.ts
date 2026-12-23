@@ -186,3 +186,73 @@ test.describe("Coverage — the step panel over the map", () => {
     }
   });
 });
+
+/**
+ * HRP-1255 / HRP-1286: the archive stays out of the list until asked for, and
+ * Restore brings a process back to the status it was archived from - an
+ * accepted one comes back accepted. A fresh tenant and its own process; no
+ * LLM on this path.
+ */
+test.describe("Coverage — archive and restore", () => {
+  test("archive → Show archived → Restore → the status chip", async ({ page }) => {
+    const admin = await registerUser(page);
+    await setAuthTokens(page, admin.accessToken, admin.refreshToken);
+    const headers = { Authorization: `Bearer ${admin.accessToken}` };
+    const container = await (
+      await page.request.post(`${API_BASE}/work/containers`, {
+        headers,
+        data: { type: "process", description: "E2E fixture", title: `Month-end close ${Date.now()}` },
+      })
+    ).json();
+    const step = await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
+      headers,
+      data: { title: "Reconcile the accounts", primitive_codes: ["P2"] },
+    });
+    // Without its step the process cannot be accepted, and the scenario
+    // would end on a draft that proves nothing about the restore.
+    expect(step.ok(), await step.text()).toBeTruthy();
+    const accepted = await page.request.post(
+      `${API_BASE}/work/containers/${container.id}/accept`,
+      { headers },
+    );
+    expect(accepted.ok()).toBeTruthy();
+
+    await page.goto("/coverage");
+    const row = page.getByTestId(`coverage-row-${container.id}`);
+    // The chip's text is translated; the status is not.
+    const chip = page.getByTestId(`coverage-row-${container.id}-status`);
+    const kebab = page.getByTestId(`coverage-row-${container.id}-btn-actions`);
+    await expect(chip).toHaveAttribute("data-status", "active", { timeout: 10000 });
+
+    // Archived from its row, the process leaves the list at once.
+    await kebab.click();
+    await page.getByTestId(`coverage-row-${container.id}-btn-archive`).click();
+    await expect(row).toHaveCount(0, { timeout: 10000 });
+
+    // "Show archived (1)" brings it back, marked as archived.
+    const toggle = page.getByTestId("coverage-show-archived");
+    await expect(toggle).toContainText("(1)");
+    await toggle.getByRole("checkbox").click();
+    await expect(chip).toHaveAttribute("data-status", "archived");
+
+    // The archive is read-only: Restore where Archive was. The menu is on
+    // screen first - before it opens, none of its items is there to miss.
+    await kebab.click();
+    const restore = page.getByTestId(`coverage-row-${container.id}-btn-restore`);
+    await expect(restore).toBeVisible();
+    await expect(page.getByTestId(`coverage-row-${container.id}-btn-access`)).toBeVisible();
+    await expect(page.getByTestId(`coverage-row-${container.id}-btn-archive`)).toHaveCount(0);
+    await expect(page.getByTestId(`coverage-row-${container.id}-btn-edit`)).toHaveCount(0);
+    await restore.click();
+
+    // Back to the status it was archived from, with no reload - in the list
+    // and on its page.
+    await expect(chip).toHaveAttribute("data-status", "active", { timeout: 10000 });
+    await page.goto(`/coverage/${container.id}`);
+    await expect(page.getByTestId("coverage-detail-status")).toHaveAttribute(
+      "data-status",
+      "active",
+      { timeout: 10000 },
+    );
+  });
+});

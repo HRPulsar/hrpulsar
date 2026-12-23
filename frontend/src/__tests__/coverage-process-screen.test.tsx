@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
 import { ApiError } from "@/lib/api";
+import { formatDate } from "@/lib/date-format";
 import type {
   AgentPack,
   Coverage,
@@ -31,6 +32,7 @@ const listPrimitives = vi.fn();
 const latestDecomposition = vi.fn();
 const getCoverage = vi.fn();
 const applyDecomposition = vi.fn();
+const updateContainer = vi.fn();
 const routerReplace = vi.fn();
 let search = "";
 // The unit price of one bot instruction; null where nothing is charged.
@@ -54,6 +56,7 @@ vi.mock("@/lib/api/work", async (importOriginal) => ({
     latestDecomposition,
     getCoverage,
     applyDecomposition,
+    updateContainer,
     registerAgent: vi.fn(),
   },
 }));
@@ -153,13 +156,16 @@ function row(id: string, position: number, over: Partial<CoverageStep>): Coverag
 const STEPS: CoverageStep[] = [
   // Intake: AI does two, drafts the third for a checker nobody named yet.
   row("s1", 1, { phase: "Intake", agent: BOT("triage"), skill_status: "ready", hours_per_year: 300 }),
-  row("s2", 2, { phase: "Intake", agent: BOT("triage"), hours_per_year: 240 }),
+  // HRP-1323: `needs_instruction` is the backend's word - an AI step with
+  // no ready instruction whose bot has reported no run.
+  row("s2", 2, { phase: "Intake", agent: BOT("triage"), needs_instruction: true, hours_per_year: 240 }),
   row("s3", 3, {
     phase: "Intake",
     title: "Check the documents",
     mode: "draft_then_review",
     agent: ROLE("extraction"),
     needs_accountable: true,
+    needs_instruction: true,
     candidates: [ANNA, IVAN],
     candidates_count: 2,
     hours_per_year: 400,
@@ -172,6 +178,7 @@ const STEPS: CoverageStep[] = [
     mode: "review_required",
     agent: ROLE("drafting"),
     accountable: OLGA,
+    needs_instruction: true,
     hours_per_year: 488,
     review_human_share: 50,
   }),
@@ -251,7 +258,7 @@ const COVERAGE: Coverage = {
   steps: STEPS,
 };
 
-const CTX = { candidates: new Set(COVERAGE.candidate_step_ids), botsRequired: true };
+const CTX = { botsRequired: true };
 const DEMO = { ...CTX, botsRequired: false };
 const stepOf = (id: string) => STEPS.find((s) => s.step_id === id)!;
 
@@ -370,6 +377,25 @@ describe("ProcessHours", () => {
     expect(text("coverage-hours-automated")).toContain("Helpdesk bot");
     expect(text("coverage-hours-automated")).not.toContain("Chat bot");
   });
+
+  it("says code's hours are automated with no empty list where no name is given (HRP-1324)", async () => {
+    // A step marked as code's, no bot and no name: its hours are automated.
+    const nameless = row("c1", 1, {
+      mode: "automatable",
+      agent: { pack_id: "p-x", pack_code: "extraction", agent_id: null, agent_name: null },
+      by_code: true,
+      code_does: true,
+      hours_per_year: 100,
+    });
+    const coverage = { ...COVERAGE, hours: { ...COVERAGE.hours, automated: 100 }, steps: [nameless] };
+    await render(<ProcessHours coverage={coverage} />);
+    expect(text("coverage-hours-automated")).toBe("Steps worth 100 h are already automated.");
+
+    await render(<ProcessTable coverage={coverage} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />);
+    const tile = text("coverage-tile-automated")!;
+    expect(tile).toContain("4%");
+    expect(tile).not.toContain(enMessages.coverage.tileAutomatedNone);
+  });
 });
 
 // --- To finish -----------------------------------------------------------------
@@ -436,7 +462,7 @@ describe("ToFinish", () => {
   it("says everything is set up once every item is closed", async () => {
     // A demo process can get there: no bot to connect stands in the way.
     const done = STEPS.filter((s) => ["s1", "s4", "s6", "s10"].includes(s.step_id)).map((s) =>
-      s.step_id === "s4" ? { ...s, skill_status: "ready" as const } : s,
+      s.step_id === "s4" ? { ...s, skill_status: "ready" as const, needs_instruction: false } : s,
     );
     await renderToFinish(DEMO, null, done);
 
@@ -470,6 +496,18 @@ describe("ToFinish", () => {
     expect(downloadAgentBundle).toHaveBeenCalledWith("c-1");
     expect(saved).toEqual([BUNDLE_FILE_NAME]);
     anchorClick.mockRestore();
+  });
+
+  it("reads as what is not done on an archived process, and as what to do next otherwise", async () => {
+    // HRP-1286: the archive asks for nothing.
+    const title = () => byId("coverage-to-finish")!.querySelector("h2")!.textContent;
+    await renderToFinish();
+    expect(title()).toBe(enMessages.coverage.toFinishTitle);
+
+    await render(
+      <ToFinish containerId="c-1" items={toFinish(STEPS, CTX)} focus={null} onFocus={onFocus} readyInstructions={0} archived />,
+    );
+    expect(title()).toBe(enMessages.coverage.toFinishTitleArchived);
   });
 
   it("counts a step waiting for its AI role under the bots, not the people", async () => {
@@ -689,6 +727,48 @@ describe("ProcessTable", () => {
     expect(onSelect.mock.calls).toEqual([["s7"]]);
   });
 
+  it("turns the next actions off on an archived process, says why, and still opens the step", async () => {
+    // HRP-1286: the row opens the panel; its button offers nothing.
+    await render(
+      <ProcessTable
+        coverage={COVERAGE}
+        ctx={CTX}
+        focus={null}
+        selected={null}
+        openItems={11}
+        onSelect={onSelect}
+        archived
+      />,
+    );
+
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-testid^="coverage-btn-next-"]')];
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect(button.disabled, button.dataset.testid).toBe(true);
+      // The reason on the button, for a screen reader, and on the cell, for
+      // the mouse a disabled button does not take.
+      expect(button.title, button.dataset.testid).toBe(enMessages.coverage.archivedReadOnly);
+      expect(button.closest("td")!.title, button.dataset.testid).toBe(enMessages.coverage.archivedReadOnly);
+    }
+    // Nothing here asks the reader for a person: the tile keeps its count
+    // and drops "N need a person from you", the filter says what is missing.
+    expect(text("coverage-tile-open")).toBe(`${enMessages.coverage.tileOpen}11 items`);
+    expect(text("coverage-filter-needs_person")).toBe(`${enMessages.coverage.filterNoPerson}5`);
+    // A step with nothing open has no button and so no reason to give.
+    expect(byId("coverage-match-row-s1")!.querySelector("td:last-child")!.getAttribute("title")).toBeNull();
+    await click(byId("coverage-match-row-s7"));
+    expect(onSelect.mock.calls).toEqual([["s7"]]);
+
+    // Not archived: the buttons work and carry no reason.
+    await renderTable();
+    const live = byId("coverage-btn-next-s7") as HTMLButtonElement;
+    expect(live.disabled).toBe(false);
+    expect(live.getAttribute("title")).toBeNull();
+    expect(live.closest("td")!.getAttribute("title")).toBeNull();
+    expect(text("coverage-tile-open")).toBe(`${enMessages.coverage.tileOpen}11 items5 need a person from you`);
+    expect(text("coverage-filter-needs_person")).toBe(`${enMessages.coverage.filterNeedsPerson}5`);
+  });
+
   it("asks for the AI role first on a step put in an AI lane by hand", async () => {
     await render(
       <ProcessTable
@@ -728,6 +808,7 @@ describe("StepPanel", () => {
       canOpenHireNeed = true,
       packs = null as AgentPack[] | null,
       capabilityLabel = (code: string) => code,
+      archived = false,
     } = {},
   ) =>
     render(
@@ -735,6 +816,7 @@ describe("StepPanel", () => {
         row={typeof step === "string" ? stepOf(step) : step}
         ctx={CTX}
         canEdit={canEdit}
+        archived={archived}
         canOpenHireNeed={canOpenHireNeed}
         canRegisterAgent={canEdit}
         capabilityLabel={capabilityLabel}
@@ -794,6 +876,9 @@ describe("StepPanel", () => {
     const instruction = byId("coverage-btn-get-skill-s3") as HTMLButtonElement;
     expect(instruction.disabled).toBe(true);
     expect(instruction.title).toBe(enMessages.coverage.instructionReadOnlyHint);
+    // On an archived process nobody may start it: the reason is the archive, not the role.
+    await renderPanel("s3", { canEdit: false, archived: true });
+    expect((byId("coverage-btn-get-skill-s3") as HTMLButtonElement).title).toBe(enMessages.coverage.archivedReadOnly);
 
     await renderPanel("s9", { canEdit: false });
     expect(byId("coverage-executor-s9-suggested")!.textContent).toContain("Petr Sokol");
@@ -1091,6 +1176,57 @@ describe("ProcessView", () => {
     expect(document.querySelectorAll('li[data-testid^="coverage-weights-step-"]')).toHaveLength(11);
   }, 15_000);
 
+  it("shows the step's note in its panel as the company wrote it, and nothing without one (HRP-1326)", async () => {
+    // A reader's view: the note is read, not edited, here.
+    const view = (notes: string | null) =>
+      render(
+        <ProcessView
+          view="map"
+          containerId="c-1"
+          coverage={COVERAGE}
+          ctx={CTX}
+          steps={WORK_STEPS.map((s) => (s.id === "s5" ? { ...s, notes } : s))}
+          primitives={[]}
+          canEdit={false}
+          canOpenHireNeed={false}
+          canRegisterAgent={false}
+          focus={null}
+          openItems={11}
+          selected="s5"
+          onSelect={() => {}}
+          onStepsChanged={() => {}}
+          onReload={() => {}}
+          hoursOpen={false}
+          onHoursOpen={() => {}}
+        />,
+      );
+
+    const written = "Today <b>Anna</b> does it by hand.\nA script takes it over next quarter.";
+    await view(`  ${written}\n`);
+    const block = byId("coverage-step-notes-s5")!;
+    expect(block.textContent).toBe(`${enMessages.coverage.panelNote}${written}`);
+    // Text, not markup; the line break is kept, a long word wraps.
+    expect(block.querySelector("b")).toBeNull();
+    expect(block.lastElementChild!.className).toContain("whitespace-pre-wrap");
+    expect(block.lastElementChild!.className).toContain("[overflow-wrap:anywhere]");
+    // A long one scrolls in a box of its own height (review, HRP-1326).
+    expect(block.lastElementChild!.className).toContain("max-h-40 overflow-y-auto");
+    // The keyboard reaches the box and scrolls it; it is named by its heading.
+    const box = block.lastElementChild as HTMLElement;
+    expect([box.getAttribute("role"), box.tabIndex]).toEqual(["region", 0]);
+    expect(document.getElementById(box.getAttribute("aria-labelledby")!)!.textContent).toBe(
+      enMessages.coverage.panelNote,
+    );
+    // Another step's panel shows its own note, none here.
+    expect(byId("coverage-step-notes-s4")).toBeNull();
+
+    for (const empty of [null, "", "  \n "]) {
+      await view(empty);
+      expect(byId("coverage-step-panel")).not.toBeNull();
+      expect(byId("coverage-step-notes-s5")).toBeNull();
+    }
+  });
+
   it("gives the keyboard to the opened step, and back to its card on close", async () => {
     // The page's side: the selection the view reports.
     function Page() {
@@ -1177,6 +1313,32 @@ describe("the process page", () => {
     expect(byId("coverage-to-finish")!.dataset.open).toBe("4");
   });
 
+  // The download is `bundle.build`, which packs the ready instructions of
+  // the steps an AI role takes. One of a step given to a person, or left
+  // with no AI role, is not in it: with nothing else ready the download
+  // answered 404 behind an active button.
+  it.each<[string, Partial<CoverageStep>, boolean]>([
+    ["of a step AI takes", {}, true],
+    ["of a step given to a person", { verdict: "human", executors: [person("e-ivan", "Ivan Roe", { label: "assigned" })] }, false],
+    ["of a step no AI role takes any more", { verdict: "gap", agent: null }, false],
+  ])("lights the bot kit by what the kit holds: the only ready instruction is %s", async (_case, over, lit) => {
+    getContainer.mockResolvedValue(CONTAINER);
+    listSteps.mockResolvedValue(WORK_STEPS);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue(null);
+    getCoverage.mockResolvedValue({
+      ...COVERAGE,
+      steps: STEPS.map((s) =>
+        s.step_id === "s2" ? { ...s, skill_status: "ready" as const, ...over } : { ...s, skill_status: "none" as const },
+      ),
+    });
+    await render(<ContainerPage />);
+
+    const button = byId("coverage-guide-download") as HTMLButtonElement;
+    expect(button.disabled).toBe(!lit);
+    expect(button.textContent).toBe(lit ? enMessages.coverage.botKitDownload : enMessages.coverage.botKitAfterFirst);
+  });
+
   it("says what a new breakdown would replace: the work, the steps with run reports, or both", async () => {
     // HRP-1295: the 409 carries `work` (a ready SKILL.md or an edited step)
     // and `run_steps` (steps with reports in 30 days - their bots need new
@@ -1232,4 +1394,278 @@ describe("the process page", () => {
     expect(dialog()).toContain(enMessages.coverage.applyForceInstructions);
     expect(dialog()).not.toContain("run reports");
   }, 30_000);
+
+  describe("the heading (HRP-1255)", () => {
+    const LONG =
+      "Meetings are held and the CRM is filled in. Commercial offers, rollout plans and maps of the buying committee are prepared, and the risks assessed.";
+    const openPage = async (over: Partial<WorkContainer>) => {
+      getContainer.mockResolvedValue({ ...CONTAINER, ...over });
+      listSteps.mockResolvedValue(WORK_STEPS);
+      listPrimitives.mockResolvedValue([]);
+      latestDecomposition.mockResolvedValue(null);
+      getCoverage.mockResolvedValue(COVERAGE);
+      await render(<ContainerPage />);
+    };
+
+    it("puts the type and the status after the title, then steps, owner and date", async () => {
+      await openPage({
+        owner: { user_id: "u-1", name: "Alice Adams", position_title: null, status: "active", active: true },
+      });
+
+      const line = byId("coverage-detail-title")!.parentElement!;
+      expect(line.textContent).toBe(
+        `Customer onboarding${enMessages.coverage.type_process}${enMessages.coverage.status_active}`,
+      );
+      expect(line.contains(byId("coverage-detail-status"))).toBe(true);
+      expect(text("coverage-detail-meta")).toBe(
+        `12 steps · Owner: Alice Adams · Created ${formatDate(CONTAINER.created_at)}`,
+      );
+      // An accepted process has nothing to accept.
+      expect(byId("coverage-detail-accept-hint")).toBeNull();
+    }, 15_000);
+
+    it("tells an editor of a draft, right by its status, where the steps are accepted", async () => {
+      await openPage({ status: "draft" });
+
+      const hint = byId("coverage-detail-accept-hint")!;
+      expect(hint.textContent).toBe(enMessages.coverage.acceptStepsHint);
+      expect(hint.parentElement).toBe(byId("coverage-detail-status")!.parentElement);
+      await click(hint);
+      expect(new URLSearchParams(window.location.search).get("tab")).toBe("steps");
+      window.history.replaceState(null, "", window.location.pathname);
+    }, 15_000);
+
+    it("shows a short description whole, with no ellipsis and no link", async () => {
+      await openPage({});
+
+      expect(text("coverage-detail-goal")).toBe(CONTAINER.description);
+      expect(byId("coverage-detail-description-toggle")).toBeNull();
+    }, 15_000);
+
+    it("cuts a long goal at about a hundred characters and opens the rest", async () => {
+      await openPage({ goal: LONG });
+
+      const shown = text("coverage-detail-goal")!;
+      expect(shown.endsWith(`… ${enMessages.coverage.readMore}`)).toBe(true);
+      const cut = shown.slice(0, shown.indexOf("…"));
+      expect(LONG.startsWith(cut)).toBe(true);
+      expect(cut.length).toBeGreaterThan(80);
+      expect(cut.length).toBeLessThanOrEqual(100);
+      // Whole words only.
+      expect(LONG[cut.length]).toBe(" ");
+
+      await click(byId("coverage-detail-description-toggle"));
+      expect(text("coverage-detail-about-goal")).toContain(LONG);
+    }, 15_000);
+
+    it("leaves no comma hanging before the ellipsis", async () => {
+      await openPage({
+        goal: "Deliveries arrive at the dock: the paperwork is checked, the pallets are counted against the order, damage is recorded with photos.",
+      });
+
+      expect(text("coverage-detail-goal")).toBe(
+        `Deliveries arrive at the dock: the paperwork is checked, the pallets are counted against the order… ${enMessages.coverage.readMore}`,
+      );
+    }, 15_000);
+
+    it("leaves no full stop hanging before the ellipsis", async () => {
+      // The limit falls right after a sentence: "done.…" would read as a typo.
+      const first = `${"word ".repeat(19)}done.`;
+      expect(first).toHaveLength(100);
+      await openPage({ goal: `${first} Then something else happens later.` });
+
+      expect(text("coverage-detail-goal")).toBe(
+        `${"word ".repeat(19)}done… ${enMessages.coverage.readMore}`,
+      );
+    }, 15_000);
+
+    it.each([
+      ["one long word", "a".repeat(150), "a".repeat(100)],
+      ["a link after a short word", `See ${"x".repeat(150)}`, `See ${"x".repeat(96)}`],
+      ["nothing but dashes", "-".repeat(150), "-".repeat(100)],
+    ])("cuts a text with no break near the limit by characters: %s", async (_name, goal, kept) => {
+      await openPage({ goal });
+
+      expect(text("coverage-detail-goal")).toBe(`${kept}… ${enMessages.coverage.readMore}`);
+    }, 15_000);
+
+    it.each([
+      ["a flag", "🇩🇪"],
+      ["an emoji with a skin tone", "👍🏽"],
+      ["a letter with a combining accent", "e\u0301"],
+    ])("keeps %s at the limit whole", async (_name, sign) => {
+      // Counted by what a reader sees, not by code points: the sign is the
+      // hundredth character, and takes two of them.
+      await openPage({ goal: `${"a".repeat(99)}${sign} and then some more words follow` });
+
+      expect(text("coverage-detail-goal")).toBe(
+        `${"a".repeat(99)}${sign}… ${enMessages.coverage.readMore}`,
+      );
+    }, 15_000);
+
+    it("ends a word at a punctuation mark as at a space", async () => {
+      // A hundred characters ending in a whole word, then a full stop: the
+      // word stays, it is not dropped for the six characters before it.
+      const first = `${"word ".repeat(19)}doing`;
+      expect(first).toHaveLength(100);
+      await openPage({ goal: `${first}. Then something else happens later.` });
+
+      expect(text("coverage-detail-goal")).toBe(`${first}… ${enMessages.coverage.readMore}`);
+    }, 15_000);
+
+    it.each([
+      ["a decimal", `${"word ".repeat(19)}ab 12`, ".5 percent of the yearly hours", `${"word ".repeat(19)}ab`],
+      ["a domain", `${"word ".repeat(18)}at example`, ".com every working day", `${"word ".repeat(18)}at`],
+      ["a time", `${"word ".repeat(19)}at 10`, ":30 in the morning", `${"word ".repeat(19)}at`],
+      ["an apostrophe", `${"word ".repeat(19)}a don`, "'t do that again", `${"word ".repeat(19)}a`],
+    ])("does not end a word at a mark inside it: %s", async (_name, first, rest, kept) => {
+      // "12.5" cut at the dot would read "12…": the mark closes a word only
+      // with a space or the end of the text after it.
+      expect(first).toHaveLength(100);
+      await openPage({ goal: `${first}${rest}` });
+
+      expect(text("coverage-detail-goal")).toBe(`${kept}… ${enMessages.coverage.readMore}`);
+    }, 15_000);
+
+    it("reads only the start of a very long goal", async () => {
+      // Called on every render: twenty thousand characters are not
+      // segmented to show a hundred of them. Each call to the segmenter is
+      // counted by what was taken from it.
+      const original = Intl.Segmenter.prototype.segment;
+      const taken: number[] = [];
+      const segment = vi
+        .spyOn(Intl.Segmenter.prototype, "segment")
+        .mockImplementation(function (this: Intl.Segmenter, input: string) {
+          const segments = original.call(this, input);
+          const call = taken.push(0) - 1;
+          return {
+            *[Symbol.iterator]() {
+              for (const part of segments) {
+                taken[call] += 1;
+                yield part;
+              }
+            },
+          } as unknown as Intl.Segments;
+        });
+      await openPage({ goal: `${"word ".repeat(4000)}end` });
+      segment.mockRestore();
+
+      expect(text("coverage-detail-goal")).toBe(
+        `${"word ".repeat(20).trimEnd()}… ${enMessages.coverage.readMore}`,
+      );
+      expect(taken.length).toBeGreaterThan(0);
+      // The preview and the few characters after it that decide the cut.
+      expect(Math.max(...taken)).toBeLessThanOrEqual(104);
+    }, 15_000);
+
+    it.each([".", "?!", "...", ".)"])("shows the goal whole when only %s is past the limit", async (tail) => {
+      // An ellipsis in place of a closing mark would hide nothing.
+      const goal = `${"word ".repeat(19)}doing${tail}`;
+      await openPage({ goal, description: null });
+
+      expect(text("coverage-detail-goal")).toBe(goal);
+      expect(byId("coverage-detail-description-toggle")).toBeNull();
+    }, 15_000);
+
+    it("never cuts an emoji in half", async () => {
+      // Counted by characters, not by UTF-16 units: the odd offset would
+      // leave half a surrogate pair at the cut.
+      await openPage({ goal: `a${"😀".repeat(120)}` });
+
+      const shown = text("coverage-detail-goal")!;
+      expect(shown).toBe(`a${"😀".repeat(99)}… ${enMessages.coverage.readMore}`);
+      expect(shown.isWellFormed()).toBe(true);
+
+      // And a hundred of them fit whole, though they take two hundred units.
+      act(() => root.unmount());
+      root = createRoot(container);
+      await openPage({ goal: "😀".repeat(100), description: null });
+      expect(text("coverage-detail-goal")).toBe("😀".repeat(100));
+    }, 15_000);
+
+    it("keeps the link by a short goal: the description is behind it", async () => {
+      await openPage({ goal: "Sign the contract sooner." });
+
+      expect(text("coverage-detail-goal")).toBe(
+        `Sign the contract sooner. ${enMessages.coverage.readMore}`,
+      );
+    }, 15_000);
+  });
+
+  it("asks for nothing on an archived process, and comes back to work on a restore", async () => {
+    // HRP-1286: what was to do reads as what is not done, the table's next
+    // actions are off, and nothing invites to accept or generate. Restore
+    // brings the status the server answers with, and the coverage is read
+    // again - no reload of the page.
+    search = "tab=table";
+    getContainer.mockResolvedValue({ ...CONTAINER, status: "archived" });
+    listSteps.mockResolvedValue(WORK_STEPS);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue(null);
+    getCoverage.mockReset().mockResolvedValue(COVERAGE);
+    updateContainer.mockReset().mockResolvedValue({ ...CONTAINER, status: "draft" });
+    const heading = () => byId("coverage-to-finish")!.querySelector("h2")!.textContent;
+    const next = () => byId("coverage-btn-next-s7") as HTMLButtonElement;
+
+    await render(<ContainerPage />);
+
+    expect(byId("coverage-detail-status")!.dataset.status).toBe("archived");
+    expect(heading()).toBe(enMessages.coverage.toFinishTitleArchived);
+    expect(next().disabled).toBe(true);
+    expect(byId("coverage-detail-accept-hint")).toBeNull();
+    expect(byId("coverage-btn-generate")).toBeNull();
+    expect(byId("coverage-to-finish-create-all")).toBeNull();
+    expect(getCoverage).toHaveBeenCalledTimes(1);
+    // The page hands the archive down to the step panel: the off instruction
+    // button names it as the reason.
+    await click(byId("coverage-match-row-s3"));
+    expect((byId("coverage-btn-get-skill-s3") as HTMLButtonElement).title).toBe(enMessages.coverage.archivedReadOnly);
+    // And to the AI roles guide under the map.
+    expect(byId("coverage-guide-skill-s3")!.title).toBe(enMessages.coverage.archivedReadOnly);
+
+    await click(byId("coverage-btn-actions"));
+    expect(byId("coverage-btn-archive")).toBeNull();
+    expect(byId("coverage-btn-edit")).toBeNull();
+    await click(byId("coverage-btn-restore"));
+
+    expect(updateContainer).toHaveBeenCalledExactlyOnceWith("c-1", { status: "draft" });
+    expect(byId("coverage-detail-status")!.dataset.status).toBe("draft");
+    expect(heading()).toBe(enMessages.coverage.toFinishTitle);
+    expect(next().disabled).toBe(false);
+    expect(byId("coverage-detail-accept-hint")).not.toBeNull();
+    expect(getCoverage).toHaveBeenCalledTimes(2);
+  }, 15_000);
+
+  it("does not say how to get steps on an archived process without any", async () => {
+    getContainer.mockResolvedValue({ ...CONTAINER, status: "archived" });
+    listSteps.mockResolvedValue([]);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue(null);
+    getCoverage.mockResolvedValue({ ...COVERAGE, steps: [] });
+
+    await render(<ContainerPage />);
+
+    expect(text("coverage-coverage-empty")).toBe(enMessages.coverage.noStepsTitle);
+  }, 15_000);
+
+  // HRP-1313: the demo's own process, unchanged, gets prepared steps and
+  // nothing is charged - the confirmation stays, the price goes.
+  it.each([
+    [false, `${enMessages.coverage.generateConfirm} It costs 120 credits.`],
+    [true, enMessages.coverage.generateConfirm],
+  ])("names the price of a breakdown unless it is the demo preset (%s)", async (preset, said) => {
+    instructionCost = 120;
+    getContainer.mockResolvedValue({ ...CONTAINER, preset_breakdown: preset });
+    listSteps.mockResolvedValue([]);
+    listPrimitives.mockResolvedValue([]);
+    latestDecomposition.mockResolvedValue(null);
+    getCoverage.mockResolvedValue({ ...COVERAGE, steps: [] });
+
+    await render(<ContainerPage />);
+    await click(byId("coverage-btn-generate"));
+
+    expect(byId("coverage-generate-confirm")).not.toBeNull();
+    expect(byId("confirm-dialog")!.textContent).toContain(said);
+    expect(/credits/.test(byId("confirm-dialog")!.textContent ?? "")).toBe(!preset);
+  }, 15_000);
 });

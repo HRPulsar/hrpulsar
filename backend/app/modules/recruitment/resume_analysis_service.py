@@ -1263,8 +1263,10 @@ async def apply_ai_analysis_state(
     running = running_runs | running_interviews
 
     for item in items:
+        # HRP-1322: the queue status asks the same question in its own words.
+        item["has_resume"] = item["candidate_id"] in with_resume
         item["ai_readiness"] = _derive_readiness(
-            item["candidate_id"] in with_resume,
+            item["has_resume"],
             item["id"] in with_transcript,
         )
         item["ai_analysis_in_progress"] = item["id"] in running

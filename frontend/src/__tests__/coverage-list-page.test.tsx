@@ -6,6 +6,8 @@
 // set, a Clear button resets them all, like /assessments. HRP-1194: the
 // Already automated column explains its percent. HRP-1280: totals over the
 // active work, people's time before → after per row, and one next step.
+// HRP-1255: the archive stays out of the list until asked for, the status is
+// a chip, and each total says it counts accepted work only.
 
 import { NextIntlClientProvider } from "next-intl";
 import { act } from "react";
@@ -17,10 +19,11 @@ import type { CoverageHours, CoverageListSummary, WorkContainer } from "@/lib/ap
 
 const listContainers = vi.fn();
 const updateContainer = vi.fn();
+const deleteContainer = vi.fn();
 
 vi.mock("@/lib/api/work", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/work")>()),
-  workApi: { listContainers, updateContainer },
+  workApi: { listContainers, updateContainer, deleteContainer },
 }));
 vi.mock("@/hooks/use-permissions", () => ({
   usePermissions: () => ({ canCreateCoverage: false }),
@@ -82,6 +85,13 @@ async function render(items: WorkContainer[]) {
 }
 
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+/** Ticks or unticks "Show archived (N)". */
+async function toggleArchived() {
+  await act(async () => {
+    byId("coverage-show-archived")!.querySelector<HTMLElement>('[role="checkbox"]')!.click();
+  });
+}
 
 // HRP-1280: the owner is the last word of the row's meta line - with the
 // status when they are not active - or "No owner".
@@ -165,7 +175,28 @@ describe("totals over the active work", () => {
     );
   });
 
-  it("drops Waiting for you while no summary carries open items, and the percents without hours", async () => {
+  it("says under a question mark by each total that it counts accepted work only", async () => {
+    // HRP-1255 (3): all three tiles add up the active processes alone. Each
+    // hint names its tile first: three with one label would read to a
+    // screen reader as the same phrase three times.
+    await render([INBOUND, DRAFT]);
+
+    expect(byId("coverage-totals-waiting")!.textContent).toContain(enMessages.coverage.listTotalWaiting);
+    const labels = (
+      [
+        ["hours", enMessages.coverage.listTotalHours],
+        ["automated", enMessages.coverage.colAutomated],
+        ["waiting", enMessages.coverage.listTotalWaiting],
+      ] as const
+    ).map(([tile, title]) => {
+      const label = byId(`coverage-totals-${tile}-hint`)!.getAttribute("aria-label");
+      expect(label, tile).toBe(`${title}. ${enMessages.coverage.listTotalsTip}`);
+      return label;
+    });
+    expect(new Set(labels).size).toBe(3);
+  });
+
+  it("drops Needs action while no summary carries open items, and the percents without hours", async () => {
     await render([OLD]);
 
     expect(byId("coverage-totals-hours")!.textContent).toBe(
@@ -283,6 +314,7 @@ describe("a row", () => {
       { ...INBOUND, id: "read", my_access: "read" },
       { ...INBOUND, id: "gone", status: "archived" },
     ]);
+    await toggleArchived();
 
     for (const id of ["read", "gone"]) {
       const next = byId(`coverage-row-${id}-next`)!;
@@ -295,6 +327,105 @@ describe("a row", () => {
   it("shows no cut where AI frees nothing", async () => {
     await render([{ ...ROW, coverage_summary: summary({ total: 100, stays: 100 }, { steps: 2 }) }]);
     expect(byId("coverage-row-c-1-hours")!.textContent).toBe("100 h → 100 h");
+  });
+
+  it("shows the status as the chip of the process page", async () => {
+    // HRP-1255 (4.1): grey for a draft, green once accepted.
+    await render([INBOUND, DRAFT]);
+
+    const chip = (id: string) => byId(`coverage-row-${id}-status`)!;
+    expect(chip("inbound").dataset.status).toBe("active");
+    expect(chip("inbound").textContent).toBe(enMessages.coverage.status_active);
+    expect(chip("inbound").className).toContain("bg-green-100");
+    expect(chip("draft").dataset.status).toBe("draft");
+    expect(chip("draft").className).toContain("bg-muted");
+  });
+});
+
+// HRP-1255 (2): the vacancy list's pattern - archived rows are hidden until
+// "Show archived (N)" is ticked or the Archived status is asked for.
+describe("the archive", () => {
+  const GONE: WorkContainer = { ...ROW, id: "gone", title: "Old close", status: "archived" };
+  const GONE_PROJECT: WorkContainer = {
+    ...ROW,
+    id: "gone-project",
+    title: "Old launch",
+    type: "initiative",
+    status: "archived",
+  };
+  const rows = () =>
+    [...document.querySelectorAll<HTMLElement>('tr[data-testid^="coverage-row-"]')].map((r) =>
+      r.dataset.testid!.replace("coverage-row-", ""),
+    );
+
+  it("stays out of the list until the toggle is on, and reads light grey there", async () => {
+    await render([ROW, GONE, GONE_PROJECT]);
+
+    expect(rows()).toEqual(["c-1"]);
+    expect(byId("coverage-count")!.textContent).toBe("1 process · 0 projects");
+    expect(byId("coverage-show-archived")!.textContent).toBe("Show archived (2)");
+    // The toggle is a filter: Clear is offered only once it is on.
+    expect(byId("coverage-btn-clear-filters")).toBeNull();
+
+    await toggleArchived();
+    expect(rows()).toEqual(["c-1", "gone", "gone-project"]);
+    expect(byId("coverage-row-gone")!.className).toContain("opacity-60");
+    expect(byId("coverage-row-c-1")!.className).not.toContain("opacity-60");
+    expect(byId("coverage-row-gone-status")!.dataset.status).toBe("archived");
+    expect(byId("coverage-row-gone-status")!.className).toContain("text-muted-foreground");
+
+    await act(async () => byId("coverage-btn-clear-filters")!.click());
+    expect(rows()).toEqual(["c-1"]);
+  });
+
+  it("counts the archived rows the other filters leave", async () => {
+    await render([ROW, GONE, GONE_PROJECT]);
+
+    await type(byId("coverage-input-search") as HTMLInputElement, "launch");
+    expect(byId("coverage-show-archived")!.textContent).toBe("Show archived (1)");
+    expect(rows()).toEqual([]);
+    await toggleArchived();
+    expect(rows()).toEqual(["gone-project"]);
+  });
+
+  it("shows under the Archived status without the toggle, which goes meanwhile", async () => {
+    await render([ROW, GONE]);
+
+    await act(async () => byId("coverage-multi-statuses")!.click());
+    await act(async () => byId("coverage-multi-statuses-option-archived")!.click());
+
+    expect(rows()).toEqual(["gone"]);
+    expect(byId("coverage-show-archived")).toBeNull();
+  }, 15_000);
+
+  it("shows the start screen once the last one is deleted, whatever filter was set", async () => {
+    // The filters go with the list: with "Show archived" still on, the
+    // screen must not say "nothing matches the filters" with no filter,
+    // no Clear and no way to start in sight.
+    deleteContainer.mockReset().mockResolvedValue(undefined);
+    await render([GONE]);
+    await toggleArchived();
+    expect(rows()).toEqual(["gone"]);
+    listContainers.mockResolvedValue({ items: [], total: 0 });
+
+    await act(async () => byId("coverage-row-gone-btn-actions")!.click());
+    await act(async () => byId("coverage-row-gone-btn-delete")!.click());
+    await act(async () => byId("coverage-btn-delete-confirm")!.click());
+
+    expect(deleteContainer).toHaveBeenCalledExactlyOnceWith("gone");
+    expect(byId("coverage-empty")).not.toBeNull();
+    expect(byId("coverage-empty-filtered")).toBeNull();
+    expect(byId("coverage-show-archived")).toBeNull();
+  }, 15_000);
+
+  it("leaves the start screen, with the toggle over it, when everything is archived", async () => {
+    await render([GONE]);
+
+    expect(byId("coverage-empty")).not.toBeNull();
+    expect(byId("coverage-empty-filtered")).toBeNull();
+    expect(byId("coverage-show-archived")!.textContent).toBe("Show archived (1)");
+    await toggleArchived();
+    expect(rows()).toEqual(["gone"]);
   });
 });
 
@@ -330,9 +461,10 @@ it("puts a row's actions behind a kebab, by the caller's access", async () => {
     { ...ROW, id: "c-read", my_access: "read" },
     { ...ROW, id: "c-old", status: "archived" },
   ]);
+  await toggleArchived();
   const items = async (row: string) => {
     await act(async () => byId(`coverage-row-${row}-btn-actions`)!.click());
-    const shown = ["edit", "access", "archive", "delete"].filter((name) =>
+    const shown = ["edit", "access", "archive", "restore", "delete"].filter((name) =>
       byId(`coverage-row-${row}-btn-${name}`),
     );
     await act(async () => {
@@ -346,7 +478,8 @@ it("puts a row's actions behind a kebab, by the caller's access", async () => {
   expect(byId("coverage-row-c-read-btn-actions")).toBeNull();
   expect(await items("c-1")).toEqual(["edit", "access", "archive", "delete"]);
   expect(await items("c-edit")).toEqual(["edit", "access"]);
-  expect(await items("c-old")).toEqual(["access", "delete"]);
+  // HRP-1286: the archive is read-only - Restore where Archive was.
+  expect(await items("c-old")).toEqual(["access", "restore", "delete"]);
 }, 15_000);
 
 it("archives from the row and reads the list again", async () => {
@@ -359,6 +492,24 @@ it("archives from the row and reads the list again", async () => {
   expect(updateContainer).toHaveBeenCalledExactlyOnceWith("c-1", { status: "archived" });
   expect(listContainers).toHaveBeenCalledTimes(2);
 });
+
+// HRP-1286: the list shows the restored row without a reload of the page.
+it("restores from the row and reads the list again", async () => {
+  updateContainer.mockReset();
+  await render([{ ...ROW, status: "archived" }]);
+  await toggleArchived();
+  expect(byId("coverage-row-c-1-status")!.dataset.status).toBe("archived");
+  updateContainer.mockResolvedValue({ ...ROW, status: "active" });
+  listContainers.mockResolvedValue({ items: [ROW], total: 1 });
+
+  await act(async () => byId("coverage-row-c-1-btn-actions")!.click());
+  await act(async () => byId("coverage-row-c-1-btn-restore")!.click());
+
+  expect(updateContainer).toHaveBeenCalledExactlyOnceWith("c-1", { status: "draft" });
+  expect(listContainers).toHaveBeenCalledTimes(2);
+  expect(byId("coverage-row-c-1-status")!.dataset.status).toBe("active");
+  expect(byId("coverage-row-c-1")!.className).not.toContain("opacity-60");
+}, 15_000);
 
 async function type(el: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;

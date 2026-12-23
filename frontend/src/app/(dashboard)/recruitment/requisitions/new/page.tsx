@@ -64,10 +64,12 @@ export default function CreateVacancyPage() {
           )
           .catch(() => {});
         toast.success(t("vacancyToastCreatedGenerating"));
-        router.push(`/recruitment/requisitions/${vacancy.id}?gen=1`);
+        router.push(`/recruitment/requisitions/${vacancy.id}?tab=overview&gen=1`);
       } else {
+        // HRP-1322: a new vacancy has no people yet - it opens on its card,
+        // where the competences that let it be published are added.
         toast.success(t("vacancyToastSavedDraft"));
-        router.push(`/recruitment/requisitions/${vacancy.id}`);
+        router.push(`/recruitment/requisitions/${vacancy.id}?tab=overview`);
       }
     } catch (err) {
       toast.error(

@@ -15,6 +15,7 @@ catalog that does not exist. F3 layers ``translate()`` and the
 
 import json
 import re
+from contextvars import ContextVar
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -47,6 +48,21 @@ def _load_catalog(locale: str) -> dict:
     except ImportError:
         return {}
     return ee_load_catalog(locale) or {}
+
+
+@lru_cache(maxsize=1)
+def catalog_locales() -> tuple[str, ...]:
+    """Every locale this build ships a catalog for: core, then ee-only.
+
+    Same lazy soft-import as ``_load_catalog``: a community build has no
+    ee package and lists the core catalogs only.
+    """
+    core = sorted(path.stem for path in _I18N_DIR.glob("*.json"))
+    try:
+        from ee.i18n_catalogs import catalog_locales as ee_catalog_locales
+    except ImportError:
+        return tuple(core)
+    return tuple(core + [loc for loc in ee_catalog_locales() if loc not in core])
 
 
 def _lookup(catalog: dict, dotted_key: str) -> str | None:
@@ -129,6 +145,17 @@ def validation_key_for_message(message: str) -> str | None:
 
 
 LOCALE_HEADER = "X-Locale"
+
+# HRP-1357: the interface locale of the request being served, for the few
+# names the backend renders into API data itself (the default funnel stage
+# names). Set per request by ``RequestIdMiddleware``; ``None`` outside a
+# request - Celery tasks and emails pass the reader's locale explicitly.
+request_locale: ContextVar[str | None] = ContextVar("request_locale", default=None)
+
+
+def current_locale() -> str:
+    """The serving request's locale, or the deployment default."""
+    return request_locale.get() or settings.default_locale
 
 
 def _locale_from_access_token(request: Request) -> str | None:

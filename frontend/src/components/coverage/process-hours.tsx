@@ -133,11 +133,17 @@ export function ProcessHours({
           {factLine}
           {coverage.hours.automated > 0 && (
             <p data-testid="coverage-hours-automated" data-hours={Math.round(coverage.hours.automated)}>
-              {t.rich("hoursBotsWork", {
-                hours: round(coverage.hours.automated),
-                bots: bots.join(", "),
-                strong: (chunks) => <strong>{chunks}</strong>,
-              })}
+              {/* HRP-1324: code with no name works there too - no empty list. */}
+              {bots.length
+                ? t.rich("hoursBotsWork", {
+                    hours: round(coverage.hours.automated),
+                    bots: bots.join(", "),
+                    strong: (chunks) => <strong>{chunks}</strong>,
+                  })
+                : t.rich("hoursAutomatedWork", {
+                    hours: round(coverage.hours.automated),
+                    strong: (chunks) => <strong>{chunks}</strong>,
+                  })}
             </p>
           )}
           {money && (

@@ -21,10 +21,11 @@ import {
   laneOf,
   nextAction,
   phaseGroups,
+  stepLaneLabel,
   stepTodos,
   whoOf,
 } from "@/components/coverage/process-lanes";
-import { META_TONE, SecondLine, useStepMeta, useStepSecondLine } from "@/components/coverage/step-meta";
+import { META_TONE, type SecondPart, SecondLine, useStepMeta, useStepSecondLine } from "@/components/coverage/step-meta";
 import type { Coverage, CoverageStep, TodoKey } from "@/lib/api/work";
 
 type Filter = "all" | Lane | "needs_person";
@@ -42,11 +43,15 @@ export function ProcessTable({
   openItems,
   onSelect,
   onOpen = onSelect,
+  archived = false,
 }: {
   coverage: Coverage;
   ctx: TodoContext;
   focus: TodoKey | null;
   selected: string | null;
+  /** HRP-1286: an archived process is history - the next-action buttons are
+   * off and say why; a row still opens its step. */
+  archived?: boolean;
   /** All open items of the process, To finish's sum. */
   openItems: number;
   /** A row's click or Enter - a second one on the open step closes it. */
@@ -75,7 +80,9 @@ export function ProcessTable({
       label: t(LANE_LABEL[lane]),
       count: rows.filter((r) => r.lane === lane).length,
     })),
-    { key: "needs_person", label: t("filterNeedsPerson"), count: people },
+    // HRP-1286: an archived process asks nobody for anything - the same
+    // steps, named for what they lack.
+    { key: "needs_person", label: t(archived ? "filterNoPerson" : "filterNeedsPerson"), count: people },
   ];
   const visible = new Set(rows.filter(shown).map((r) => r.row.step_id));
   const byId = new Map(rows.map((r) => [r.row.step_id, r]));
@@ -103,13 +110,21 @@ export function ProcessTable({
           testId="coverage-tile-automated"
           label={t("tileAutomated")}
           value={t("hoursValue", { hours: round(coverage.hours.automated) })}
-          sub={bots.length ? t("tileAutomatedSub", { percent: automatedShare, bots: bots.join(", ") }) : t("tileAutomatedNone")}
+          // HRP-1324: hours a nameless code step frees have no name to list.
+          sub={
+            bots.length
+              ? t("tileAutomatedSub", { percent: automatedShare, bots: bots.join(", ") })
+              : coverage.hours.automated > 0
+                ? t("tileAutomatedShare", { percent: automatedShare })
+                : t("tileAutomatedNone")
+          }
         />
         <Tile
           testId="coverage-tile-open"
           label={t("tileOpen")}
           value={t("tileOpenValue", { count: openItems })}
-          sub={t("tileOpenSub", { count: people })}
+          // "N need a person from you" is a request; the archive makes none.
+          sub={archived ? "" : t("tileOpenSub", { count: people })}
           tone={openItems > 0 ? "text-orange-700 dark:text-orange-400" : undefined}
         />
       </div>
@@ -165,12 +180,14 @@ export function ProcessTable({
                       row={row}
                       lane={r.lane}
                       todos={r.todos}
-                      // The checker has a column of its own: neither line names them.
-                      meta={metaOf(row, r.lane, r.todos.filter((k) => k !== "checkers"))}
-                      second={secondOf({ ...row, accountable: null }, r.lane)}
+                      // The checker has a column of its own: the second line
+                      // neither names them nor says they are missing.
+                      meta={metaOf(row, r.todos)}
+                      second={secondOf({ ...row, accountable: null, needs_accountable: false }, r.lane)}
                       dim={focus !== null && !r.todos.includes(focus)}
                       selected={row.step_id === selected}
                       action={nextAction(row, ctx)}
+                      archived={archived}
                       round={round}
                       onSelect={() => onSelect(row.step_id)}
                       onOpen={() => onOpen(row.step_id)}
@@ -217,6 +234,7 @@ function StepRow({
   dim,
   selected,
   action,
+  archived,
   round,
   onSelect,
   onOpen,
@@ -225,10 +243,11 @@ function StepRow({
   lane: Lane;
   todos: TodoKey[];
   meta: { text: string; tone: keyof typeof META_TONE };
-  second: string[];
+  second: SecondPart[];
   dim: boolean;
   selected: boolean;
   action: ReturnType<typeof nextAction>;
+  archived: boolean;
   round: (value: number) => string;
   onSelect: () => void;
   onOpen: () => void;
@@ -260,7 +279,7 @@ function StepRow({
       <td className="px-3 py-2.5 font-medium leading-snug">{row.title}</td>
       <td className="px-3 py-2.5">
         <span className="flex items-start gap-1.5">
-          <span className={`mt-0.5 ${LANE_LOOK[lane].fg}`} title={t(LANE_LABEL[lane])}>
+          <span className={`mt-0.5 ${LANE_LOOK[lane].fg}`} title={t(stepLaneLabel(row, lane))}>
             <LaneIcon lane={lane} />
           </span>
           <span className="min-w-0 text-xs">
@@ -285,11 +304,17 @@ function StepRow({
             ? t("hoursValue", { hours: round(row.hours_per_year) })
             : t("hoursBeforeAfter", { before: round(row.hours_per_year), after: round(after ?? 0) })}
       </td>
-      <td className="px-3 py-2 text-right">
+      {/* A disabled button takes no pointer: the hover - and the click, which
+          opens the step - go to the cell under it, so the cell carries the
+          reason for the mouse. The button carries it too, for a screen
+          reader, as the other disabled buttons of the section do. */}
+      <td className="px-3 py-2 text-right" title={archived && action ? t("archivedReadOnly") : undefined}>
         {action && (
           <Button
             size="sm"
             variant={todos[0] === "people" || todos[0] === "checkers" ? "default" : "outline"}
+            disabled={archived}
+            title={archived ? t("archivedReadOnly") : undefined}
             onClick={(e) => {
               e.stopPropagation();
               onOpen();

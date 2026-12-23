@@ -68,3 +68,54 @@ export function mainSubjectArea(
   );
   return main ? main[0] : null;
 }
+
+/**
+ * HRP-1281: the area a division works under - its own, else its nearest
+ * ancestor's, as `effective_areas` resolves it on the backend. A parent
+ * cycle or a parent outside the list ends the walk without an area.
+ */
+export function inheritedSubjectArea(
+  divisions: readonly {
+    id: string;
+    parent_id: string | null;
+    subject_area: SubjectArea | null;
+  }[],
+  id: string | null | undefined,
+): SubjectArea | null {
+  const byId = new Map(divisions.map((d) => [d.id, d]));
+  const seen = new Set<string>();
+  let node = id ? byId.get(id) : undefined;
+  while (node && !seen.has(node.id)) {
+    if (node.subject_area) return node.subject_area;
+    seen.add(node.id);
+    node = node.parent_id ? byId.get(node.parent_id) : undefined;
+  }
+  return null;
+}
+
+/** HRP-1281: the area field of a division window - what it shows, and whether
+ *  the form put that value there (`auto`) or a person picked it. */
+export interface AreaField {
+  value: SubjectArea | "";
+  auto: boolean;
+}
+
+/**
+ * HRP-1281: the area field after the parent select changed.
+ *
+ * A parent with an area - its own or an inherited one - puts it in the field,
+ * over a hand pick too. A parent without one, the top level and, when
+ * editing, the parent the division is saved under bring nothing: the field
+ * gives back what the form had put there and shows the division's own area
+ * again (`own` - none for a new division, the saved one for an existing), so
+ * an area nobody chose is never saved. A hand pick stays.
+ */
+export function areaAfterParentChange(
+  field: AreaField,
+  parentArea: SubjectArea | null,
+  own: SubjectArea | "",
+  backToSavedParent = false,
+): AreaField {
+  if (parentArea && !backToSavedParent) return { value: parentArea, auto: true };
+  return field.auto ? { value: own, auto: false } : field;
+}

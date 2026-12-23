@@ -218,11 +218,7 @@ class TestStoredSummary:
 
         result = await coverage.compute(db, tenant.id, c.id, schedule_mapping=False)
         steps = (
-            (
-                await db.execute(
-                    select(WorkStep).where(WorkStep.container_id == c.id)
-                )
-            )
+            (await db.execute(select(WorkStep).where(WorkStep.container_id == c.id)))
             .scalars()
             .all()
         )
@@ -248,6 +244,7 @@ class TestManualPack:
             "agent_id": None,
             "agent_name": None,
             "agent_manual": False,
+            "agent_category": None,
             # HRP-1295: no run report key.
             "reporting": False,
         }
@@ -257,27 +254,45 @@ class TestManualPack:
             ("not_automated_yet", "drafting")
         ]
 
-    async def test_the_tenants_agent_of_the_named_pack_is_named(
+    async def test_the_tenants_agents_of_the_named_pack_are_offered(
         self, db, tenant, user, seeded
     ):
+        """The company named the role, so the codes are not asked: its bots
+        are the ones offered. HRP-1325: offered - none stands on the step
+        until the company puts it there."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1"])
         other = await _agent(db, tenant, user, "extraction", name="Matcher")
         mine = await _agent(db, tenant, user, "drafting", name="Writer")
+
+        def offered(row):
+            return row["fitting_bot_ids"]
+
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["agent"]["agent_id"] == other["id"]
-        assert row["agent"]["pack_manual"] is False
+        assert (row["agent"]["agent_id"], row["agent"]["pack_manual"]) == (None, False)
+        # Matcher is of the step's role; Writer holds P1 and brings its own.
+        assert offered(row) == [other["id"], mine["id"]]
 
         await _patch(db, tenant, step, manual_pack_id=await _pack_id(db, "drafting"))
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["agent"]["agent_id"] == mine["id"]
-        assert row["agent"]["agent_name"] == "Writer"
-        assert row["agent"]["pack_manual"] is True
+        assert (row["agent"]["agent_id"], row["agent"]["pack_manual"]) == (None, True)
+        assert offered(row) == [mine["id"]]
 
-        await _patch(db, tenant, step, manual_pack_id=None)
+        await _patch(db, tenant, step, manual_agent_id=mine["id"])
         row, _ = await _row(db, tenant, c, step["id"])
-        assert row["agent"]["agent_id"] == other["id"]
-        assert row["agent"]["pack_manual"] is False
+        assert row["agent"]["agent_name"] == "Writer"
+        assert offered(row) == []
+
+        # Back to the computed role: the bot of the named one goes with it.
+        patched = await _patch(db, tenant, step, manual_pack_id=None)
+        assert patched["manual_agent_id"] is None
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (
+            row["agent"]["pack_code"],
+            row["agent"]["pack_manual"],
+            row["agent"]["agent_id"],
+        ) == ("extraction", False, None)
+        assert offered(row) == [other["id"], mine["id"]]
 
     async def test_a_blocked_step_keeps_the_named_pack_out_of_the_match(
         self, db, tenant, user, seeded
@@ -350,6 +365,48 @@ class TestManualPack:
             False,
         )
         assert await coverage.gaps(db, tenant.id, c.id)  # and nothing raises
+
+    async def test_a_bot_of_a_vanished_pack_is_not_offered(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1325: "Fits" is what the PATCH takes. A bot of the tenant's own
+        role that covers the step is offered with its role; once that role
+        is switched off the PATCH refuses the role, so the bot is not
+        offered either."""
+        from app.core.errors import AppError
+        from app.modules.ai_workforce import service as agents_service
+        from app.modules.ai_workforce.schemas import AgentCreate, PrimitiveOverride
+
+        own = _own_pack(tenant.id)
+        db.add(own)
+        await db.commit()
+        bot = await agents_service.create_agent(
+            db,
+            tenant.id,
+            AgentCreate(
+                name="Own bot",
+                category="other",
+                pack_id=own.id,
+                primitives=[PrimitiveOverride(code="P1", mode="add")],
+            ),
+            user_id=user.id,
+        )
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["fitting_bot_ids"] == [bot["id"]]
+
+        await db.execute(
+            update(AIAgentPack).where(AIAgentPack.id == own.id).values(is_active=False)
+        )
+        await db.commit()
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["fitting_bot_ids"] == []
+        with pytest.raises(AppError) as exc:
+            await _patch(
+                db, tenant, step, manual_agent_id=bot["id"], manual_pack_id=own.id
+            )
+        assert exc.value.code == "work_step_pack_invalid"
 
     async def test_patch_refuses_a_pack_the_tenant_cannot_see(
         self, db, tenant, user, seeded

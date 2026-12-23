@@ -31,9 +31,19 @@ seeded = _seeded
 BACKEND = Path(__file__).resolve().parents[2]
 
 
-def _row(position, pack, mode="automatable", *, hours=None, verdict="agent", name=None):
+def _row(
+    position,
+    pack,
+    mode="automatable",
+    *,
+    hours=None,
+    verdict="agent",
+    name=None,
+    category=None,
+):
     # ``review_human_share`` the way ``coverage.review_share`` sets it: the
-    # default share inside the review bucket, nothing outside it.
+    # default share inside the review bucket, nothing outside it. HRP-1325: a
+    # bot on a row is one the company put on the step.
     share = (
         coverage.DEFAULT_REVIEW_HUMAN_SHARE
         if mode is not None and coverage.BUCKET_OF_MODE[mode] == "to_review"
@@ -48,7 +58,16 @@ def _row(position, pack, mode="automatable", *, hours=None, verdict="agent", nam
         "hours_per_year": hours,
         "review_human_share": share,
         "agent": pack
-        and {"pack_id": None, "pack_code": pack, "agent_id": None, "agent_name": name},
+        and {
+            "pack_id": None,
+            "pack_code": pack,
+            "agent_id": uuid.uuid4() if name else None,
+            "agent_name": name,
+            "agent_manual": bool(name),
+            "agent_category": category if name else None,
+        },
+        # HRP-1324: as ``coverage.compute`` reads a code bot's step.
+        "code_does": category == "code" and bool(name),
     }
 
 
@@ -71,7 +90,6 @@ class TestGroups:
         # 100 of the first step and half of the 50 that go to review -
         # the other half stays with the checker (HRP-861).
         assert extraction["hours"] == 125
-        assert extraction["agent_names"] == {"Claude Code"}
         # No estimate is no hours, not a missing group.
         assert groups[2]["hours"] == 0
 
@@ -166,11 +184,14 @@ class TestReadme:
         assert "AI roles this work needs: 2." in text
         assert "## 1. Extraction (`extraction`)" in text
         assert "## 2. Drafting (`drafting`)" in text
-        assert "- Your bot: Claude Code" in text
-        assert "- Your bot: not named yet" in text
+        # Extraction's one step has its bot, named under it; Drafting none.
+        assert text.count("- Your bot: not named yet") == 1
         assert "- Hours a year: about 120" in text
         assert "- Hours a year: not estimated yet" in text
-        assert "  - 1. Step 1 (AI does it) - `skills/pull-the-numbers/SKILL.md`" in text
+        assert (
+            "  - 1. Step 1 (AI does it) - `skills/pull-the-numbers/SKILL.md`\n"
+            "    - Bot for this step: Claude Code\n"
+        ) in text
         assert (
             "  - 2. Step 2 (AI drafts, a person checks) - no bot instruction yet"
             in text
@@ -256,7 +277,9 @@ class TestReadme:
         )
 
 
-async def _ready_skill(db, tenant, step, name, content, *, status="ready"):
+async def _ready_skill(
+    db, tenant, step, name, content, *, status="ready", pack_id=None
+):
     row = WorkStepSkill(
         tenant_id=tenant.id,
         step_id=step["id"],
@@ -264,6 +287,9 @@ async def _ready_skill(db, tenant, step, name, content, *, status="ready"):
         status=status,
         skill_name=name,
         content=content,
+        # The role the file was written for; a step whose role the company
+        # named reads only a file of that role as ready (HRP-863).
+        pack_id=pack_id,
     )
     db.add(row)
     await db.commit()

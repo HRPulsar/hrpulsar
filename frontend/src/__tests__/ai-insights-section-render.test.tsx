@@ -34,7 +34,8 @@ vi.mock("@/lib/api", () => ({
           ? consent
           : url.includes("topup-eligibility")
             ? eligibility
-            : runs,
+            : // Fresh objects on every read, as a real response has.
+              runs.map((run) => ({ ...run })),
       ),
     ),
     post: vi.fn(() => Promise.resolve({ status: "queued" })),
@@ -664,5 +665,50 @@ describe("AI Insights — pre-check rejection (HRP-992)", () => {
     );
     expect(byTestId("ai-analysis-precheck-rejected")).toBeNull();
     expect(container.textContent).toContain("Solid on paper.");
+  });
+});
+
+describe("AI Insights — telling the page a run ended (HRP-1322)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says so once when the run in flight ends, never on a poll that changed nothing", async () => {
+    vi.useFakeTimers();
+    eligibility = mkEligibility();
+    runs.push(mkRun({ id: "run-2", status: "processing", ai_score: null }));
+    const settled = vi.fn();
+    const excerpts = vi.fn();
+    await act(async () => {
+      root.render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <AiInsightsSection
+            candidateId="cand-1"
+            vacancyApplications={[APPLICATION]}
+            hasParsedResume
+            onExcerptsChange={excerpts}
+            onAnalysisSettled={settled}
+          />
+        </NextIntlClientProvider>,
+      );
+    });
+    // Three polls of the run in flight, each with new run objects.
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+    }
+    expect(settled).not.toHaveBeenCalled();
+
+    runs[0] = mkRun({ id: "run-2", status: "completed", ai_score: 0.7 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(settled).toHaveBeenCalledTimes(1);
+    // Nothing is in flight any more: no further polls, no further calls.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 });

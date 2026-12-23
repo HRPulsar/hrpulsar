@@ -28,7 +28,8 @@ test.describe("Vacancy attachments (HRP-846)", () => {
     const vacancy = await resp.json();
 
     await setAuthTokens(page, admin.accessToken, admin.refreshToken);
-    await page.goto(`/recruitment/requisitions/${vacancy.id}`);
+    // HRP-1322: a vacancy opens on its people; the attachments sit on its card.
+    await page.goto(`/recruitment/requisitions/${vacancy.id}?tab=overview`);
 
     const widget = page.getByTestId("vacancy-attachments");
     await expect(widget).toBeVisible({ timeout: 10000 });

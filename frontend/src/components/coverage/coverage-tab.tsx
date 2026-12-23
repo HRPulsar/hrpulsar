@@ -141,6 +141,8 @@ interface ProcessViewProps {
   /** The hours editor for every step, opened from the hours card. */
   hoursOpen: boolean;
   onHoursOpen: (open: boolean) => void;
+  /** HRP-1286: the process is archived - the table's next actions are off. */
+  archived?: boolean;
 }
 
 export function ProcessView({
@@ -161,6 +163,7 @@ export function ProcessView({
   onReload,
   hoursOpen,
   onHoursOpen,
+  archived = false,
 }: ProcessViewProps) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
@@ -261,8 +264,10 @@ export function ProcessView({
     <StepPanel
       key={row.step_id}
       row={row}
+      notes={steps.find((s) => s.id === row.step_id)?.notes}
       ctx={ctx}
       canEdit={canEdit}
+      archived={archived}
       canOpenHireNeed={canOpenHireNeed}
       canRegisterAgent={canRegisterAgent}
       capabilityLabel={capabilityLabel}
@@ -275,7 +280,7 @@ export function ProcessView({
       onAssign={(field) => setAssign({ row, field })}
       onGrounds={(people, count) => setGroundsOf({ people, count })}
       onEditHours={() => setHoursStep(row.step_id)}
-      onOverride={(patch) => void override(row.step_id, patch)}
+      onOverride={(patch) => override(row.step_id, patch)}
       onSaved={saved}
       onChanged={onReload}
     />
@@ -302,6 +307,7 @@ export function ProcessView({
           openItems={openItems}
           onSelect={toggle}
           onOpen={onSelect}
+          archived={archived}
         />
       )}
       {/* HRP-1294: over the view at every width, the view keeps its width and

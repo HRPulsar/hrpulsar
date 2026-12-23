@@ -146,6 +146,44 @@ VACANCIES: list[dict] = [
             "Own the merchant settlement pipeline. Python, FastAPI, "
             "PostgreSQL, Kafka. 50,000 active merchants, 2M transactions/day."
         ),
+        # HRP-1353: the Overview tab prints every one of these, and printed
+        # "---" for all of them. Index into ``EMPLOYEE_ASSIGNMENTS``: Adam
+        # Kovacs, the Backend EM - not Daria Volkova, whose surname the
+        # headline candidate Elena Volkova shares in en and ru.
+        "hiring_manager_index": 0,
+        "requirements": (
+            "6+ years of backend development, 3+ of them owning a production service.\n"
+            "Python in production: asyncio, typing, profiling.\n"
+            "PostgreSQL beyond CRUD: query plans, indexes, migrations under load.\n"
+            "Event streaming with Kafka or a similar broker.\n"
+            "Payments or ledger experience is a plus."
+        ),
+        "responsibilities": (
+            "Own the merchant settlement pipeline from ingestion to payout.\n"
+            "Design and review changes to the ledger and reconciliation services.\n"
+            "Take part in the on-call rotation, one week in six.\n"
+            "Mentor two mid-level engineers on the team."
+        ),
+        "conditions": (
+            "Full-time, hybrid: two office days a week in Berlin.\n"
+            "30 days of paid leave.\n"
+            "A yearly budget for conferences and courses.\n"
+            "Relocation support."
+        ),
+        "tasks_main": (
+            "Take over the settlement batch job and cut its run from 4 hours to under 1.\n"
+            "Move reconciliation from nightly batches to Kafka events.\n"
+            "Write the runbook for settlement incidents."
+        ),
+        "tasks_additional": (
+            "Review the SEPA payout integration before the provider switch.\n"
+            "Join the technical interviews for the backend team."
+        ),
+        "tasks_kpi": (
+            "Settlement run finished by 06:00 on 99% of days.\n"
+            "Reconciliation mismatches below 0.01% of transactions.\n"
+            "Every settlement incident gets a post-mortem within 5 working days."
+        ),
         "language": "en",
         "location": "Berlin (hybrid)",
         "employment_type": "full_time",
@@ -197,6 +235,39 @@ VACANCIES: list[dict] = [
             "Shape the recruiter and hiring-manager surfaces. End-to-end "
             "ownership of vacancy, candidate and interview review flows."
         ),
+        "hiring_manager_index": 24,  # Yara Saito, head of Design
+        "requirements": (
+            "5+ years of product design on a B2B or SaaS product.\n"
+            "A portfolio with at least two shipped flows, from research to release.\n"
+            "Figma components and variants; you have contributed to a design system.\n"
+            "You run user interviews yourself."
+        ),
+        "responsibilities": (
+            "Design the recruiter and hiring-manager screens: vacancy, candidate, interview review.\n"
+            "Talk to recruiters every sprint and bring what you learn into the backlog.\n"
+            "Hand over specs the frontend team can build without a follow-up call.\n"
+            "Keep the recruiting screens consistent with the design system."
+        ),
+        "conditions": (
+            "Full-time, remote within EU time zones.\n"
+            "A team week in Berlin twice a year, travel paid.\n"
+            "A yearly learning budget.\n"
+            "A laptop and a monitor of your choice."
+        ),
+        "tasks_main": (
+            "Redesign the candidate page so the decision, the resume and the scores fit one screen.\n"
+            "Test the new Decisions view with five recruiters and ship the fixes.\n"
+            "Document the recruiting patterns in the design system."
+        ),
+        "tasks_additional": (
+            "Review the interview analysis screen with the AI team.\n"
+            "Prepare the screenshots for the help center."
+        ),
+        "tasks_kpi": (
+            "A recruiter decides on a candidate in under 3 minutes in usability tests.\n"
+            "At least 4 of 5 recruiters finish the new flow without help.\n"
+            "No one-off components outside the design system."
+        ),
         "language": "en",
         "location": "Remote (EU timezone)",
         "employment_type": "full_time",
@@ -218,15 +289,47 @@ VACANCIES: list[dict] = [
     {
         "key": "customer-success",
         "anchor_division_key": "gtm",
-        # No Customer Success rung exists on the seeded ladder
-        # (``seed_data_company.POSITIONS``), and anchoring this role to
-        # the nearest commercial one printed "Account Executive" in the
-        # vacancy list — a wrong title reads worse than none. Left NULL
-        # on purpose; adding the position is a company-structure change.
+        # HRP-1353: the ladder carries a Customer Success Lead rung now -
+        # anchoring this role to the nearest commercial one printed
+        # "Account Executive", leaving it NULL printed "---".
+        "position_key": "p-cs-lead",
         "title": "Customer Success Lead — Enterprise",
         "description": (
             "First CS hire. Own onboarding, expansion and retention for our "
             "first 25 enterprise customers."
+        ),
+        "hiring_manager_index": 33,  # Hannah Adler, head of Go-to-Market
+        "requirements": (
+            "5+ years in customer success or account management for B2B SaaS.\n"
+            "You have owned enterprise accounts with 1,000+ seats.\n"
+            "You have built an onboarding or renewal playbook from scratch.\n"
+            "Fluent English; German is a plus."
+        ),
+        "responsibilities": (
+            "Own onboarding, expansion and retention for the first 25 enterprise customers.\n"
+            "Run a quarterly business review with every account.\n"
+            "Bring customer feedback to the product team every month.\n"
+            "Set up the customer success playbook and the account health score."
+        ),
+        "conditions": (
+            "Full-time, Berlin or London office, two remote days a week.\n"
+            "Variable pay tied to net revenue retention.\n"
+            "A yearly learning budget.\n"
+            "Customer travel paid by the company."
+        ),
+        "tasks_main": (
+            "Meet all 25 accounts and agree on success criteria with each.\n"
+            "Write the onboarding playbook and run the next three onboardings with it.\n"
+            "Build a health score from product usage and support data."
+        ),
+        "tasks_additional": (
+            "Find reference customers for the sales team.\n"
+            "Draft the job description for the second CS hire."
+        ),
+        "tasks_kpi": (
+            "Net revenue retention of 110% or more.\n"
+            "Gross churn below 5% a year.\n"
+            "Every new account onboarded within 30 days."
         ),
         "language": "en",
         "location": "Berlin or London",
@@ -357,11 +460,15 @@ def candidates() -> list[dict]:
             "first_name": "Elena",
             "last_name": "Volkova",
             "email": DEMO_FIRST_SCREEN_CANDIDATE_EMAIL,
-            "phone": "+49 30 1234 5678",
+            "phone": "+49 30 23125 001",
             "location": "Berlin, Germany",
             "current_position": "Staff Engineer @ Klarna",
             "years": 9,
-            "linkedin": "linkedin.com/in/elenavolkova",
+            "linkedin": "https://www.linkedin.com/in/elenavolkova-hrp-demo",
+            "recruiter_note": "Offer sent; she asked for a week to decide. Notice period: two months.",
+            # HRP-1353: the stage each held interview took place on - the
+            # Interview row has no stage; ``_seed_stage_history`` reads it.
+            "held_interview_stage": "tech_interview",
             "status": "offer",
             "ai_verdict": "recommended",
             "ai_summary": (
@@ -395,7 +502,8 @@ def candidates() -> list[dict]:
             "location": "Bangalore, India",
             "current_position": "Software Developer @ Freshworks",
             "years": 3,
-            "linkedin": "linkedin.com/in/priyashah",
+            "linkedin": "https://www.linkedin.com/in/priyashah-hrp-demo",
+            "recruiter_note": "Applied through the careers page. Below the senior bar on paper; keep in mind for a middle-level opening.",
             "status": "new",
             "ai_verdict": "not_recommended",
             "ai_summary": (
@@ -414,6 +522,10 @@ def candidates() -> list[dict]:
             "email": "tomas.becker@example.com",
             "phone": "+34 600 123 456",
             "location": "Barcelona, Spain",
+            "linkedin": "https://www.linkedin.com/in/tomasbecker-hrp-demo",
+            "recruiter_note": "Interviewing elsewhere too and wants an answer within two weeks. Salary expectation at the top of the band.",
+            # HRP-1353: his hand-built interview is a recruiter screen.
+            "held_interview_stage": "screening",
             "current_position": "Senior Backend Engineer @ Adyen",
             "years": 7,
             "status": "interview",
@@ -446,7 +558,10 @@ def candidates() -> list[dict]:
             "first_name": "Sofia",
             "last_name": "Hartmann",
             "email": "sofia.hartmann@example.com",
+            "phone": "+49 89 99998 001",
             "location": "Munich, Germany",
+            "linkedin": "https://www.linkedin.com/in/sofiahartmann-hrp-demo",
+            "recruiter_note": "Portfolio review done; next, a design exercise on the candidate page.",
             "current_position": "Senior Product Designer @ FlixBus",
             "years": 8,
             # ``screen`` so the funnel column matches her ``interview=False``
@@ -470,6 +585,7 @@ def candidates() -> list[dict]:
             "analysis_mode": "full",
             "next_step": "final_decision",
             "title_prefix": "Portfolio review — ",
+            "held_interview_stage": "tech_interview",
             "duration_minutes": 45,
             "days_ago": 4,
             "transcript": _SOFIA_TRANSCRIPT,
@@ -558,7 +674,10 @@ def candidates() -> list[dict]:
             "first_name": "James",
             "last_name": "O'Brien",
             "email": "james.obrien@example.com",
+            "phone": "+353 1 234 5678",
             "location": "Dublin, Ireland",
+            "linkedin": "https://www.linkedin.com/in/jamesobrien-hrp-demo",
+            "recruiter_note": "Referred by a designer on the team. The portfolio is mostly dashboards; ask for an onboarding or content flow.",
             "current_position": "Product Designer @ Revolut",
             "years": 5,
             "status": "new",
@@ -635,7 +754,10 @@ def candidates() -> list[dict]:
             "first_name": "Aisha",
             "last_name": "Patel",
             "email": "aisha.patel@example.com",
+            "phone": "+44 20 7946 0321",
             "location": "London, UK",
+            "linkedin": "https://www.linkedin.com/in/aishapatel-hrp-demo",
+            "recruiter_note": "Hiring manager interview done. Salary expectation above the band; discuss variable pay.",
             "current_position": "Senior CSM @ Gong",
             "years": 7,
             "status": "interview",
@@ -648,6 +770,7 @@ def candidates() -> list[dict]:
             "analysis_mode": "full",
             "next_step": "final_decision",
             "title_prefix": "Hiring manager interview — ",
+            "held_interview_stage": "manager_interview",
             "duration_minutes": 40,
             "days_ago": 6,
             "transcript": _AISHA_TRANSCRIPT,

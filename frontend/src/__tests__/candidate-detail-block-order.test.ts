@@ -1,6 +1,7 @@
-// HRP-424: the right-hand column of the candidate page must follow the
+// HRP-424: the main column of the candidate page must follow the
 // sourcing timeline:
-//   Parsed resume -> Vacancy applications -> AI Insights ->
+//   Parsed resume -> Against the role profile (HRP-1322) ->
+//   Vacancy applications -> AI Insights ->
 //   Interview questions -> Interviews -> Manager assessments
 // The HRP-205 hiring-manager flag still lifts the questions to the top,
 // but the remaining blocks keep the chronological order underneath it.
@@ -29,13 +30,13 @@ describe("Candidate detail block order (HRP-424)", () => {
 
   it("uses the chronological default order", () => {
     expect(FLAT).toContain(
-      ": [ resumeSection, applicationsSection, insightsSection, questionsSection, ];",
+      ": [ resumeSection, coverageSection, applicationsSection, insightsSection, questionsSection, ];",
     );
   });
 
   it("keeps questions on top for hiring managers with the flag on", () => {
     expect(FLAT).toContain(
-      "questionsAboveResume && isHiringManager ? [ questionsSection, resumeSection, applicationsSection, insightsSection, ]",
+      "questionsAboveResume && isHiringManager ? [ questionsSection, resumeSection, coverageSection, applicationsSection, insightsSection, ]",
     );
   });
 

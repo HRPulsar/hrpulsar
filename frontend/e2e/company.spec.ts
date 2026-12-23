@@ -1,5 +1,8 @@
+import type { Locator, Page } from "@playwright/test";
+
 import { test, expect } from "./fixtures";
 import {
+  apiSend,
   createDivision,
   provisionTenantMember,
   registerUser,
@@ -207,6 +210,140 @@ test.describe("Division CRUD", () => {
     await expect(
       page.getByTestId("confirm-dialog-btn-cancel"),
     ).toBeVisible({ timeout: 10000 });
+  });
+});
+
+// HRP-1281: the area field of a division window follows the parent select.
+// A parent with an area puts it in; a parent without one, the top level and,
+// when editing, the saved parent give back what the form had put in; an area
+// picked by hand stays until a parent with an area replaces it. One test per
+// window, each on divisions of its own.
+test.describe("Division subject area follows the parent", () => {
+  let accessToken: string;
+  let refreshToken: string;
+  let salesEuId: string;
+  let legalId: string;
+  let officeId: string;
+  let treeDeskId: string;
+  let cardDeskId: string;
+
+  test.beforeAll(async ({ browser }) => {
+    const page = await browser.newPage();
+    const creds = await registerUser(page);
+    accessToken = creds.accessToken;
+    refreshToken = creds.refreshToken;
+    const api = { page, accessToken };
+    const post = (data: Record<string, unknown>) =>
+      apiSend(api, "post", "/divisions", data);
+    const sales = await post({ name: "Sales branch", subject_area: "sales" });
+    // No area of its own: it works under Sales, inherited.
+    salesEuId = (await createDivision(api, "Sales branch EU", sales.id)).id;
+    legalId = (await post({ name: "Legal branch", subject_area: "legal" })).id;
+    // No area anywhere up this branch.
+    officeId = (await createDivision(api, "Office branch")).id;
+    treeDeskId = (
+      await post({ name: "Tree desk", parent_id: officeId, subject_area: "finance" })
+    ).id;
+    // Inherits Sales: no area of its own.
+    cardDeskId = (await createDivision(api, "Card desk", sales.id)).id;
+    await page.close();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    await setAuthTokens(page, accessToken, refreshToken);
+  });
+
+  const pick = async (page: Page, select: Locator, name: string) => {
+    await select.click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  const saved = (page: Page, method: string) =>
+    page.waitForResponse(
+      (r) => r.url().includes("/divisions") && r.request().method() === method,
+    );
+
+  test("the create window of the tree", async ({ page }) => {
+    await page.goto("/company");
+    const area = page.getByTestId("company-modal-division-select-subject-area");
+    const parent = page.getByTestId("company-modal-division-select-parent");
+    await page.getByTestId(`company-division-${salesEuId}-actions`).click();
+    await page.getByTestId(`company-division-${salesEuId}-btn-add-child`).click();
+    // The parent's area, inherited from its own parent.
+    await expect(area).toContainText("Sales");
+    await pick(page, parent, "Legal branch");
+    await expect(area).toContainText("Legal & compliance");
+    // A parent with no area, and the top level, take back the form's value.
+    await pick(page, parent, "Office branch");
+    await expect(area).toContainText("None");
+    await pick(page, parent, "— Sales branch EU");
+    await expect(area).toContainText("Sales");
+    await pick(page, parent, "None (top level)");
+    await expect(area).toContainText("None");
+    // A hand pick is not the form's to take back.
+    await pick(page, area, "Finance & accounting");
+    await pick(page, parent, "Office branch");
+    await expect(area).toContainText("Finance & accounting");
+    await page.getByTestId("company-modal-division-input-name").fill("New desk");
+    const created = saved(page, "POST");
+    await page.getByTestId("company-modal-division-btn-submit").click();
+    const body = await (await created).json();
+    expect(body.subject_area).toBe("finance");
+    expect(body.parent_id).toBe(officeId);
+  });
+
+  test("the edit window of the tree", async ({ page }) => {
+    await page.goto("/company");
+    const area = page.getByTestId("company-modal-division-select-subject-area");
+    const parent = page.getByTestId("company-modal-division-select-parent");
+    await page.getByTestId(`company-division-${treeDeskId}-actions`).click();
+    await page.getByTestId(`company-division-${treeDeskId}-btn-edit`).click();
+    await expect(area).toContainText("Finance & accounting");
+    await pick(page, parent, "— Sales branch EU");
+    await expect(area).toContainText("Sales");
+    // Back under the saved parent the saved area returns.
+    await pick(page, parent, "Office branch");
+    await expect(area).toContainText("Finance & accounting");
+    // A hand pick outlives a parent without an area...
+    await pick(page, area, "People (HR)");
+    await pick(page, parent, "None (top level)");
+    await expect(area).toContainText("People (HR)");
+    // ...and a parent with one replaces it.
+    await pick(page, parent, "Legal branch");
+    await expect(area).toContainText("Legal & compliance");
+    await pick(page, area, "People (HR)");
+    await pick(page, parent, "None (top level)");
+    await expect(area).toContainText("People (HR)");
+    const updated = saved(page, "PUT");
+    await page.getByTestId("company-modal-division-btn-submit").click();
+    const body = await (await updated).json();
+    expect(body.subject_area).toBe("hr");
+    expect(body.parent_id).toBeNull();
+  });
+
+  test("the edit window of the division's card", async ({ page }) => {
+    await page.goto(`/company/divisions/${cardDeskId}`);
+    await page.getByTestId("division-detail-btn-edit").click();
+    const area = page.getByTestId("division-detail-modal-edit-select-subject-area");
+    const parent = page.getByTestId("division-detail-modal-edit-select-parent");
+    // It inherits: no area of its own, and opening the window puts none in.
+    await expect(area).toContainText("None");
+    await pick(page, parent, "Legal branch");
+    await expect(area).toContainText("Legal & compliance");
+    // Back under the saved parent: no copy of that parent's area.
+    await pick(page, parent, "Sales branch");
+    await expect(area).toContainText("None");
+    // A hand pick outlives a parent without an area...
+    await pick(page, area, "Finance & accounting");
+    await pick(page, parent, "Office branch");
+    await expect(area).toContainText("Finance & accounting");
+    // ...and a parent with one replaces it.
+    await pick(page, parent, "Legal branch");
+    await expect(area).toContainText("Legal & compliance");
+    const moved = saved(page, "PUT");
+    await page.getByTestId("division-detail-modal-edit-btn-submit").click();
+    const body = await (await moved).json();
+    expect(body.subject_area).toBe("legal");
+    expect(body.parent_id).toBe(legalId);
   });
 });
 

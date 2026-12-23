@@ -105,6 +105,9 @@ NON_CONTENT_FIELDS = (
             "manual_pack_id",
             # HRP-1291: which bot does it, not what it is.
             "manual_agent_id",
+            # HRP-1324: nor is whether code does it, or that code's name.
+            "by_code",
+            "code_name",
             "hourly_rate",
         }
     )
@@ -128,6 +131,8 @@ STEP_FIELDS = (
     "manual_mode",
     "manual_pack_id",
     "manual_agent_id",
+    "by_code",
+    "code_name",
     "hourly_rate",
 )
 
@@ -217,6 +222,20 @@ def _content_changed(container: WorkContainer) -> None:
         container.status = "draft"
 
 
+async def _step_counts(db: AsyncSession, container_id: uuid.UUID) -> tuple[int, int]:
+    """The steps of a container: how many there are, and how many of them
+    are not accepted yet."""
+    total, pending = (
+        await db.execute(
+            select(
+                func.count(WorkStep.id),
+                func.count(WorkStep.id).filter(WorkStep.state != "accepted"),
+            ).where(WorkStep.container_id == container_id)
+        )
+    ).one()
+    return total, pending
+
+
 async def _derive_status(db: AsyncSession, container: WorkContainer) -> None:
     """The inverse of ``_content_changed`` for a deletion: with the step
     gone, a breakdown whose every remaining step is accepted is active
@@ -224,14 +243,7 @@ async def _derive_status(db: AsyncSession, container: WorkContainer) -> None:
     with nothing left to accept."""
     if container.status == "archived":
         return
-    total, pending = (
-        await db.execute(
-            select(
-                func.count(WorkStep.id),
-                func.count(WorkStep.id).filter(WorkStep.state != "accepted"),
-            ).where(WorkStep.container_id == container.id)
-        )
-    ).one()
+    total, pending = await _step_counts(db, container.id)
     if total and not pending:
         container.status = "active"
     elif not total and container.status == "active":
@@ -307,6 +319,19 @@ async def update_container(
                 },
                 user_id,
             )
+    if changes.get("status") == "draft":
+        # HRP-1286: ``draft`` is "out of the archive", and the status comes
+        # off the steps - ``active`` when every one is accepted - never on
+        # the caller's word. The status before the archive is not stored and
+        # need not be: nothing in an archived container changes. Read on
+        # every such request, not only on an archived row, so a second
+        # Restore (another tab, a retry after a timeout) lands on the same
+        # status instead of taking the acceptance away - and read before
+        # anything is written, so that a Restore which changes nothing
+        # writes nothing: an interim ``draft`` would touch the row and move
+        # the process to the top of the list.
+        total, pending = await _step_counts(db, row.id)
+        changes["status"] = "active" if total and not pending else "draft"
     for key, value in changes.items():
         setattr(row, key, value)
     await db.commit()
@@ -1003,7 +1028,9 @@ async def _role_after(
     changes: Mapping[str, Any],
 ) -> uuid.UUID | None:
     """HRP-1291: the AI role (pack id) the step has once ``changes`` land,
-    read before anything is written; None without one."""
+    read before anything is written; None without one. The role the
+    coverage row shows (``coverage.step_role``): it does not depend on the
+    bot, so a bot the row shows on the step is one this accepts."""
     from app.modules.work import coverage
 
     # Never added to the session: the step as this PATCH would leave it.
@@ -1011,7 +1038,7 @@ async def _role_after(
         id=step.id,
         **{key: changes.get(key, getattr(step, key)) for key in STEP_FIELDS},
     )
-    agent = await coverage.step_agent(db, tenant_id, planned, manual_agent=False)
+    agent = await coverage.step_agent(db, tenant_id, planned)
     return agent["pack_id"] if agent else None
 
 
@@ -1033,6 +1060,43 @@ async def _ensure_step_bot(
         or bot.pack_id != role
     ):
         raise AppError("work_step_agent_invalid", 422)
+
+
+async def _code_bot_on(
+    db: AsyncSession, tenant_id: uuid.UUID, step: WorkStep
+) -> AIAgent | None:
+    """HRP-1324: the code bot standing on the step as it is now - the bot of
+    its coverage row (``coverage.step_agent``); None where none stands: a bot
+    moved to another role, left behind by a new role, or put on a step whose
+    mode keeps it with people."""
+    if step.manual_agent_id is None:
+        return None
+    bot = await db.get(AIAgent, step.manual_agent_id)
+    if bot is None or bot.category != "code":
+        return None
+    from app.modules.work import coverage
+
+    agent = await coverage.step_agent(db, tenant_id, step)
+    return bot if agent and agent["agent_id"] == bot.id else None
+
+
+def _keep_code(
+    step: WorkStep,
+    bot: AIAgent,
+    changes: dict[str, Any],
+    fields: Mapping[str, Any] | None = None,
+) -> None:
+    """HRP-1324: the step's code bot leaves it with its role, and code still
+    does the step: it is marked as code's and named as the screen named it
+    where no name is typed - what the request sets itself stays."""
+    fields = fields or {}
+    if fields.get("by_code") is False:
+        # The request makes it an AI step itself: nothing to keep.
+        return
+    if "by_code" not in fields:
+        changes["by_code"] = True
+    if "code_name" not in fields and not step.code_name:
+        changes["code_name"] = bot.name
 
 
 async def update_step(
@@ -1073,10 +1137,24 @@ async def update_step(
         # it (or is gone). Naming the bot's own role - the one the step has,
         # or the one a reclassification moved it from - keeps the bot.
         bot = await db.get(AIAgent, step.manual_agent_id)
-        if bot is None or bot.pack_id != await _role_after(
-            db, tenant_id, step, changes
-        ):
+        role = await _role_after(db, tenant_id, step, changes)
+        if bot is None or bot.pack_id != role:
+            # HRP-1324: a step code does keeps doing it under its new role -
+            # only where its code bot really stood on it, and only under a
+            # role: with none, the step waits for one as any AI step.
+            standing = await _code_bot_on(db, tenant_id, step)
             changes["manual_agent_id"] = None
+            if standing is not None and role is not None:
+                _keep_code(step, standing, changes, fields)
+    # HRP-1324: code does a step marked so - no AI bot stands on it; asked
+    # for through the API only, the screen offers no such pair.
+    if (fields.get("by_code") or fields.get("manual_agent_id") is not None) and (
+        changes.get("by_code", step.by_code)
+    ):
+        agent_id = changes.get("manual_agent_id", step.manual_agent_id)
+        bot = await db.get(AIAgent, agent_id) if agent_id is not None else None
+        if bot is not None and bot.category != "code":
+            raise AppError("work_step_code_ai_bot", 422)
     people_changed = executor_ids is not None and await _set_executors(
         db, step, executor_ids
     )
@@ -1341,7 +1419,11 @@ async def reclassify_step(
             "work_step_reclassify_failed", 502, error=str(exc) or "service_error"
         ) from exc
 
+    from app.modules.work import coverage as coverage_module
+
     step, container = await _writable_step(db, tenant_id, step_id)
+    # HRP-1324: a code bot standing on the step before the new codes.
+    standing = await _code_bot_on(db, tenant_id, step)
     by_code = {p.code: p for p in primitives}
     wanted = [by_code[c] for c in dict.fromkeys(result["primitives"]) if c in by_code]
     evidence = _evidence_of(result)
@@ -1353,6 +1435,27 @@ async def reclassify_step(
         # Every kept code is a fresh claim, with or without evidence.
         evidence={p.code: evidence.get(p.code, (None, None)) for p in wanted},
     )
+    await db.flush()
+    after = (
+        await coverage_module.step_agent(db, tenant_id, step)
+        if standing is not None
+        else None
+    )
+    if (
+        standing is not None
+        and after is not None
+        and after["agent_id"] != standing.id
+        and coverage_module.effective_mode(step, wanted)
+        in coverage_module.CANDIDATE_MODES
+    ):
+        # The new codes give the step another role, and its code bot stands
+        # on it no longer: code still does it, as after a role named by hand
+        # - while a role takes the step and its mode lets code produce the
+        # work.
+        kept: dict[str, Any] = {}
+        _keep_code(step, standing, kept)
+        for key, value in kept.items():
+            setattr(step, key, value)
     step.responsibility = result["responsibility"]
     step.output_type = result["output_type"]
     # HRP-1281: a hand pick, an area or «any department», outranks the model.
@@ -2155,9 +2258,14 @@ async def start_step_skill(
     if mode is None or mode.startswith("blocked_"):
         raise AppError("work_skill_not_applicable", 422, mode=mode or "no capability")
     packs = await agents_service.list_packs(db, tenant_id)
-    # HRP-863: the skill is written for the pack the coverage row shows.
-    pack = coverage.manual_pack(step.manual_pack_id, packs) or skills.pack_for_step(
-        {p.code for p in primitives}, packs
+    # HRP-863 / HRP-1325: the skill is written for the role the coverage row
+    # shows - read through the same function, not worked out again here.
+    role = await coverage.step_agent(db, tenant_id, step)
+    pack = (
+        next((p for p in packs if p["id"] == role["pack_id"]), None)
+        if role
+        # No role takes the step: the closest pack, then the kind's default.
+        else skills.pack_for_step({p.code for p in primitives}, packs)
     )
     if pack is None:
         fallback = skills.fallback_pack_code(primitives)

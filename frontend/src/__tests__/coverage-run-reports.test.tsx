@@ -116,9 +116,10 @@ async function click(el: HTMLElement | null) {
   });
 }
 
+/** The texts of the second line's parts. */
 async function secondLine(row: CoverageStep, lane: Lane): Promise<string[]> {
   function Probe() {
-    return <output>{JSON.stringify(useStepSecondLine()(row, lane))}</output>;
+    return <output>{JSON.stringify(useStepSecondLine()(row, lane).map((part) => part.text))}</output>;
   }
   await render(<Probe />);
   return JSON.parse(container.querySelector("output")!.textContent!);
@@ -133,7 +134,8 @@ describe("the card's second line", () => {
   it("says nothing new without runs in 30 days, or on a step people do", async () => {
     expect(await secondLine(step({ runs: null }), "review")).toEqual(["Checks: Anna"]);
     expect(await secondLine(step({ runs: runs({ count_30d: 0 }) }), "review")).toEqual(["Checks: Anna"]);
-    expect(await secondLine(step({ mode: "blocked_judgment" }), "people")).toEqual([]);
+    // A step people do is not its bot's to run: who answers, no runs.
+    expect(await secondLine(step({ mode: "blocked_judgment" }), "people")).toEqual(["Answers: Anna"]);
   });
 
   it("says the bot went silent instead of its count", async () => {
@@ -157,7 +159,7 @@ describe("the card's second line", () => {
     review_human_share_default: 50,
     steps: [step(), step({ step_id: "s2", position: 2, runs: runs({ silent: true }) })],
   };
-  const CTX = { candidates: new Set<string>(), botsRequired: true };
+  const CTX = { botsRequired: true };
   const second = (id: string) => byId(`coverage-step-second-${id}`)!;
 
   it("marks a silent bot on the map's card with an orange dot", async () => {
@@ -211,7 +213,7 @@ describe("the hours card", () => {
   it("says the last 30 days by fact against the plan", async () => {
     await render(<ProcessHours coverage={coverage(FACT)} />);
     expect(byId("coverage-hours-fact")!.textContent).toBe(
-      "Last 30 days: 42 h freed · plan 60 h · 2 of 3 AI steps reporting",
+      "Last 30 days: 42 h freed · plan 60 h · 2 of 3 steps reporting",
     );
   });
 
@@ -222,13 +224,13 @@ describe("the hours card", () => {
     };
     // Three runs of a 5-minute step: 0.12 h freed, not "0 h".
     expect(await line({ ...FACT, freed: 0.12, plan_freed: 28.4 })).toBe(
-      "Last 30 days: 0.1 h freed · plan 28 h · 2 of 3 AI steps reporting",
+      "Last 30 days: 0.1 h freed · plan 28 h · 2 of 3 steps reporting",
     );
     expect(await line({ ...FACT, freed: 0.04, plan_freed: 9.94 })).toBe(
-      "Last 30 days: < 0.1 h freed · plan 9.9 h · 2 of 3 AI steps reporting",
+      "Last 30 days: < 0.1 h freed · plan 9.9 h · 2 of 3 steps reporting",
     );
     expect(await line({ ...FACT, freed: 0, plan_freed: 0.5 })).toBe(
-      "Last 30 days: 0 h freed · plan 0.5 h · 2 of 3 AI steps reporting",
+      "Last 30 days: 0 h freed · plan 0.5 h · 2 of 3 steps reporting",
     );
   });
 

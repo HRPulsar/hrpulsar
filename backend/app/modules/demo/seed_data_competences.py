@@ -238,9 +238,10 @@ COMPETENCES: list[dict] = [
 #
 # Each row says: "for the (grade, specialization) ladder cell, you need
 # this competence at least at this skill level". The seed materialises
-# rows for the five specializations that have a grade ladder (backend-dev,
+# rows for every specialization that has a grade ladder (backend-dev,
 # frontend-dev, product-mgmt, product-design, sales — the sales ladder
-# was added with the HRP-612 storyline so its heroes have a growth path).
+# was added with the HRP-612 storyline so its heroes have a growth path —
+# and people-operations, the Recruitment Lead's single cell, HRP-1353).
 
 GRADE_COMPETENCE_LINKS: list[dict] = [
     # ----- Backend ladder -----
@@ -668,6 +669,21 @@ GRADE_COMPETENCE_LINKS: list[dict] = [
         "specialization_key": "sales",
         "competence_key": "c-sales-discovery",
         "skill_level_key": "sl-l3",
+    },
+    # ----- People Operations (HRP-1353) -----
+    # The Recruitment Lead's only cell; the open vacancy asks for the same
+    # two library competences at the same levels.
+    {
+        "grade_key": "g-lead",
+        "specialization_key": "people-operations",
+        "competence_key": "c-hiring",
+        "skill_level_key": "sl-l3",
+    },
+    {
+        "grade_key": "g-lead",
+        "specialization_key": "people-operations",
+        "competence_key": "c-cross-fn",
+        "skill_level_key": "sl-l2",
     },
 ]
 

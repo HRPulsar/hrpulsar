@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { useTranslations } from "next-intl";
+import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -28,12 +30,13 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
-  confirmLabel = "Confirm",
-  cancelLabel = "Cancel",
+  confirmLabel,
+  cancelLabel,
   destructive,
   onConfirm,
   testId,
 }: ConfirmDialogProps) {
+  const t = useTranslations("common");
   const [busy, setBusy] = useState(false);
 
   async function handleConfirm() {
@@ -61,15 +64,19 @@ export function ConfirmDialog({
             onClick={() => onOpenChange(false)}
             disabled={busy}
           >
-            {cancelLabel}
+            {cancelLabel ?? t("cancel")}
           </Button>
           <Button
             variant={destructive ? "destructive" : "default"}
             onClick={handleConfirm}
             disabled={busy}
+            aria-busy={busy}
             data-testid={testId ? `${testId}-confirm` : undefined}
           >
-            {busy ? "..." : confirmLabel}
+            {/* No words of its own while busy: the label stays in the
+                caller's language, a spinner says the rest. */}
+            {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+            {confirmLabel ?? t("confirm")}
           </Button>
         </DialogFooter>
       </DialogContent>

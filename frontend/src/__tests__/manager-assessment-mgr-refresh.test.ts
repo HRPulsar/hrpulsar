@@ -52,7 +52,11 @@ describe("Manager score refresh on the candidate page (HRP-812)", () => {
   });
 
   it("is answered by the page re-reading the candidate card", () => {
-    expect(PAGE).toContain("onScoresChanged={() => void load()}");
+    // HRP-1322: and the decision rail, whose queue status reads the same
+    // score off the vacancy's own row.
+    expect(PAGE).toContain(
+      "onScoresChanged={() => { void load(); bumpDecision(); }}",
+    );
   });
 
   it("does not turn that re-read into a vacancy/scales/profile refetch", () => {

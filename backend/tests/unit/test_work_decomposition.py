@@ -182,7 +182,7 @@ class TestCorpus:
             assert 2 <= len(runs) <= 6, question["title"]
         system = prompts.build_system_prompt(catalog_data.PRIMITIVES)
         assert "`phase`: a short name, one to three words" in system
-        assert prompts.PROMPT_VERSION == "v2work.v15"
+        assert prompts.PROMPT_VERSION == "v2work.v16"
 
     def test_the_classification_takes_a_known_area_and_drops_the_rest(self):
         """HRP-1281: a key off the list, in another case or empty costs the
@@ -205,7 +205,74 @@ class TestCorpus:
         assert all(f"`{key}`" in task for key in SUBJECT_AREAS)
         used = {s["subject_area"] for _q, a in _examples.EXAMPLES for s in a["steps"]}
         assert None in used and used - {None} <= set(SUBJECT_AREAS)
-        assert prompts.PROMPT_VERSION == "v2work.v15"
+        assert prompts.PROMPT_VERSION == "v2work.v16"
+
+    def test_a_reclassification_request_says_what_the_comment_may_do(self):
+        """HRP-1328: the comment gives codes to a step that had none, changes
+        the output type and may be quoted - said in the request, so the
+        breakdown's own classification prompt is what it was. Every
+        reclassification carries a comment, so the request also says what a
+        comment does not do: the conventions' empty list stands."""
+        container = {"type": "process", "title": "T", "description": "D", "goal": None}
+        steps = [{"title": "One"}, {"title": "Send it"}]
+        commented = prompts.build_classify_user_prompt(
+            container, steps, only=1, comment="A bot sends it"
+        )
+        for phrase in (
+            "Comment from the company on this step: A bot sends it",
+            "counts as part of this step's description",
+            # When, how often, which of our own people and with what tool
+            # change nothing...
+            "the conventions hold as they are, their empty list included",
+            "which of the company's own people does it",
+            "changes nothing in the codes",
+            "a person using a tool or a service is still the doer",
+            # ...and the comment changes the codes three ways, each by the
+            # conventions. One: it describes work - an open list.
+            "The comment changes the codes in three cases",
+            "it describes work done in the step",
+            "any work the conventions give a code to",
+            "even where the title alone would get an empty list",
+            # Two: it says the step is no work with a capability - codes go.
+            "only a signature under a decision already made, or an approval "
+            "made by an outside party",
+            "an empty list, even where the title alone would get codes",
+            # Three: a program as the doer - on a step that would stay empty
+            # and is no signature or approval; a step with codes keeps them.
+            "only for a step the conventions would leave with an empty list",
+            "a step that has codes keeps them whatever runs it",
+            "unless the step is a signature or an approval",
+            "a script, a bot or another program carries the step out on its own",
+            "the code of that operation by the conventions",
+            "`output_type`: `draft` when the comment says the result stays inside",
+            "A comment that says neither leaves it",
+            # One evidence rule, for the description and the comment together.
+            "a verbatim fragment of the description or of the comment",
+            "a code you can tie to a fragment of neither gets confidence 0.5 or lower",
+        ):
+            assert phrase in commented, phrase
+        # Which code an operation gets is the conventions' to say: the rules
+        # name none of the catalog's, so no code here can drift from it.
+        named = [
+            p["code"]
+            for p in catalog_data.PRIMITIVES
+            if re.search(rf"\b{re.escape(p['code'])}\b", prompts._COMMENT_RULES)
+        ]
+        assert named == []
+        # No comment, no rules: the whole list, or one step asked for again.
+        for plain in (
+            prompts.build_classify_user_prompt(container, steps),
+            prompts.build_classify_user_prompt(container, steps, only=1),
+        ):
+            assert "the comment" not in plain
+        task = prompts.classify_system_blocks(catalog_data.PRIMITIVES)[1]
+        assert "would get an empty list" not in task
+        # The task block keeps its own wording of the rule the request restates.
+        assert (
+            "A code you cannot tie to a fragment of the description gets "
+            "confidence 0.5 or lower" in task
+        )
+        assert prompts.PROMPT_VERSION == "v2work.v16"
 
     def test_a_phase_is_trimmed_and_cut_not_refused(self):
         """A paid answer is not failed over a stage name: blank is none and
@@ -456,6 +523,42 @@ class TestWorker:
             None,
         )
         assert "classifying" in sess.error_message
+
+    async def test_the_session_says_how_many_estimates_were_dropped(
+        self, auth_client, db, tenant, user, primitives, session_factory
+    ):
+        """HRP-1327: the run's payload carries the count, and the session
+        endpoint hands it out - a step without hours is explained without
+        the worker's log."""
+        c = await _container(db, tenant, user)
+        sess = await service.create_session(db, tenant.id, user.id, c.id)
+        estimates = ({"hours_per_run": 0.004}, {"hours_per_run": 0}, {})
+
+        def _answer(*_a, schema=None, **_k):
+            if schema is not DecompositionSchema:
+                return schema.model_validate(_CLASSES)
+            steps = [
+                {**step, "runs_per_year": 250, **hours}
+                for step, hours in zip(_PAYLOAD["steps"], estimates, strict=True)
+            ]
+            return schema.model_validate({"steps": steps})
+
+        with patch.object(llm_client, "generate_json", side_effect=_answer):
+            result = await tasks.execute_session(session_factory, sess.id)
+        assert result["status"] == "ready"
+        # The worker wrote through its own session; the request shares ``db``.
+        await db.refresh(sess)
+        read = await auth_client.get(f"/api/work/decomposition/sessions/{sess.id}")
+        assert read.status_code == 200, read.text
+        payload = read.json()["payload"]
+        assert payload["dropped"] == {"hours_per_run": 1, "runs_per_year": 0}
+        # Seconds of work are hours all the same; a zero is dropped; the
+        # third step keeps the number it was given.
+        assert [s["hours_per_run"] for s in payload["steps"]] == [
+            tasks.HOURS_PER_RUN_MIN,
+            None,
+            2,
+        ]
 
     async def test_cancel_between_phases_is_not_billed(
         self, db, tenant, user, primitives, session_factory
@@ -898,6 +1001,88 @@ class TestReclassify:
             )
         assert await _verdict() == "out_of_scope"
 
+    async def test_reclassify_by_a_comment_gives_codes_and_another_output_type(
+        self, auth_client, db, tenant, user, primitives
+    ):
+        """HRP-1328: a step the breakdown left without codes gets them from
+        the company's comment, its output type follows the comment, and the
+        answer of ``POST /steps/{id}/reclassify`` already carries both."""
+        c, _first, _second = await self._two_steps(db, tenant, user)
+        sent = await service.create_step(
+            db, tenant.id, c.id, StepCreate(title="Email the issue")
+        )
+
+        def _answer(codes, output_type, quote=None):
+            def _reply(prompt, *_a, schema=None, **_k):
+                seen.append(prompt)
+                return schema.model_validate(
+                    {
+                        "steps": [
+                            {
+                                "primitives": codes,
+                                "responsibility": "reputational",
+                                "output_type": output_type,
+                                "evidence": [
+                                    {"code": code, "quote": quote, "confidence": 0.82}
+                                    for code in codes
+                                ],
+                            }
+                        ]
+                    }
+                )
+
+            return _reply
+
+        async def _verdict():
+            with patch.object(coverage, "_schedule_mapping", new=AsyncMock()):
+                result = await coverage.compute(db, tenant.id, c.id)
+            return next(s for s in result["steps"] if s["step_id"] == sent["id"])[
+                "verdict"
+            ]
+
+        seen: list[str] = []
+        # As the breakdown leaves a step that only carries out a decision.
+        with patch.object(
+            llm_client, "generate_json", side_effect=_answer([], "external_change")
+        ):
+            empty = await service.reclassify_step(
+                db, tenant.id, sent["id"], ReclassifyRequest(comment="the send")
+            )
+        assert empty["primitive_codes"] == []
+        assert await _verdict() == "out_of_scope"
+
+        comment = "A bot picks the segment by the sending rules; the editor checks"
+        with patch.object(
+            llm_client,
+            "generate_json",
+            side_effect=_answer(["P3"], "draft", "picks the segment by the sending"),
+        ):
+            answered = await auth_client.post(
+                f"/api/work/steps/{sent['id']}/reclassify", json={"comment": comment}
+            )
+        assert answered.status_code == 200, answered.text
+        updated = answered.json()
+        # The request told the model what the comment may do.
+        assert f"Comment from the company on this step: {comment}" in seen[-1]
+        assert "would get an empty list" in seen[-1]
+        assert updated["primitive_codes"] == ["P3"]
+        assert updated["capabilities"] == [
+            {
+                "code": "P3",
+                "confidence": 0.82,
+                "quote": "picks the segment by the sending",
+                "confirmed": False,
+            }
+        ]
+        assert updated["output_type"] == "draft"
+        stored = await db.scalar(
+            select(WorkStep)
+            .where(WorkStep.id == sent["id"])
+            .execution_options(populate_existing=True)
+        )
+        assert (stored.output_type, stored.classification_comment) == ("draft", comment)
+        assert await _verdict() != "out_of_scope"
+
     async def test_reclassify_failure_leaves_the_step(
         self, db, tenant, user, primitives
     ):
@@ -1209,6 +1394,51 @@ class TestRouter:
         assert sess.params["preset"] is True
         assert sess.params["content_language"] == "en"
 
+    async def test_the_container_says_its_breakdown_is_the_demo_preset(
+        self, auth_client, db, tenant, user
+    ):
+        """HRP-1313: the page names no price for a breakdown that costs
+        nothing. The container says so on every path it comes out alone -
+        create, read, edit - while its description and goal are the seeded
+        ones, in a demo sandbox only; a saved edit of either takes it back.
+        The list does not ask, and says so with a null rather than a no."""
+        from app.modules.demo.seed_data_work import WORK_CONTAINERS
+
+        spec = next(s for s in WORK_CONTAINERS if s.get("preset_steps"))
+        body = {
+            "type": "process",
+            "title": spec["title"],
+            "description": spec["description"],
+            "goal": spec["goal"],
+        }
+        # Not a demo sandbox: the same text is a paid run.
+        paid = await auth_client.post("/api/work/containers", json=body)
+        assert paid.status_code == 201, paid.text
+        assert paid.json()["preset_breakdown"] is False
+        url = f"/api/work/containers/{paid.json()['id']}"
+        assert (await auth_client.get(url)).json()["preset_breakdown"] is False
+
+        tenant.is_demo = True
+        await db.commit()
+        assert (await auth_client.get(url)).json()["preset_breakdown"] is True
+        created = await auth_client.post("/api/work/containers", json=body)
+        assert created.json()["preset_breakdown"] is True
+        listed = (await auth_client.get("/api/work/containers")).json()["items"]
+        assert [c["preset_breakdown"] for c in listed] == [None, None]
+
+        # A saved edit brings the price back, in the PATCH's own answer...
+        edited = await auth_client.patch(url, json={"goal": "Another goal."})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["preset_breakdown"] is False
+        assert (await auth_client.get(url)).json()["preset_breakdown"] is False
+        # ...and the seeded text put back is the preset again.
+        back = await auth_client.patch(url, json={"goal": spec["goal"]})
+        assert back.json()["preset_breakdown"] is True
+        changed = await auth_client.patch(
+            url, json={"description": f"{spec['description']} Edited."}
+        )
+        assert changed.json()["preset_breakdown"] is False
+
     async def test_start_get_apply_cancel(
         self, auth_client, db, tenant, user, primitives, monkeypatch
     ):
@@ -1323,6 +1553,62 @@ def test_normalise_drops_out_of_range_hours():
     assert (steps[0]["hours_per_run"], steps[0]["runs_per_year"]) == (None, None)
     assert (steps[1]["hours_per_run"], steps[1]["runs_per_year"]) == (0.5, 12)
     assert (steps[2]["hours_per_run"], steps[2]["runs_per_year"]) == (None, None)
+
+
+def test_hours_under_the_minimum_are_kept_as_the_minimum():
+    """HRP-1327: a step that takes seconds has hours. The column holds no
+    less than 0.01, so that is what a smaller positive estimate becomes;
+    zero, a negative and anything over the maximum are still dropped."""
+    floor = tasks.HOURS_PER_RUN_MIN
+    for tiny in (0.0001, 0.004, 0.0099):
+        assert tasks._hours({"hours_per_run": tiny})["hours_per_run"] == floor
+    for kept in (floor, 0.05, 200):
+        assert tasks._hours({"hours_per_run": kept})["hours_per_run"] == kept
+    for gone in (0, -1, 200.01, float("nan"), float("inf")):
+        assert tasks._hours({"hours_per_run": gone})["hours_per_run"] is None
+    assert tasks._hours({})["hours_per_run"] is None
+
+
+def test_dropped_estimates_are_counted_in_the_payload_and_logged(caplog):
+    """HRP-1327: what the range check threw away leaves a trace - the line
+    in the worker's log and a count next to the steps, which the session
+    carries to the API. A step the model gave no number for is not a drop."""
+    with caplog.at_level("WARNING", logger=tasks.logger.name):
+        payload = tasks._normalise(
+            [
+                {"title": "a", "primitives": [], "hours_per_run": 500},
+                {"title": "b", "primitives": [], "hours_per_run": 0},
+                {"title": "c", "primitives": [], "hours_per_run": 0.002},
+                {"title": "d", "primitives": [], "runs_per_year": 0},
+                {
+                    "title": "e",
+                    "primitives": [],
+                    "hours_per_run": 1,
+                    "runs_per_year": 12,
+                },
+                {"title": "f", "primitives": []},
+            ],
+            set(),
+        )
+    assert payload["dropped"] == {"hours_per_run": 2, "runs_per_year": 1}
+    assert [s["hours_per_run"] for s in payload["steps"]] == [
+        None,
+        None,
+        tasks.HOURS_PER_RUN_MIN,
+        None,
+        1,
+        None,
+    ]
+    logged = [r.getMessage() for r in caplog.records]
+    assert "work decomposition: dropped hours_per_run=500" in logged
+    assert "work decomposition: dropped hours_per_run=0" in logged
+    assert "work decomposition: dropped runs_per_year=0" in logged
+    assert not any("0.002" in line for line in logged)
+    # Nothing dropped is said too: zeros, not a missing key.
+    assert tasks._normalise([{"title": "g", "primitives": []}], set())["dropped"] == {
+        "hours_per_run": 0,
+        "runs_per_year": 0,
+    }
 
 
 class TestClassificationContract:

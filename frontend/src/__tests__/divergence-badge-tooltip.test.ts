@@ -106,10 +106,27 @@ describe("Divergence badge tooltip (HRP-507)", () => {
     expect(TABLE).toContain(
       "-divergence`} > <DivergenceBadge row={row} vacancyId={vacancyId} /> </td>",
     );
-    // The mobile card, only when there is something to open.
+    // The mobile card, only when the row diverges at all (HRP-1322: on a
+    // competence or on the overall scores - one flag for both).
     expect(TABLE).toContain(
-      '{(row.divergence_count ?? 0) > 0 && ( <div className="mt-2"> <DivergenceBadge row={row} vacancyId={vacancyId} /> </div> )}',
+      '{row.score_divergence && ( <div className="mt-2"> <DivergenceBadge row={row} vacancyId={vacancyId} /> </div> )}',
     );
+  });
+
+  // HRP-1322: a manager score typed into the short dialog reaches no
+  // competence cell, so the row can diverge with a count of zero. The chip
+  // then says "Overall" instead of leaving a dash next to a "Scores
+  // diverge" status.
+  it("shows an Overall chip when only the two overall scores diverge", () => {
+    expect(TABLE).toContain("if (count === 0 && row.score_divergence) {");
+    expect(TABLE).toContain("-divergence-overall`}");
+    expect(TABLE).toContain('{t("candidatesTableDivergenceOverall")}');
+    for (const [locale, catalog] of CATALOGS) {
+      expect(
+        catalog.recruitment.candidatesTableDivergenceOverallHint,
+        locale,
+      ).toContain("{manager}");
+    }
   });
 
   it("translates the visible link in every catalog", () => {

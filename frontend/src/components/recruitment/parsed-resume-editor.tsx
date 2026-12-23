@@ -389,7 +389,11 @@ export function ParsedResumeEditor({
   }
 
   return (
-    <Card data-testid="candidate-card-section-resume" ref={containerRef}>
+    <Card
+      id="resume"
+      data-testid="candidate-card-section-resume"
+      ref={containerRef}
+    >
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
           <Sparkles className="size-4 text-primary" /> {t("resumeEditorTitle")}

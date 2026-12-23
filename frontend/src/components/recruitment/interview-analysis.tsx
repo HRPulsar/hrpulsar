@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import type {
   Interview,
@@ -19,7 +19,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { AlertTriangle, Lightbulb, ShieldAlert, Target, Trophy } from "lucide-react";
 import { ALERT_TONE, BADGE_COLOR } from "@/lib/badge-tones";
-import { analysisFailureText } from "@/lib/recruitment-helpers";
+import { analysisFailureText, formatScore } from "@/lib/recruitment-helpers";
 
 interface CompetenceDictionary {
   [competenceId: string]: { name?: string };
@@ -167,6 +167,7 @@ function CompetenceBars({
   hasMedia: boolean;
 }) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   if (competences.length === 0) {
     return (
       <p className="text-xs text-muted-foreground">
@@ -188,7 +189,7 @@ function CompetenceBars({
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium">{name}</span>
               <span className="text-muted-foreground">
-                {score != null ? Number(score).toFixed(1) : "—"} ·{" "}
+                {score != null ? formatScore(Number(score), locale) : "—"} ·{" "}
                 {competenceAssessmentStatusLabel(t, c.status)}
               </span>
             </div>

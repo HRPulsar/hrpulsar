@@ -283,8 +283,10 @@ def test_candidate_contacts_follow_the_name_in_every_locale(locale: str):
         local = f"{_ascii(first)}.{_ascii(last)}"
         assert email == f"{local}@example.com", (locale, first, last, email)
         if spec.get("linkedin"):
+            # HRP-1353: a full URL the card can link to, with a suffix no
+            # real profile carries.
             assert seed_i18n.translate(spec["linkedin"], locale) == (
-                "linkedin.com/in/" + local.replace(".", "")
+                "https://www.linkedin.com/in/" + local.replace(".", "") + "-hrp-demo"
             )
         emails.append(email)
     assert len(set(emails)) == len(emails)
@@ -324,13 +326,13 @@ async def test_clone_seed_builds_the_candidate_card_in_the_seed_locale(
         )
     ).scalar_one()
     assert elena.email == "elena.vogel@example.com"
-    assert elena.linkedin_url == "linkedin.com/in/elenavogel"
+    assert elena.linkedin_url == "https://www.linkedin.com/in/elenavogel-hrp-demo"
     assert elena.location == "Berlin, Deutschland"
     contacts = elena.parsed_resume_jsonb["contacts"]
     assert contacts == {
         "email": "elena.vogel@example.com",
         "phone": elena.phone,
-        "linkedin": "linkedin.com/in/elenavogel",
+        "linkedin": "https://www.linkedin.com/in/elenavogel-hrp-demo",
     }
     # The extras follow the same rule.
     assert (

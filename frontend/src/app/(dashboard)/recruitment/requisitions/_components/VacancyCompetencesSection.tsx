@@ -45,16 +45,13 @@ import { ProfileGenerationDialog } from "@/components/recruitment/profile-genera
 import { api } from "@/lib/api";
 import { Sparkles, BookOpen, Pencil } from "lucide-react";
 import { toast } from "sonner";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 interface VacancyCompetencesSectionProps {
   vacancy: Vacancy;
   profile: VacancyProfile | null;
   canEdit: boolean;
   onProfileChange: () => void | Promise<void>;
-  /** HRP-687: fired after the library-linked competence set changed, so
-   *  the internal-candidates block re-reads `has_library_competences`
-   *  and its "Post to talent market" button unlocks without an F5. */
-  onLibraryCompetencesChange?: () => void;
 }
 
 // HRP-318: the Edit affordance now lives inline on the section card — the
@@ -67,7 +64,6 @@ export function VacancyCompetencesSection({
   profile,
   canEdit,
   onProfileChange,
-  onLibraryCompetencesChange,
 }: VacancyCompetencesSectionProps) {
   const t = useTranslations("recruitment");
   const tc = useTranslations("common");
@@ -234,7 +230,6 @@ export function VacancyCompetencesSection({
       setLibraryRows(rows);
       setPickerOpen(false);
       toast.success(t("vacancyLibraryToastSaved"));
-      onLibraryCompetencesChange?.();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t("vacancyLibrarySaveFailed"),
@@ -283,6 +278,7 @@ export function VacancyCompetencesSection({
     [draftData],
   );
   const isDirty = editing && draftJson !== "" && draftJson !== initialJson;
+  useUnsavedChangesGuard(editing && (isDirty || hasPendingSections));
 
   function openGenerate() {
     setDialogOpen(true);

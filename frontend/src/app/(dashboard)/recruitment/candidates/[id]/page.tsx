@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import {
-  Briefcase,
   Download,
   FileText,
   Link2,
@@ -28,16 +27,17 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { ApiError, api } from "@/lib/api";
 import { usePermissions } from "@/hooks/use-permissions";
-import { formatDate } from "@/lib/date-format";
 import { cn } from "@/lib/utils";
 import { BADGE_OUTLINE } from "@/lib/badge-tones";
 import { AiInsightsSection } from "@/components/recruitment/ai-insights-section";
-import { AiVerdictBadge } from "@/components/recruitment/ai-verdict-badge";
-import { labelForRound } from "@/lib/manager-assessment-rounds";
+import { CandidateDecisionRail } from "@/components/recruitment/candidate-decision-rail";
+import { RecruitmentSearch } from "@/components/recruitment/recruitment-search";
+import { RoleCoverageCard } from "@/components/recruitment/role-coverage-card";
 import { CandidateInterviewsSection } from "@/components/recruitment/candidate-interviews-section";
 import { InterviewQuestionSets } from "@/components/recruitment/interview-question-sets";
 import { ManagerAssessmentSection } from "@/components/recruitment/manager-assessment-section";
 import { ParsedResumeEditor } from "@/components/recruitment/parsed-resume-editor";
+import { VacancyApplicationsCard } from "@/components/recruitment/vacancy-applications-card";
 import { useAuth } from "@/context/auth-context";
 import { vacancyLocks } from "@/lib/vacancy-status";
 import {
@@ -133,6 +133,30 @@ export default function CandidateDetailPage() {
   // the text it quoted. The page is the only thing that sees both, so it
   // carries the citations across — the two cards stay independent.
   const [resumeExcerpts, setResumeExcerpts] = useState<ResumeExcerpt[]>([]);
+  // HRP-1322: the decision rail and the role-profile card read the queue's
+  // own row and the matrix; a block that moved a score, the resume or the
+  // analysis bumps this so both re-read without a reload of the page -
+  // when something changed, never on a poll that changed nothing.
+  const [decisionVersion, setDecisionVersion] = useState(0);
+  const bumpDecision = useCallback(() => setDecisionVersion((v) => v + 1), []);
+  // Stable: AI Insights calls it from an effect that runs on each of its
+  // polls; the same citations keep the same state.
+  const onExcerptsChange = useCallback((excerpts: ResumeExcerpt[]) => {
+    setResumeExcerpts((prev) =>
+      JSON.stringify(prev) === JSON.stringify(excerpts) ? prev : excerpts,
+    );
+  }, []);
+
+  // The application the rail is about: the vacancy the page was opened
+  // from, else the latest one (the card lists them newest first).
+  const decisionApplication = useMemo(() => {
+    const applications = card?.vacancy_applications ?? [];
+    return (
+      applications.find((a) => a.vacancy_id === vacancyContextId) ??
+      applications[0] ??
+      null
+    );
+  }, [card?.vacancy_applications, vacancyContextId]);
 
   const assessmentVacancies = useMemo(
     () =>
@@ -289,8 +313,22 @@ export default function CandidateDetailPage() {
       className="space-y-6"
     >
       <Header card={card} backHref={backHref} />
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-1">
+      <RecruitmentSearch />
+      {/* HRP-1322: the resume reads on the left, the decision sits on the
+          right. The rail is first in the DOM so a narrow screen opens on
+          the status and the actions, not at the end of the resume.
+          reading-flow (Chromium 137+) moves Tab along the grid as it is
+          drawn - the resume, then the rail on a wide screen, where
+          lg:order puts the rail second; with no order set below lg it is
+          the DOM order. Other browsers ignore it and keep the DOM order. */}
+      <div className="grid gap-6 lg:grid-cols-3 [reading-flow:grid-order]">
+        <aside className="space-y-4 lg:order-2 lg:col-span-1">
+          <CandidateDecisionRail
+            candidateId={card.id}
+            application={decisionApplication}
+            reloadToken={decisionVersion}
+            onChanged={() => void load()}
+          />
           <PersonalCard
             card={card}
             etag={etag}
@@ -308,8 +346,8 @@ export default function CandidateDetailPage() {
             }}
           />
           <FilesCard files={card.candidate_files} />
-        </div>
-        <div className="space-y-4 lg:col-span-2">
+        </aside>
+        <div className="space-y-4 lg:order-1 lg:col-span-2">
           {(() => {
             const questionsSection = (
               <InterviewQuestionSets
@@ -337,7 +375,20 @@ export default function CandidateDetailPage() {
                       : prev,
                   );
                   setEtag(newEtag);
+                  // A resume typed in by hand is a resume: the queue status
+                  // may have left "needs evidence".
+                  bumpDecision();
                 }}
+              />
+            );
+            // HRP-1322: what the materials show against the vacancy profile.
+            const coverageSection = decisionApplication && (
+              <RoleCoverageCard
+                key="role-coverage"
+                vacancyId={decisionApplication.vacancy_id}
+                cvId={decisionApplication.cv_id}
+                reloadToken={decisionVersion}
+                canRunAnalysis={canManageSection("recruitment")}
               />
             );
             // HRP-830: the analysis runs and their history are `manage` on
@@ -349,7 +400,8 @@ export default function CandidateDetailPage() {
                 candidateId={card.id}
                 vacancyApplications={card.vacancy_applications}
                 initialVacancyId={vacancyContextId ?? undefined}
-                onExcerptsChange={setResumeExcerpts}
+                onExcerptsChange={onExcerptsChange}
+                onAnalysisSettled={bumpDecision}
                 // HRP-488: a manually added candidate has nothing to
                 // analyse. Either a parsed resume file or the canonical
                 // parsed-resume mirror (manual entry, bulk import) is
@@ -372,11 +424,13 @@ export default function CandidateDetailPage() {
               ? [
                   questionsSection,
                   resumeSection,
+                  coverageSection,
                   applicationsSection,
                   insightsSection,
                 ]
               : [
                   resumeSection,
+                  coverageSection,
                   applicationsSection,
                   insightsSection,
                   questionsSection,
@@ -388,6 +442,8 @@ export default function CandidateDetailPage() {
             initialVacancyId={vacancyContextId ?? undefined}
             candidateEmail={card.email}
             roundsVersion={roundsVersion}
+            // An interview's analysis can move the AI score.
+            onProcessingDone={bumpDecision}
           />
           <ManagerAssessmentSection
             vacancies={assessmentVacancies}
@@ -397,7 +453,10 @@ export default function CandidateDetailPage() {
             // card, so re-read it after any write that can move the score.
             // ``card`` stays mounted meanwhile — only the first load gates
             // the page on ``loading``.
-            onScoresChanged={() => void load()}
+            onScoresChanged={() => {
+              void load();
+              bumpDecision();
+            }}
           />
         </div>
       </div>
@@ -481,7 +540,11 @@ function Header({
             {t("candidateGdprAction")}
           </Button>
         )}
-        <Button variant="outline" render={<Link href={backHref} />}>
+        <Button
+          variant="outline"
+          render={<Link href={backHref} />}
+          data-testid="candidate-card-back"
+        >
           {t("actionBack")}
         </Button>
       </div>
@@ -748,93 +811,3 @@ async function downloadResume(fileId: string, failedMessage: string) {
     toast.error(err instanceof Error ? err.message : failedMessage);
   }
 }
-
-function VacancyApplicationsCard({
-  card,
-}: {
-  card: CandidateCanonicalCard;
-}) {
-  const t = useTranslations("recruitment");
-  const apps = card.vacancy_applications;
-  return (
-    <Card data-testid="candidate-card-section-applications">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <Briefcase className="size-4 text-muted-foreground" />{" "}
-          {t("candidateApplicationsTitle")}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-2">
-        {apps.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("candidateNoApplications")}
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {apps.map((a) => (
-              <li
-                key={a.cv_id}
-                className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
-                data-testid={`candidate-card-application-${a.cv_id}`}
-              >
-                <div className="min-w-0">
-                  {a.vacancy_title ? (
-                    <Link
-                      href={`/recruitment/requisitions/${a.vacancy_id}`}
-                      className="block truncate font-medium hover:underline"
-                    >
-                      {a.vacancy_title}
-                    </Link>
-                  ) : (
-                    <span className="block truncate font-medium">
-                      {t("candidateVacancyFallback", {
-                        id: a.vacancy_id.slice(0, 8),
-                      })}
-                    </span>
-                  )}
-                  <p className="text-xs text-muted-foreground">
-                    {t("candidateApplicationMeta", {
-                      stage: a.stage_name || "—",
-                      status: a.status,
-                      date: formatDate(a.added_at),
-                    })}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {a.manager_score !== null && (
-                    <span
-                      className={cn(
-                        "rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums",
-                      )}
-                      // HRP-727: the score comes from exactly one round, so
-                      // hovering it says which — a hand-typed score names none.
-                      title={
-                        a.manager_score_round
-                          ? t("candidatesTableScoreRoundTooltip", {
-                              round: labelForRound(t, a.manager_score_round),
-                            })
-                          : undefined
-                      }
-                      data-testid={`candidate-card-application-${a.cv_id}-manager-score`}
-                    >
-                      {t("candidateManagerScore", {
-                        score: a.manager_score.toFixed(1),
-                      })}
-                    </span>
-                  )}
-                  <AiVerdictBadge
-                    verdict={a.ai_verdict}
-                    aiScore={a.ai_score}
-                    summary={a.ai_verdict_summary}
-                    testIdPrefix={`candidate-card-application-${a.cv_id}`}
-                  />
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-

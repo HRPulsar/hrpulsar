@@ -279,6 +279,7 @@ SCOPE_GUARDS = {
     "round_scope": "round_id",
     "assessment_scope": "assessment_id",
     "vacancy_query_scope": "vacancy_id",
+    "candidate_query_scope": "candidate_id",
     "candidate_vacancy_query_scope": "candidate_vacancy_id",
 }
 

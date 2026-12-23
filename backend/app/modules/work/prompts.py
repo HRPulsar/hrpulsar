@@ -55,6 +55,18 @@ Since ``v2work.v15`` (HRP-1290) the catalog is v1.2: P14, images, video or
 audio generated from a brief, with its convention and boundary in the shared
 block and one example step in the rebranding. A stored breakdown keeps its
 codes until a step is reclassified or the breakdown is regenerated.
+
+Since ``v2work.v16`` (HRP-1328) a reclassification's request says what the
+company's comment may do: it counts as part of the step's description, so a
+comment that describes work done in the step, or says a script or a bot does
+it, gives codes to a step whose title alone reads as no capability, a comment
+that says the step is only a signature or an outside party's approval takes
+the codes away, a comment that says where the result goes decides the output
+type, and any of them may be quoted as evidence.
+A comment about anything else changes nothing - the conventions' empty list
+included: every reclassification carries a comment. The rules ride in the
+request, next to the comment: a breakdown's own classification carries none,
+and its two prompts are byte for byte what v15 sent.
 """
 
 from __future__ import annotations
@@ -74,7 +86,8 @@ from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
 # v13 (HRP-1280): a phase per step.
 # v14 (HRP-1281): a subject area per step, from the classify call.
 # v15 (HRP-1290): catalog v1.2 - P14, media generated from a brief.
-PROMPT_VERSION = "v2work.v15"
+# v16 (HRP-1328): a reclassification's comment gives codes and an output type.
+PROMPT_VERSION = "v2work.v16"
 
 # HRP-1239: follows the tenant's language directive on the first call - the
 # one that writes prose - so "the language named above" is the directive's.
@@ -120,6 +133,27 @@ _CLASSIFY_TASK = """Task of this call:
 - A doubtful code stays in `primitives` with a low confidence; do not drop it. A missing capability costs more than a doubtful one: it lets a step look coverable by an agent that cannot do it.""".replace(
     "{areas}", ", ".join(f"`{key}`" for key in SUBJECT_AREAS)
 )
+
+
+# HRP-1328: what the company's comment may do to the one step it is on. The
+# model kept an empty list on "a bot sends it" - the title read as carrying
+# out a decision made earlier - and tied evidence to the description alone.
+# A comment is required on every reclassification, so the rules also say what
+# it does not do: when, how often, which of our own people and with what tool
+# change nothing. It changes the codes three ways, each by the conventions,
+# none against them: it describes work (codes of that work); it says the step
+# is only a signature or an outside party's approval (the empty list, also on
+# a step that had codes); it names a program as the doer (measured: without
+# this case "a bot sends it" stayed empty). The last is for a step the
+# conventions leave empty and that is no signature or approval - a step with
+# codes keeps them whatever runs it - and names no code: which code an
+# operation gets is the conventions' to say. The evidence rule of the task
+# block is restated for the description and the comment together, not
+# replaced.
+_COMMENT_RULES = """The comment counts as part of this step's description, and where it disagrees with the title or the description the comment wins. Classify the step by the title, the description and the comment together; an attribute differs from what the title and the description give only where the comment gives a reason for it:
+- `primitives`: the conventions hold as they are, their empty list included - a signature under a decision made earlier, an approval made by an outside party or the bare carrying out of a decision made earlier gets no code. A comment that only says when or how often the step happens, which of the company's own people does it, or with what tool or through what service it is done changes nothing in the codes: a person using a tool or a service is still the doer. The comment changes the codes in three cases. One: it describes work done in the step - a check, a choice by rules, a text, a dialogue, an investigation, a decision, any work the conventions give a code to - and the step gets the codes of that work by the conventions, even where the title alone would get an empty list. Two: it says the step is no work of ours with a capability of its own - only a signature under a decision already made, or an approval made by an outside party such as a client or a regulator - and the step gets what the conventions give such a step, an empty list, even where the title alone would get codes. Three, only for a step the conventions would leave with an empty list - a step that has codes keeps them whatever runs it - and unless the step is a signature or an approval: the comment says a script, a bot or another program carries the step out on its own, with no person doing it - then the step is an operation that program runs by rules, and it gets the code of that operation by the conventions instead of an empty list.
+- `output_type`: `draft` when the comment says the result stays inside the process - it goes to a colleague, a queue or the next step to be checked or decided on; `external_change` when it says the step itself changes something outside the process. A comment that says neither leaves it as the title and the description give it.
+- `evidence`: for this step the rule of the task reads "the description or the comment": the `quote` of a code is a verbatim fragment of the description or of the comment, and a code you can tie to a fragment of neither gets confidence 0.5 or lower."""
 
 
 def _catalog_lines(primitives: Sequence[Mapping[str, Any] | Any]) -> list[str]:
@@ -189,7 +223,8 @@ def build_classify_user_prompt(
 ) -> str:
     """``steps`` are the fixed list (title, optional description) in order;
     ``only`` is the 0-based index of the one step to classify, with the
-    company's ``comment`` on it, when the call is a reclassification."""
+    company's ``comment`` on it, when the call is a reclassification - the
+    comment brings its rules with it (HRP-1328)."""
     listing = [
         f"{i}. {s['title']}"
         + (f" - {s['description']}" if s.get("description") else "")
@@ -202,6 +237,7 @@ def build_classify_user_prompt(
         parts.append(f"Classify only step {only + 1}: {steps[only]['title']}")
         if comment:
             parts.append(f"Comment from the company on this step: {comment}")
+            parts.append(_COMMENT_RULES)
     return "\n".join(parts)
 
 

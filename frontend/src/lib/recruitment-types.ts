@@ -66,6 +66,20 @@ export interface ManagerScoreRoundRef {
   round_number: number | null;
 }
 
+/** HRP-1322 — where a candidacy stands in the decisions queue. Computed
+ * by the backend (`candidate_service.decision_status`); the client only
+ * names and colours it. */
+export type DecisionStatus =
+  | "rejected"
+  | "hired"
+  | "hired_score_missing"
+  // A neutral ending - the candidate withdrew: closed, not rejected.
+  | "closed"
+  | "needs_evidence"
+  | "needs_decision"
+  | "scores_diverge"
+  | "aligned";
+
 export interface CandidateVacancyEnrichedRow {
   id: string;
   candidate_id: string;
@@ -116,8 +130,54 @@ export interface CandidateVacancyEnrichedRow {
   // AI VERDICT column, which ``ai_verdict === "pending"`` alone cannot
   // distinguish from "nothing has been analysed yet".
   ai_analysis_in_progress?: boolean;
+  // HRP-1322 — the queue status, the resume it asks for, and the overall
+  // AI score on the vacancy scale (`scale_min`..`scale_max`), the units the
+  // manager's score is typed and compared in.
+  decision_status: DecisionStatus;
+  // What a `needs_evidence` row waits for: the resume, or - with the
+  // manager's score in - the AI analysis to compare it with.
+  evidence_missing?: "resume" | "ai_analysis" | null;
+  has_resume: boolean;
+  // A live manager-assessment round exists: the Manager score is the
+  // round's, and the short dialog gives way to it (the PATCH refuses).
+  has_manager_round: boolean;
+  // The two overall scores sit the threshold apart - one half of
+  // `score_divergence`; the other is `divergence_count`.
+  overall_divergence: boolean;
+  ai_score_on_scale?: number | null;
+  scale_min?: number | null;
+  scale_max?: number | null;
+  // `manager_score` in "% of scale": the Manager column sorts a score typed
+  // into the short dialog (no competence cell, no `manager_percent`) by it.
+  manager_score_percent?: number | null;
   version: number;
   added_at: string;
+}
+
+/** HRP-1322 — `GET /recruitment/search`. */
+export interface RecruitmentSearchVacancy {
+  id: string;
+  title: string;
+  status: string;
+  position_title: string | null;
+  division_name: string | null;
+}
+
+export interface RecruitmentSearchPerson {
+  candidate_id: string;
+  candidate_name: string;
+  source: "name" | "resume" | "transcript";
+  snippet: string | null;
+  vacancy_id: string | null;
+  vacancy_title: string | null;
+}
+
+export interface RecruitmentSearchResult {
+  vacancies: RecruitmentSearchVacancy[];
+  /** The group was cut at the server's limit: narrow the query. */
+  vacancies_truncated: boolean;
+  people: RecruitmentSearchPerson[];
+  people_truncated: boolean;
 }
 
 export interface CandidateCanonical {

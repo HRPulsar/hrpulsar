@@ -40,6 +40,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 const MAX_OPTIONS = 10;
 const MIN_OPTIONS = 2;
@@ -273,6 +274,7 @@ function ScaleEditorBody({
   });
 
   const [dirty, setDirty] = useState(false);
+  useUnsavedChangesGuard(dirty);
   const [saving, setSaving] = useState(false);
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
   const initialMount = useRef(true);

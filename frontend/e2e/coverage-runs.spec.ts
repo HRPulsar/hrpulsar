@@ -33,13 +33,14 @@ async function draftingBot(request: APIRequestContext, headers: Headers, name: s
 }
 
 /**
- * HRP-1291 — a bot of the step's AI role on one step. The role has one bot,
- * Alpha, the default of its steps; the editor adds Beta from the step bot's
- * menu ("Add another bot…") - it is registered under the role and put on
- * this step - and returns the step to the role's default.
+ * HRP-1291 — a bot of the step's AI role on one step. HRP-1325 — and only
+ * the one the company put there: the role has one bot, Alpha, which the
+ * panel offers ("Fits: …") until the editor puts it on the step; the editor
+ * then adds Beta from the step bot's menu ("Add another bot…") - it is
+ * registered under the role and put on this step - and takes it off again.
  */
 test.describe("Coverage — the step's own bot", () => {
-  test("add the role's second bot from the panel, then back to the default", async ({ page }) => {
+  test("put the bot that fits, add the role's second from the panel, then take it off", async ({ page }) => {
     const admin = await registerUser(page);
     await setAuthTokens(page, admin.accessToken, admin.refreshToken);
     const headers = { Authorization: `Bearer ${admin.accessToken}` };
@@ -50,13 +51,17 @@ test.describe("Coverage — the step's own bot", () => {
     await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
     await openCoverageStep(page, step.id);
     const bot = page.getByTestId(`coverage-step-bot-${step.id}`);
-    await expect(bot).toContainText("Bot for this step: Alpha writer");
+    const fitting = page.getByTestId(`coverage-fitting-bots-${step.id}`);
+    // Registered is not on the step: the bot that fits is offered.
+    await expect(fitting).toContainText("Fits: Alpha writer");
+    await expect(bot).toHaveCount(0);
+    await page.getByTestId(`coverage-btn-put-bot-${step.id}-${alpha}`).click();
+    await expect(bot).toContainText("Bot for this step: Alpha writer", { timeout: 10000 });
+    await expect(fitting).toHaveCount(0);
 
-    // One bot of the role: nothing to go back to, a new one to add.
     const change = page.getByTestId(`coverage-btn-change-bot-${step.id}`);
     await change.click();
     await expect(page.getByTestId(`coverage-btn-change-bot-${step.id}-option-${alpha}`)).toBeVisible();
-    await expect(page.getByTestId(`coverage-btn-change-bot-${step.id}-reset`)).toHaveCount(0);
     await page.getByTestId(`coverage-btn-change-bot-${step.id}-option-add`).click();
     const add = `coverage-btn-add-bot-${step.id}`;
     await expect(page.getByTestId(`${add}-dialog`)).toBeVisible();
@@ -75,7 +80,9 @@ test.describe("Coverage — the step's own bot", () => {
     await change.click();
     await expect(page.getByTestId(`coverage-btn-change-bot-${step.id}-option-${beta.agent_id}`)).toBeVisible();
     await page.getByTestId(`coverage-btn-change-bot-${step.id}-reset`).click();
-    await expect(bot).toContainText("Bot for this step: Alpha writer", { timeout: 10000 });
+    // Off the step: no bot again, both of the role offered.
+    await expect(bot).toHaveCount(0, { timeout: 10000 });
+    await expect(fitting).toContainText("Fits: Beta writer");
   });
 });
 
@@ -94,11 +101,21 @@ test.describe("Coverage — run reports", () => {
     await setAuthTokens(page, admin.accessToken, admin.refreshToken);
     const headers = { Authorization: `Bearer ${admin.accessToken}` };
     const { container, step } = await draftingStep(page.request, headers, "Support replies");
-    await draftingBot(page.request, headers, "Reply writer");
+    const writer = await draftingBot(page.request, headers, "Reply writer");
+    // HRP-1325: the bot reports for the step the company put it on.
+    const put = await page.request.patch(`${API_BASE}/work/steps/${step.id}`, {
+      headers,
+      data: { manual_agent_id: writer },
+    });
+    expect(put.ok()).toBeTruthy();
 
     await page.goto(`/coverage/${container.id}`);
     await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId("coverage-hours-fact")).toHaveCount(0);
+    // The bot stands and has reported nothing: its instruction is asked for.
+    const instructions = page.getByTestId("coverage-to-finish-instructions");
+    await expect(instructions).toHaveAttribute("data-count", "1");
+    await expect(page.getByTestId("coverage-to-finish-create-all")).toBeVisible();
     await openCoverageStep(page, step.id);
     const status = page.getByTestId(`coverage-runs-status-${step.id}`);
     await expect(status).toHaveText("Not connected");
@@ -129,10 +146,21 @@ test.describe("Coverage — run reports", () => {
     await page.reload();
     await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId("coverage-hours-fact")).toContainText("Last 30 days:");
-    await expect(page.getByTestId("coverage-hours-fact")).toContainText("1 of 1 AI step reporting");
-    await expect(page.getByTestId(`coverage-step-second-${step.id}`)).toContainText("3 runs in 30 days");
+    await expect(page.getByTestId("coverage-hours-fact")).toContainText("1 of 1 step reporting");
+    // HRP-1293 (QA 14.12): the card keeps who drafts the step on its first
+    // line; the checker nobody named yet is the second line's to say.
+    await expect(page.getByTestId(`coverage-match-row-${step.id}`)).toContainText("Your bot: Reply writer");
+    await expect(page.getByTestId(`coverage-step-second-${step.id}`)).toHaveText(
+      "Checker not set · 3 runs in 30 days",
+    );
+    // HRP-1323: the bot works already - no instruction is asked of its step.
+    await expect(instructions).toHaveAttribute("data-count", "0");
+    await expect(page.getByTestId("coverage-to-finish-create-all")).toHaveCount(0);
     await openCoverageStep(page, step.id);
     await expect(status).toContainText("3 runs in 30 days · plan ≈ 30 · last");
+    await expect(page.getByTestId(`coverage-skill-status-${step.id}`)).toHaveText(
+      "Optional: your bot already reports its runs",
+    );
 
     // A reader of the process: the state, nothing to press.
     const access = await page.request.put(`${API_BASE}/work/containers/${container.id}/access`, {

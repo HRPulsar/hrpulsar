@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from app.modules.recruitment import analytics_service, service, vacancy_service
 from app.modules.recruitment.analytics_service import funnel_conversion
+from app.modules.recruitment.common import DEFAULT_RECRUITMENT_STAGES
 from app.modules.recruitment.schemas import (
     CandidateCreate,
     CandidateVacancyCreate,
@@ -20,7 +21,6 @@ from app.modules.recruitment.schemas import (
     VacancyAnalytics,
     VacancyCreate,
 )
-from app.modules.recruitment.vacancy_service import DEFAULT_RECRUITMENT_STAGES
 from sqlalchemy.ext.asyncio import AsyncSession
 
 STAGES = [

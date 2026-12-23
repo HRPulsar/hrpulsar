@@ -124,6 +124,13 @@ SPECIALIZATIONS: list[dict] = [
         "title": "Sales",
         "description": "Outbound, enterprise accounts, expansion.",
     },
+    # HRP-1353: the open Recruitment Lead vacancy names its position's
+    # specialization; only that new position uses this one.
+    {
+        "key": "people-operations",
+        "title": "People Operations",
+        "description": "Recruiting, onboarding and people processes.",
+    },
 ]
 
 
@@ -320,6 +327,27 @@ POSITIONS: list[dict] = [
         "headcount": 4,
         "description": "Outbound prospecting.",
     },
+    # HRP-1353: the rung the open Customer Success Lead vacancy names -
+    # nobody holds it yet, the vacancy is how it gets filled.
+    {
+        "key": "p-cs-lead",
+        "title": "Customer Success Lead",
+        "division_key": "gtm",
+        "specialization_key": "sales",
+        "grade_key": "g-lead",
+        "headcount": 1,
+        "description": "Owns onboarding, expansion and retention of enterprise accounts.",
+    },
+    # HRP-1353: the rung the open Recruitment Lead vacancy names.
+    {
+        "key": "p-recruitment-lead",
+        "title": "Recruitment Lead",
+        "division_key": "people",
+        "specialization_key": "people-operations",
+        "grade_key": "g-lead",
+        "headcount": 1,
+        "description": "Leads the recruiting team and owns the hiring plan.",
+    },
 ]
 
 
@@ -476,6 +504,14 @@ GRADE_SPECIALIZATIONS: list[dict] = [
         "salary_max": 120000,
         "passing_score": 80,
         "description": "Sales Lead ladder cell.",
+    },
+    {
+        "grade_key": "g-lead",
+        "specialization_key": "people-operations",
+        "salary_min": 85000,
+        "salary_max": 115000,
+        "passing_score": 80,
+        "description": "Recruitment Lead ladder cell.",
     },
 ]
 

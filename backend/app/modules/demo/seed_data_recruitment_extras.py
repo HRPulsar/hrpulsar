@@ -55,6 +55,41 @@ EXTRA_VACANCIES: list[dict] = [
             "Take over the Frontend org — design system, recruiter SPA, "
             "performance budgets. Light coding, heavy people work."
         ),
+        # Adam Kovacs: the Backend EM stands in as head of Engineering
+        # (``seed._seed_employees``), the level an EM reports to.
+        "hiring_manager_index": 0,
+        "requirements": (
+            "3+ years managing frontend engineers, at least one team of 5+.\n"
+            "You have hired engineers yourself: built the loop, ran the interviews, made offers.\n"
+            "Strong React and TypeScript; you can still review a pull request properly.\n"
+            "You have run a design system or a shared component library."
+        ),
+        "responsibilities": (
+            "Lead the Frontend team of six: one-on-ones, growth plans, performance reviews.\n"
+            "Own the delivery of the recruiter SPA and the admin screens.\n"
+            "Keep the performance budgets and the design system healthy.\n"
+            "Fill both open frontend roles."
+        ),
+        "conditions": (
+            "Full-time, Berlin office or remote within the EU.\n"
+            "A yearly budget for management training and conferences.\n"
+            "30 days of paid leave.\n"
+            "A team offsite twice a year."
+        ),
+        "tasks_main": (
+            "Hold one-on-ones with every engineer and agree on growth plans.\n"
+            "Hire one senior frontend engineer.\n"
+            "Bring the heaviest page of the recruiter SPA under its 200 KB budget."
+        ),
+        "tasks_additional": (
+            "Set up a frontend on-call rotation with the Platform team.\n"
+            "Review the design system roadmap with the head of Design."
+        ),
+        "tasks_kpi": (
+            "Both open frontend roles filled within 6 months.\n"
+            "No regretted attrition in the team this year.\n"
+            "Core Web Vitals in the green on 90% of page views."
+        ),
         "language": "en",
         "location": "Berlin or Remote (EU)",
         "employment_type": "full_time",
@@ -83,6 +118,39 @@ EXTRA_VACANCIES: list[dict] = [
             "Entry-level role. Pair-program your way through your first sprint "
             "and ship a customer-facing feature in your first 90 days."
         ),
+        "hiring_manager_index": 3,  # Daria Volkova runs the backend hiring loop
+        "requirements": (
+            "Python basics: functions, classes, packages, virtual environments.\n"
+            "SQL: joins, grouping, indexes.\n"
+            "Git and pull requests.\n"
+            "A project you can show: bootcamp, course or your own. No commercial experience needed."
+        ),
+        "responsibilities": (
+            "Build backend features with a senior engineer as your mentor.\n"
+            "Write tests for the code you ship.\n"
+            "Fix bugs from the support queue.\n"
+            "Review your teammates' pull requests."
+        ),
+        "conditions": (
+            "Full-time, Berlin office; one remote day a week after onboarding.\n"
+            "A mentor for the first six months.\n"
+            "A yearly learning budget.\n"
+            "30 days of paid leave."
+        ),
+        "tasks_main": (
+            "Merge your first pull request in week one.\n"
+            "Fix five bugs from the support queue.\n"
+            "Ship one customer-facing feature within 90 days."
+        ),
+        "tasks_additional": (
+            "Fix the developer setup guide where it trips you up.\n"
+            "Add tests to one module with low coverage."
+        ),
+        "tasks_kpi": (
+            "First feature in production within 90 days.\n"
+            "80% test coverage on the code you write.\n"
+            "Fewer review rounds per pull request month over month."
+        ),
         "language": "en",
         "location": "Berlin (on-site preferred)",
         "employment_type": "full_time",
@@ -108,6 +176,39 @@ EXTRA_VACANCIES: list[dict] = [
             "Lead the design of our upcoming mobile app for hiring managers. "
             "Heavy interaction design, light visual."
         ),
+        "hiring_manager_index": 24,  # Yara Saito, head of Design
+        "requirements": (
+            "5+ years of product design, 2+ of them on native iOS or Android apps.\n"
+            "A portfolio with a mobile app you designed and shipped.\n"
+            "Interaction design and prototyping in Figma.\n"
+            "You know the iOS and Material guidelines and when to break them."
+        ),
+        "responsibilities": (
+            "Lead the design of the mobile app for hiring managers.\n"
+            "Turn the web flows into mobile ones: candidate review, interview scoring, approvals.\n"
+            "Test prototypes with hiring managers before development starts.\n"
+            "Work with two mobile engineers day to day."
+        ),
+        "conditions": (
+            "Full-time, remote within EU or UK time zones.\n"
+            "A team week in Berlin twice a year, travel paid.\n"
+            "A budget for test devices.\n"
+            "A yearly learning budget."
+        ),
+        "tasks_main": (
+            "Interview eight hiring managers about how they review candidates on the go.\n"
+            "Design and test the first three flows: candidate review, interview scoring, approvals.\n"
+            "Agree on the mobile component set with the design system team."
+        ),
+        "tasks_additional": (
+            "Define the push notification rules with the product manager.\n"
+            "Prepare the App Store screenshots."
+        ),
+        "tasks_kpi": (
+            "Prototype tested with 8 hiring managers before the first sprint.\n"
+            "First version in beta testing within 4 months.\n"
+            "A hiring manager scores a candidate on the phone in under a minute."
+        ),
         "language": "en",
         "location": "Remote (EU/UK)",
         "employment_type": "full_time",
@@ -127,11 +228,44 @@ EXTRA_VACANCIES: list[dict] = [
     },
     {
         "key": "recruitment-lead",
-        "position_key": "p-recruiter",
+        "position_key": "p-recruitment-lead",
         "title": "Recruitment Lead",
         "description": (
             "Build out the recruiting bench from 3 to 7 over the next 12 months. "
             "Half player, half coach."
+        ),
+        "hiring_manager_index": 28,  # Cameron Brown, head of People & Talent
+        "requirements": (
+            "6+ years in recruitment, 2+ of them leading recruiters.\n"
+            "You have hired engineers and salespeople for a growing company.\n"
+            "You work from data: funnel conversion, time to hire, source quality.\n"
+            "Fluent English; German is a plus."
+        ),
+        "responsibilities": (
+            "Lead the recruiting team and grow it from 3 to 7 people.\n"
+            "Plan hiring with the department heads every quarter.\n"
+            "Close the hardest roles yourself.\n"
+            "Own the interview process and train the interviewers."
+        ),
+        "conditions": (
+            "Full-time, Berlin office, two remote days a week.\n"
+            "A bonus tied to the hiring plan.\n"
+            "A yearly learning budget.\n"
+            "30 days of paid leave."
+        ),
+        "tasks_main": (
+            "Agree on the hiring plan for the next two quarters with every department head.\n"
+            "Hire the first two recruiters.\n"
+            "Set up a weekly funnel report for every open vacancy."
+        ),
+        "tasks_additional": (
+            "Train hiring managers in structured interviews.\n"
+            "Refresh the careers page with the marketing team."
+        ),
+        "tasks_kpi": (
+            "Time to hire under 40 days.\n"
+            "Offer acceptance of 85% or more.\n"
+            "90% of the hiring plan delivered by headcount."
         ),
         "language": "en",
         "location": "Berlin",
@@ -259,7 +393,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Mateo",
         "last_name": "Garcia",
         "email": "mateo.garcia@example.com",
+        "phone": "+34 600 234 567",
         "location": "Barcelona, Spain",
+        "linkedin": "https://www.linkedin.com/in/mateogarcia-hrp-demo",
+        "recruiter_note": "Technical interview done, transcript uploaded. Has not led a remote team yet; ask in the final round.",
         "current_position": "Engineering Manager @ N26",
         "years": 8,
         "status": "interview",
@@ -318,7 +455,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Helena",
         "last_name": "Brennan",
         "email": "helena.brennan@example.com",
+        "phone": "+353 1 345 6789",
         "location": "Dublin, Ireland",
+        "linkedin": "https://www.linkedin.com/in/helenabrennan-hrp-demo",
+        "recruiter_note": "Screen booked for tomorrow. Moving from tech lead to people management; ask about the hiring she has done.",
         "current_position": "Tech Lead @ Stripe",
         "years": 9,
         "status": "screen",
@@ -382,7 +522,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Pavel",
         "last_name": "Novak",
         "email": "pavel.novak@example.com",
+        "phone": "+420 601 234 567",
         "location": "Prague, Czechia",
+        "linkedin": "https://www.linkedin.com/in/pavelnovak-hrp-demo",
+        "recruiter_note": "Strong engineer, no people management yet. Ask whether he would start as a team lead.",
         "current_position": "Senior Frontend Engineer @ Productboard",
         "years": 7,
         "status": "new",
@@ -463,7 +606,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Marcus",
         "last_name": "Johnson",
         "email": "marcus.johnson@demo.example.com",
+        "phone": "+49 30 23125 002",
         "location": "Berlin (hybrid)",
+        "linkedin": "https://www.linkedin.com/in/marcusjohnson-hrp-demo",
+        "recruiter_note": "Internal candidate, deputy head of the team. His manager supports the move.",
         "current_position": "Frontend Engineer L3",
         "years": 6,
         "status": "interview",
@@ -476,6 +622,7 @@ EXTRA_CANDIDATES: list[dict] = [
         "analysis_mode": "full",
         "next_step": "final_decision",
         "title_prefix": "Technical interview — ",
+        "held_interview_stage": "tech_interview",
         "interview_note": "Investor demo interview (S7 extras).",
         "duration_minutes": 45,
         "days_ago": 3,
@@ -547,7 +694,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Isabella",
         "last_name": "Ferraro",
         "email": "isabella.ferraro@example.com",
+        "phone": "+39 02 1234 5678",
         "location": "Milan, Italy",
+        "linkedin": "https://www.linkedin.com/in/isabellaferraro-hrp-demo",
+        "recruiter_note": "Bootcamp graduate. Available from next month; open to a trial task.",
         "current_position": "Bootcamp grad — Le Wagon Berlin",
         "years": 1,
         "status": "screen",
@@ -603,7 +753,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Jonas",
         "last_name": "Werner",
         "email": "jonas.werner@example.com",
+        "phone": "+49 40 66969 001",
         "location": "Hamburg, Germany",
+        "linkedin": "https://www.linkedin.com/in/jonaswerner-hrp-demo",
+        "recruiter_note": "Working student, finishes his degree in six months. Technical interview scheduled.",
         "current_position": "Working student @ Zalando",
         "years": 1,
         "status": "new",
@@ -656,7 +809,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Aline",
         "last_name": "Souza",
         "email": "aline.souza@example.com",
+        "phone": "+351 21 234 5678",
         "location": "Lisbon, Portugal",
+        "linkedin": "https://www.linkedin.com/in/alinesouza-hrp-demo",
+        "recruiter_note": "Self-taught, runs two small paid projects. Ask how she works in a team.",
         "current_position": "Self-taught — SaaS micro-projects",
         "years": 2,
         "status": "new",
@@ -711,7 +867,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Mei",
         "last_name": "Chen",
         "email": "mei.chen@example.com",
+        "phone": "+31 20 123 4567",
         "location": "Amsterdam, Netherlands",
+        "linkedin": "https://www.linkedin.com/in/meichen-hrp-demo",
+        "recruiter_note": "The portfolio presentation went well; the team wants her in the final round.",
         "current_position": "Senior Designer @ Booking.com",
         "years": 6,
         "status": "interview",
@@ -724,6 +883,7 @@ EXTRA_CANDIDATES: list[dict] = [
         "analysis_mode": "full",
         "next_step": "final_decision",
         "title_prefix": "Portfolio review — ",
+        "held_interview_stage": "tech_interview",
         "interview_note": "Investor demo interview (S7 extras).",
         "duration_minutes": 45,
         "days_ago": 5,
@@ -781,7 +941,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Oskar",
         "last_name": "Lindgren",
         "email": "oskar.lindgren@example.com",
+        "phone": "+46 8 465 004 01",
         "location": "Stockholm, Sweden",
+        "linkedin": "https://www.linkedin.com/in/oskarlindgren-hrp-demo",
+        "recruiter_note": "The mobile portfolio is thin; asked for one more mobile case before the interview.",
         "current_position": "Senior Designer @ Klarna",
         "years": 7,
         "status": "screen",
@@ -834,7 +997,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Lina",
         "last_name": "Petrelli",
         "email": "lina.petrelli@example.com",
+        "phone": "+39 011 234 5678",
         "location": "Turin, Italy",
+        "linkedin": "https://www.linkedin.com/in/linapetrelli-hrp-demo",
+        "recruiter_note": "Applied again after withdrawing last month. Slightly below the senior bar.",
         "current_position": "Designer @ Satispay",
         "years": 4,
         "status": "new",
@@ -888,7 +1054,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Karim",
         "last_name": "Haddad",
         "email": "karim.haddad@example.com",
+        "phone": "+49 30 23125 003",
         "location": "Berlin, Germany",
+        "linkedin": "https://www.linkedin.com/in/karimhaddad-hrp-demo",
+        "recruiter_note": "Came through a referral. First interview done; strong on sourcing, ask about coaching recruiters.",
         "current_position": "Talent Lead @ HelloFresh",
         "years": 10,
         "status": "new",
@@ -904,6 +1073,7 @@ EXTRA_CANDIDATES: list[dict] = [
         "analysis_mode": "full",
         "next_step": "final_decision",
         "title_prefix": "Hiring manager interview — ",
+        "held_interview_stage": "manager_interview",
         "interview_note": "Investor demo interview (S7 extras).",
         "duration_minutes": 40,
         "days_ago": 2,
@@ -963,7 +1133,10 @@ EXTRA_CANDIDATES: list[dict] = [
         "first_name": "Saira",
         "last_name": "Kapoor",
         "email": "saira.kapoor@example.com",
+        "phone": "+44 20 7946 0754",
         "location": "London, UK",
+        "linkedin": "https://www.linkedin.com/in/sairakapoor-hrp-demo",
+        "recruiter_note": "Strong fintech portfolio, new to HR software. Wants to see the product before the next call.",
         "current_position": "Senior Designer @ Monzo",
         "years": 7,
         "status": "screen",
@@ -1705,6 +1878,7 @@ INTERVIEW_SHAPES: dict[str, dict] = {
         "analysis_status": "pending",
         "type": "text_transcript",
         "title_prefix": "Technical interview — ",
+        "held_interview_stage": "tech_interview",
         "transcript": (
             "[Transcript redacted for demo brevity. AI analysis has not been "
             "triggered yet — the Run analysis button is enabled.]"
@@ -1741,6 +1915,7 @@ INTERVIEW_SHAPES: dict[str, dict] = {
         "analysis_status": "completed",
         "type": "text_transcript",
         "title_prefix": "Archived screen — ",
+        "held_interview_stage": "screening",
         "transcript": "[Archived. Candidate withdrew before final round.]",
         "duration_minutes": 30,
         "days_ago": 21,

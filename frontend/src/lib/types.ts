@@ -1608,6 +1608,8 @@ export interface Vacancy {
   version?: number;
   has_profile?: boolean;
   active_invites_count?: number;
+  // HRP-1322: why a draft cannot be published yet; null when nothing stops it.
+  publish_blocker?: "no_competences" | null;
   // HRP-131
   library_refs?: {
     position_ids?: string[];
@@ -1931,6 +1933,8 @@ export interface AssessmentMatrixRoundSlot {
 export interface AssessmentMatrixData {
   vacancy_id: string;
   divergence_threshold: number;
+  // HRP-1322: the floor of the vacancy scale - an AI score at it found nothing.
+  min_score?: number;
   max_score: number;
   scale_name: string | null;
   total_competences: number;

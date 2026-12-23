@@ -12,7 +12,7 @@ import logging
 import re
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
@@ -29,7 +29,9 @@ from app.modules.demo.utils import is_demo_tenant
 from app.modules.employee.models import Employee
 from app.modules.recruitment import consent_service
 from app.modules.recruitment.assessment_service import (
-    get_assessment_matrix,
+    _ai_score_on_scale,
+    _assessment_matrix_and_scale,
+    _matrix_scale,
 )
 from app.modules.recruitment.common import (
     _get_applicable_stages,
@@ -39,6 +41,7 @@ from app.modules.recruitment.common import (
     _stage_to_read_dict,
     candidate_display_name,
     ensure_vacancy_unlocked,
+    stage_display_name,
 )
 from app.modules.recruitment.manager_assessment_models import AssessmentRound
 from app.modules.recruitment.models import (
@@ -65,6 +68,10 @@ from app.modules.recruitment.schemas import (
     CandidateVacancyPatch,
     CandidateVacancyStatusUpdate,
     PersonUpdate,
+)
+from app.modules.recruitment.score_normalization import (
+    gap_reaches,
+    scale_percent,
 )
 from app.modules.storage.models import File
 
@@ -535,14 +542,19 @@ def _history_entry(
     }
 
 
-def _note_stage_move(old: VacancyStage | None, new: VacancyStage) -> None:
+def _stage_move_diff(old: VacancyStage | None, new: VacancyStage) -> dict:
     """HRP-982: the stage before and after, for the audit row."""
-    from app.modules.recruitment.audit_registry import annotate
 
     def ref(stage: VacancyStage | None) -> dict | None:
         return {"id": str(stage.id), "name": stage.name} if stage else None
 
-    annotate(payload_diff={"stage": {"before": ref(old), "after": ref(new)}})
+    return {"stage": {"before": ref(old), "after": ref(new)}}
+
+
+def _note_stage_move(old: VacancyStage | None, new: VacancyStage) -> None:
+    from app.modules.recruitment.audit_registry import annotate
+
+    annotate(payload_diff=_stage_move_diff(old, new))
 
 
 async def change_candidate_status(
@@ -613,7 +625,10 @@ async def change_candidate_status(
                 "vacancy_id": str(cv.vacancy_id),
                 "candidate_name": candidate_name,
                 "vacancy_title": cv.vacancy.title if cv.vacancy else None,
+                # HRP-1357: stored name + code; the dispatcher names the
+                # stage in each recipient's language.
                 "stage_name": cv.stage.name if cv.stage else None,
+                "stage_code": cv.stage.code if cv.stage else None,
                 "owner_id": (
                     str(cv.vacancy.owner_id)
                     if cv.vacancy and cv.vacancy.owner_id
@@ -648,7 +663,9 @@ def _cv_to_read(cv: CandidateVacancy) -> dict:
         "status": cv.status,
         "status_history": cv.status_history or [],
         "ranking_score": cv.ranking_score,
-        "stage_name": cv.stage.name if cv.stage else None,
+        "stage_name": (
+            stage_display_name(cv.stage.code, cv.stage.name) if cv.stage else None
+        ),
         "candidate_name": candidate_name,
         "vacancy_title": cv.vacancy.title if cv.vacancy else None,
         # HRP-836: the interview page goes read-only per vacancy status.
@@ -1024,14 +1041,15 @@ def _candidate_vacancy_enriched_dict(cv: CandidateVacancy) -> dict:
         # finalizer writes both (raw 0..1 + tenant-scale normalized) on
         # completion.
         "ai_score_normalized": cv.ai_score_normalized,
-        # HRP-662: divergence has exactly one definition in the product —
-        # the per-competence comparison ``get_assessment_matrix`` makes
-        # against the tenant threshold. This row-level flag is derived
-        # from that count in :func:`apply_matrix_aggregates`; the old
-        # second opinion (a hard-coded 1.0 gap between ``manager_score``
-        # and ``ai_score_normalized``) could contradict the divergence
-        # count printed in the very same row.
+        # HRP-662 / HRP-1322: one rule says whether the manager and the AI
+        # disagree on this candidate, and it lives in
+        # :func:`_apply_decisions` - the row flag, the queue status and the
+        # Divergence chip all read it, so none can contradict another.
         "score_divergence": False,
+        # HRP-1322: ``decision_status`` and ``has_resume`` have no default
+        # here on purpose - :func:`_enrich_rows` fills them, and a caller
+        # that skipped it fails the response schema instead of telling
+        # the queue everyone needs a resume.
         # HRP-267 — populated by apply_matrix_aggregates; defaults match
         # the schema so a non-aggregating caller still validates.
         "manager_percent": None,
@@ -1071,20 +1089,23 @@ async def apply_matrix_aggregates(
     payloads: list[dict],
     *,
     only_cv_ids: list[uuid.UUID] | None = None,
-) -> None:
+) -> tuple[dict, Sequence[tuple[float, float]]] | None:
     """Mutate enriched-candidate payloads with Compact-matrix aggregates.
 
     Single source of truth for "what counts as divergent" is the tenant
     threshold loaded inside ``get_assessment_matrix`` — without this
     helper the candidates table would use the global hard-coded 1.0 and
     contradict the Compact matrix's own badge for the same data
-    (HRP-265 → HRP-267 consistency). HRP-662 finished the job: the
-    row-level ``score_divergence`` flag is derived here too, so the
-    boolean and the count in one row can no longer disagree.
+    (HRP-265 → HRP-267 consistency).
+
+    Returns the matrix it read and the weighted levels of the scale it was
+    read on (``None`` for no payloads): what :func:`_apply_decisions` puts
+    the row flag and the queue status on (HRP-1322). The levels come from
+    the matrix read itself - the public answer does not carry them.
     """
     if not payloads:
-        return
-    matrix = await get_assessment_matrix(
+        return None
+    matrix, scale = await _assessment_matrix_and_scale(
         db, tenant_id, vacancy_id, only_cv_ids=only_cv_ids
     )
     competence_name_by_id: dict[str, str] = {
@@ -1103,8 +1124,6 @@ async def apply_matrix_aggregates(
         # HRP-507 REDO: the chip reads "N/M" — N divergent out of the M
         # competences the vacancy profile asks about.
         payload["profile_competence_count"] = matrix["total_competences"]
-        # HRP-662: the row flag and the row count are now one statement.
-        payload["score_divergence"] = cand["divergence_count"] > 0
         # Build the tooltip preview from the divergent cells only. The
         # matrix cells are already in profile order, so the first N are
         # the natural pick — no extra ranking signal beyond "topmost".
@@ -1126,6 +1145,121 @@ async def apply_matrix_aggregates(
             if len(previews) >= _DIVERGENCE_TOOLTIP_LIMIT:
                 break
         payload["divergence_top"] = previews
+    return matrix, scale.levels
+
+
+def decision_status(
+    *,
+    stage_type: str | None,
+    has_resume: bool,
+    manager_score: float | None,
+    has_ai_score: bool,
+    diverges: bool,
+) -> tuple[str, str | None]:
+    """HRP-1322: where a candidacy stands in the decisions queue, and what
+    a "needs evidence" one is missing (``resume`` or ``ai_analysis``).
+
+    One status, first match wins. A closed candidacy says how it closed -
+    by the stage's type, never its name: rejected, hired, or just closed
+    for a neutral ending (the candidate withdrew). An open one says what
+    is missing for a decision - the resume, then the manager's score - and
+    with both in hand whether the manager and the AI disagree. Agreement
+    takes two scores: a manager's score with no AI score to compare it
+    with waits for the analysis, it is not "aligned".
+    """
+    if stage_type == "terminal_negative":
+        return "rejected", None
+    if stage_type == "terminal_positive":
+        return ("hired" if manager_score is not None else "hired_score_missing"), None
+    if stage_type == "terminal_neutral":
+        return "closed", None
+    if not has_resume:
+        return "needs_evidence", "resume"
+    if manager_score is None:
+        return "needs_decision", None
+    if diverges:
+        return "scores_diverge", None
+    if not has_ai_score:
+        return "needs_evidence", "ai_analysis"
+    return "aligned", None
+
+
+def _apply_decisions(
+    payloads: list[dict],
+    matrix: dict | None,
+    levels: Sequence[tuple[float, float]],
+) -> None:
+    """HRP-1322: the row's divergence flags and its queue status.
+
+    The manager and the AI disagree on a candidate when their overall
+    scores sit the workspace threshold apart on the vacancy scale
+    (``overall_divergence``), or when they do on at least one competence
+    of the profile (``divergence_count``, what the Divergence chip
+    prints). ``score_divergence`` is either of the two: one rule, so the
+    status never reads "aligned" next to a chip, and a score typed into
+    the short dialog - it reaches no competence cell - moves the status
+    at once.
+    """
+    if matrix is None:
+        return
+    threshold = matrix["divergence_threshold"]
+    scale_min, scale_max = matrix["min_score"], matrix["max_score"]
+    for payload in payloads:
+        manager = payload["manager_score"]
+        ai = _ai_score_on_scale(payload["ai_score"], scale_min, scale_max)
+        overall = (
+            manager is not None
+            and ai is not None
+            and gap_reaches(manager, ai, threshold)
+        )
+        payload["ai_score_on_scale"] = ai
+        payload["scale_min"], payload["scale_max"] = scale_min, scale_max
+        # The manager's overall score in "% of scale": what the Manager
+        # column sorts by when no competence cell carries a percent - a
+        # score typed into the short dialog reaches none.
+        percent = scale_percent(manager, levels)
+        payload["manager_score_percent"] = (
+            None if percent is None else round(percent, 1)
+        )
+        payload["overall_divergence"] = overall
+        payload["score_divergence"] = overall or payload["divergence_count"] > 0
+        stage = payload["stage"]
+        payload["decision_status"], payload["evidence_missing"] = decision_status(
+            stage_type=stage["stage_type"] if stage else None,
+            has_resume=payload["has_resume"],
+            manager_score=manager,
+            has_ai_score=ai is not None,
+            diverges=payload["score_divergence"],
+        )
+
+
+async def _enrich_rows(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    vacancy_id: uuid.UUID,
+    payloads: list[dict],
+    *,
+    only_cv_ids: list[uuid.UUID] | None = None,
+) -> None:
+    """Everything a row carries that its ORM row cannot say, in one order -
+    the list and the PATCH body go through here, so they cannot drift."""
+    # Imported here, as at the two call sites this replaced.
+    from app.modules.recruitment.resume_analysis_service import (
+        apply_ai_analysis_state,
+    )
+
+    # Single Compact-matrix call powers the per-row % match aggregates
+    # + Divergence column shown in the candidates table (HRP-267).
+    read = await apply_matrix_aggregates(
+        db, tenant_id, vacancy_id, payloads, only_cv_ids=only_cv_ids
+    )
+    await apply_manager_score_rounds(db, tenant_id, payloads)
+    # HRP-493: AI DATA / AI VERDICT read the inputs the model can see
+    # and whether a run is in flight — both derived, never a stale
+    # mirror column.
+    await apply_ai_analysis_state(db, tenant_id, payloads)
+    matrix, levels = read if read is not None else (None, ())
+    _apply_decisions(payloads, matrix, levels)
 
 
 async def apply_manager_score_rounds(
@@ -1147,8 +1281,39 @@ async def apply_manager_score_rounds(
 
     cv_ids = [p["id"] for p in payloads if p.get("manager_score") is not None]
     sources = await resolve_score_rounds(db, tenant_id, cv_ids)
+    with_rounds = await _cv_ids_with_rounds(db, tenant_id, [p["id"] for p in payloads])
     for payload in payloads:
         payload["manager_score_round"] = round_ref(sources.get(payload["id"]))
+        # HRP-1322: with a round the score is the round's, and the short
+        # dialog gives way to it (see ``patch_candidate_vacancy``).
+        payload["has_manager_round"] = payload["id"] in with_rounds
+
+
+async def _cv_ids_with_rounds(
+    db: AsyncSession, tenant_id: uuid.UUID, cv_ids: Iterable[uuid.UUID]
+) -> set[uuid.UUID]:
+    """HRP-1322: which candidacies have a manager-assessment round.
+
+    Live rounds only - the ones ``recompute_manager_score`` reads through
+    ``resolve_score_rounds``. From the first of them on the Manager score
+    is that function's to write, on every change of a round, so a number
+    typed into the short dialog would be silently replaced: the dialog is
+    for a candidacy with no round yet. The row flag and the PATCH refusal
+    both ask here.
+    """
+    ids = list(cv_ids)
+    if not ids:
+        return set()
+    rows = await db.execute(
+        select(AssessmentRound.candidate_vacancy_id)
+        .where(
+            AssessmentRound.candidate_vacancy_id.in_(ids),
+            AssessmentRound.tenant_id == tenant_id,
+            AssessmentRound.archived_at.is_(None),
+        )
+        .distinct()
+    )
+    return set(rows.scalars())
 
 
 async def find_active_candidate_by_email(
@@ -1912,6 +2077,7 @@ async def list_vacancy_candidates_enriched(
     *,
     skip: int = 0,
     limit: int = 50,
+    candidate_id: uuid.UUID | None = None,
 ) -> tuple[list[dict], int]:
     """Enriched candidate list for the vacancy table (FR-09).
 
@@ -1920,13 +2086,19 @@ async def list_vacancy_candidates_enriched(
     last, then ``added_at DESC`` as a tiebreaker). NULLs end up below
     real scores so unscored applications don't pin themselves to the
     top of the funnel.
+
+    ``candidate_id`` (HRP-1322) narrows the list to one person: the
+    candidate page reads the very row the queue shows.
     """
     await _get_vacancy(db, tenant_id, vacancy_id)
 
-    count_query = select(func.count(CandidateVacancy.id)).where(
+    conditions = [
         CandidateVacancy.vacancy_id == vacancy_id,
         CandidateVacancy.tenant_id == tenant_id,
-    )
+    ]
+    if candidate_id is not None:
+        conditions.append(CandidateVacancy.candidate_id == candidate_id)
+    count_query = select(func.count(CandidateVacancy.id)).where(*conditions)
     total = (await db.execute(count_query)).scalar() or 0
 
     # HRP-181 REDO Sweep A3: sort INSIDE the SQL query so OFFSET/LIMIT
@@ -1956,10 +2128,7 @@ async def list_vacancy_candidates_enriched(
             selectinload(CandidateVacancy.stage),
         )
         .outerjoin(StageAlias, CandidateVacancy.stage_id == StageAlias.id)
-        .where(
-            CandidateVacancy.vacancy_id == vacancy_id,
-            CandidateVacancy.tenant_id == tenant_id,
-        )
+        .where(*conditions)
         .order_by(
             is_terminal_expr.asc(),
             nulls_last(CandidateVacancy.manager_score.desc()),
@@ -1978,18 +2147,14 @@ async def list_vacancy_candidates_enriched(
         item["is_employee"] = (
             cv.candidate is not None and cv.candidate.person_id in employee_person_ids
         )
-    # Single Compact-matrix call powers the per-row % match aggregates
-    # + Divergence column shown in the candidates table (HRP-267).
-    await apply_matrix_aggregates(db, tenant_id, vacancy_id, items)
-    await apply_manager_score_rounds(db, tenant_id, items)
-    # HRP-493: AI DATA / AI VERDICT read the inputs the model can see
-    # and whether a run is in flight — both derived, never a stale
-    # mirror column.
-    from app.modules.recruitment.resume_analysis_service import (
-        apply_ai_analysis_state,
+    await _enrich_rows(
+        db,
+        tenant_id,
+        vacancy_id,
+        items,
+        # One person asked for - one row's matrix, as on the PATCH path.
+        only_cv_ids=[cv.id for cv in cvs] if candidate_id is not None else None,
     )
-
-    await apply_ai_analysis_state(db, tenant_id, items)
     return items, total
 
 
@@ -2022,6 +2187,13 @@ async def patch_candidate_vacancy(
                 CandidateVacancy.id == cv_id,
                 CandidateVacancy.tenant_id == tenant_id,
             )
+            # HRP-1322: the row lock ``create_round`` takes too - a round
+            # committed between the check below and the write would leave
+            # a typed score the next recompute silently replaces. NO KEY
+            # UPDATE: the inserts of the candidacy's other children (their
+            # foreign-key check takes KEY SHARE) do not wait on it.
+            .with_for_update(of=CandidateVacancy, key_share=True)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if cv is None:
@@ -2036,6 +2208,27 @@ async def patch_candidate_vacancy(
 
     updates = data.model_dump(exclude_unset=True)
     comment = updates.pop("comment", None)
+    # HRP-1322: what changed, for the audit row - a typed score a round
+    # later replaces can be read back from here.
+    diff: dict = {}
+
+    # Refusals first: nothing of the request applies when part of it cannot.
+    if "manager_score" in updates:
+        if cv.id in await _cv_ids_with_rounds(db, tenant_id, [cv.id]):
+            raise AppError("manager_score_set_by_rounds", status.HTTP_409_CONFLICT)
+        score = updates["manager_score"]
+        if score is not None:
+            # The scale the queue compares the score on and the dialog shows.
+            scale = await _matrix_scale(db, tenant_id, cv.vacancy)
+            if not scale.min_score <= score <= scale.max_score:
+                raise AppError(
+                    "manager_score_out_of_scale",
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    min=f"{scale.min_score:g}",
+                    max=f"{scale.max_score:g}",
+                )
+        if score != cv.manager_score:
+            diff["manager_score"] = {"before": cv.manager_score, "after": score}
 
     new_stage_id = updates.pop("stage_id", None)
     if new_stage_id is not None and new_stage_id != cv.stage_id:
@@ -2046,7 +2239,7 @@ async def patch_candidate_vacancy(
         if target is None:
             raise AppError("stage_not_found_for_vacancy", status.HTTP_404_NOT_FOUND)
 
-        _note_stage_move(cv.stage, target)
+        diff.update(_stage_move_diff(cv.stage, target))
         history = list(cv.status_history or [])
         history.append(_history_entry(cv.stage_id, new_stage_id, comment, user_id))
         cv.status_history = history
@@ -2058,6 +2251,10 @@ async def patch_candidate_vacancy(
     if "manager_score" in updates:
         cv.manager_score = updates["manager_score"]
         cv.manager_score_updated_at = datetime.now(UTC)
+    if diff:
+        from app.modules.recruitment.audit_registry import annotate
+
+        annotate(payload_diff=diff)
 
     cv.version = cv.version + 1
     await db.commit()
@@ -2078,17 +2275,9 @@ async def patch_candidate_vacancy(
     # ``only_cv_ids`` keeps the kanban path off the whole-vacancy grid
     # (the "unnecessary load on a hot kanban path" the HRP-267 wave-review
     # guard used to prevent): one row in, one row's matrix out.
-    await apply_matrix_aggregates(
-        db, tenant_id, cv.vacancy_id, [payload], only_cv_ids=[cv.id]
-    )
-    await apply_manager_score_rounds(db, tenant_id, [payload])
-    # HRP-493: keep the PATCH response's AI block consistent with the
-    # list endpoint — the table swaps the row in place from this body.
-    from app.modules.recruitment.resume_analysis_service import (
-        apply_ai_analysis_state,
-    )
-
-    await apply_ai_analysis_state(db, tenant_id, [payload])
+    # HRP-493 / HRP-1322: the same sequence as the list endpoint, so the
+    # AI block and the queue status in this body match the row it replaces.
+    await _enrich_rows(db, tenant_id, cv.vacancy_id, [payload], only_cv_ids=[cv.id])
     payload["etag"] = candidate_vacancy_etag(cv)
     return payload
 
@@ -2207,7 +2396,11 @@ async def get_candidate_full_card(
                 "vacancy_title": cv.vacancy.title if cv.vacancy else None,
                 "vacancy_status": cv.vacancy.status if cv.vacancy else None,
                 "stage_id": cv.stage_id,
-                "stage_name": cv.stage.name if cv.stage else None,
+                "stage_name": (
+                    stage_display_name(cv.stage.code, cv.stage.name)
+                    if cv.stage
+                    else None
+                ),
                 "stage_type": cv.stage.stage_type if cv.stage else None,
                 "status": cv.status,
                 "manager_score": cv.manager_score,

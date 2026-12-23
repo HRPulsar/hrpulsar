@@ -301,6 +301,7 @@ async def _async_dispatch(
         return 0
 
     from app.core.email import enqueue_email
+    from app.modules.recruitment.common import stage_display_name
 
     written = 0
     for user in recipients:
@@ -314,6 +315,12 @@ async def _async_dispatch(
             continue
         try:
             ctx = dict(context)
+            # HRP-1357: a default stage nobody renamed, in the recipient's
+            # language - the payload carries the stored name and the code.
+            if ctx.get("stage_name"):
+                ctx["stage_name"] = stage_display_name(
+                    ctx.get("stage_code"), ctx["stage_name"], locales[user.id]
+                )
             ctx.setdefault(
                 "recipient_name", f"{user.first_name} {user.last_name}".strip()
             )

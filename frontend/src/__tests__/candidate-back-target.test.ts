@@ -28,6 +28,8 @@ describe("Candidate card Back target (HRP-840)", () => {
       src("../app/(dashboard)/recruitment/requisitions/_components/VacancyCandidatesSection.tsx"),
       src("../components/recruitment/internal-candidates-block.tsx"),
       src("../components/recruitment/vacancy-candidates-table.tsx"),
+      // HRP-1322: the Pipeline board, the vacancy's second view.
+      src("../components/recruitment/funnel-kanban.tsx"),
       src("../app/(dashboard)/recruitment/requisitions/[id]/compare/page.tsx"),
     ];
     for (const source of fromVacancy) {

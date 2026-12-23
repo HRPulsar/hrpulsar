@@ -10,6 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { hasUnsavedChanges } from "@/hooks/use-unsaved-changes-guard";
 import { setLocaleCookie } from "@/i18n/config";
 import { api } from "@/lib/api";
 import { isAuthenticated } from "@/lib/auth";
@@ -75,6 +76,15 @@ export function LanguageSwitcher({
 
   function selectLocale(next: string) {
     if (next === locale) return;
+    // HRP-1357: a switch remounts the signed-in page (AuthProvider keys it
+    // by locale), which drops unsaved input without an unload. Ask the
+    // page's guards first (only those registered through
+    // useUnsavedChangesGuard — the contract is preventDefault() on
+    // beforeunload) and write nothing until the user agrees: "stay" keeps
+    // the edits, the language, the cookie and the account untouched.
+    if (hasUnsavedChanges() && !window.confirm(t("changeLanguageUnsavedConfirm"))) {
+      return;
+    }
     persistLocaleChoice(next, { persistToAccount });
     router.refresh();
   }

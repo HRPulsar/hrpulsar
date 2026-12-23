@@ -2,13 +2,16 @@
 
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { hasUnsavedChanges } from "@/hooks/use-unsaved-changes-guard";
 import type { TenantInfo, User } from "@/lib/types";
 import {
   fetchCurrentUser,
@@ -47,6 +50,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const router = useRouter();
   const t = useTranslations("common");
+  const locale = useLocale();
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated()) {
@@ -99,6 +103,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refresh();
   }, [refresh]);
 
+  // HRP-1357: the switch remounts the page (key={locale} below). With
+  // unsaved input (e.g. a password typed before saving the profile's
+  // language) ask first; "stay" leaves the cookie alone, and the account
+  // language applies on the next load or account refresh. An effect event,
+  // so a locale change (new `t`) does not re-run the sync with a stale user.
+  const mayRemount = useEffectEvent(
+    () => !hasUnsavedChanges() || window.confirm(t("changeLanguageUnsavedConfirm")),
+  );
+
   // i18n (F1): reconcile the account's language into the device cookie.
   // SSR resolves the locale from the NEXT_LOCALE cookie only (Bearer
   // auth — the server never sees the user), so once the user is known,
@@ -114,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
     if (!desired) return;
     if (readLocaleCookie() === desired) return;
+    if (!mayRemount()) return;
     setLocaleCookie(desired);
     router.refresh();
   }, [user, router]);
@@ -134,7 +148,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{ user, tenants, loading, refresh, switchTenant, signOut: logout }}
     >
-      {children}
+      {/* HRP-1357: a language change (the switcher or the reconcile effect
+          above) remounts the page, so data fetched on the client - default
+          stage names among it - is read again in the new language;
+          router.refresh() alone re-renders the strings but keeps that data. */}
+      <Fragment key={locale}>{children}</Fragment>
     </AuthContext.Provider>
   );
 }

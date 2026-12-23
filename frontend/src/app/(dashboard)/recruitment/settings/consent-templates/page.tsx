@@ -15,6 +15,7 @@ import { Loader2, Plus, Save, Star } from "lucide-react";
 import { toast } from "sonner";
 import { RecruitmentBreadcrumbs } from "@/components/recruitment";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 export default function ConsentTemplatesPage() {
   const t = useTranslations("recruitment");
@@ -35,6 +36,10 @@ export default function ConsentTemplatesPage() {
     body: defaultBody,
     language: "en",
   });
+  useUnsavedChangesGuard(
+    canEdit &&
+      (draft.name !== "" || draft.body !== defaultBody || draft.language !== "en"),
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -238,6 +243,7 @@ function TemplateRow({
   const [body, setBody] = useState(template.body);
 
   const dirty = name !== template.name || body !== template.body;
+  useUnsavedChangesGuard(canEdit && dirty);
 
   return (
     <li

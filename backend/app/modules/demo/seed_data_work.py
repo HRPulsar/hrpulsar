@@ -157,17 +157,17 @@ COMPETENCE_PRIMITIVES: dict[str, list[str]] = {
 # Agents the company already uses (HRP-1194)
 # ---------------------------------------------------------------------------
 #
-# Matched to steps by codes like any registered agent (``coverage._match_agent``);
-# ``pack`` is the built-in agent type's code. The names sort the same way in
-# every seed locale, so the step both agents could take goes to the same one.
-
+# ``pack`` is the built-in agent type's code. HRP-1325: a bot stands on a
+# step only where the company put it, so every step a seeded bot does names
+# it (``bot``) - the steps it merely fits offer it instead. A bot stands by
+# its role: where that is not the role the step's capabilities give (the
+# chatbot on a P1 step), the step names the role too (``pack``), as the
+# screen does when it puts a bot of another role on a step.
 #
-# HRP-1295: ``key`` is what a step names its own bot and its reports by;
+# HRP-1295: ``key`` is what a step names its bot and its reports by;
 # ``run_key`` - the bot has an active run report key, seeded as the hash of
 # bytes nobody keeps, so the screen reads it as reporting. "Voice bot" is a
-# second bot of the chatbot's role, put on one step by hand (HRP-1291); it
-# sorts after "Customer chatbot" in every locale, so the role's own steps
-# stay the chatbot's.
+# second bot of the chatbot's role (HRP-1291).
 
 DEMO_AGENTS: list[dict] = [
     {
@@ -182,7 +182,8 @@ DEMO_AGENTS: list[dict] = [
         "key": "scheduler",
         "name": "Scheduler",
         "pack": "coordinator",
-        "category": "agent",
+        # HRP-1324: a script, not a model - its steps read "Code does it".
+        "category": "code",
         "data_classification": "internal",
     },
     {
@@ -244,6 +245,8 @@ WORK_CONTAINERS: list[dict] = [
                     "Who is asking, about what and through which channel, "
                     "taken from the call, the email or the chat into one record."
                 ),
+                "bot": "customer_chatbot",
+                "pack": "scripted_dialogue",
                 "primitives": ["P1"],
                 "unfit": ["c-user-research"],
                 "responsibility": "none",
@@ -415,6 +418,7 @@ WORK_CONTAINERS: list[dict] = [
                     "The survey goes out after closing, a reminder follows if "
                     "there is no answer, and the score lands on the request."
                 ),
+                "bot": "scheduler",
                 "primitives": ["P11"],
                 "responsibility": "none",
                 "output_type": "draft",
@@ -460,6 +464,8 @@ WORK_CONTAINERS: list[dict] = [
                     "Sales, marketing, production and finance figures, each "
                     "out of the system it lives in."
                 ),
+                "bot": "customer_chatbot",
+                "pack": "scripted_dialogue",
                 "primitives": ["P1"],
                 "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
@@ -490,6 +496,7 @@ WORK_CONTAINERS: list[dict] = [
                     "Who has handed over their data and who has not, with a "
                     "reminder to the late ones."
                 ),
+                "bot": "scheduler",
                 "primitives": ["P11"],
                 "responsibility": "none",
                 "output_type": "draft",
@@ -519,6 +526,8 @@ WORK_CONTAINERS: list[dict] = [
                     "One set of tables in the agreed structure, each metric "
                     "computed the way its definition says."
                 ),
+                "bot": "customer_chatbot",
+                "pack": "scripted_dialogue",
                 "primitives": ["P1"],
                 "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
@@ -606,6 +615,7 @@ WORK_CONTAINERS: list[dict] = [
                     "The agreed list, the agreed day, and a confirmation that "
                     "it arrived."
                 ),
+                "bot": "scheduler",
                 "primitives": ["P11"],
                 "responsibility": "formal",
                 "output_type": "external_change",
@@ -676,6 +686,8 @@ WORK_CONTAINERS: list[dict] = [
                     "out of the architecture docs, the contracts and the "
                     "vendor list."
                 ),
+                "bot": "customer_chatbot",
+                "pack": "scripted_dialogue",
                 "primitives": ["P1"],
                 "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "none",
@@ -751,6 +763,7 @@ WORK_CONTAINERS: list[dict] = [
                     "out, and the completion record is chased until it is "
                     "whole."
                 ),
+                "bot": "scheduler",
                 "primitives": ["P11"],
                 "responsibility": "formal",
                 "output_type": "external_change",
@@ -815,6 +828,8 @@ WORK_CONTAINERS: list[dict] = [
                     "The application form filled in from our scope, policies "
                     "and evidence, and sent with the documents."
                 ),
+                "bot": "customer_chatbot",
+                "pack": "scripted_dialogue",
                 "primitives": ["P1"],
                 "unfit": ["c-sales-discovery", "c-user-research"],
                 "responsibility": "formal",
@@ -872,6 +887,7 @@ WORK_CONTAINERS: list[dict] = [
                     "A surveillance audit every year and the recertification "
                     "in three years — on the calendar, not in someone's memory."
                 ),
+                "bot": "scheduler",
                 "primitives": ["P11"],
                 "responsibility": "none",
                 "output_type": "draft",

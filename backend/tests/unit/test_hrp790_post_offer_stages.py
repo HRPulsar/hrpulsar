@@ -12,6 +12,7 @@ import uuid
 
 from app.core.i18n import translate
 from app.modules.recruitment import service, vacancy_service
+from app.modules.recruitment.common import DEFAULT_RECRUITMENT_STAGES
 from app.modules.recruitment.models import CandidateVacancy
 from app.modules.recruitment.schemas import (
     CandidateCreate,
@@ -20,7 +21,6 @@ from app.modules.recruitment.schemas import (
     CandidateVacancyStatusUpdate,
     VacancyCreate,
 )
-from app.modules.recruitment.vacancy_service import DEFAULT_RECRUITMENT_STAGES
 from migrations.versions.hrp790stages01_post_offer_stages import (
     NEW_STAGES,
     _hired_rename,

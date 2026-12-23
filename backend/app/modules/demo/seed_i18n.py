@@ -139,6 +139,17 @@ TRANSLATABLE_KEYS = frozenset(
         "acceptable_answer",
         "poor_answer",
         "indicator_question",
+        # HRP-1353 — the vacancy Overview's text blocks. ``requirements``
+        # also names the talent cards' list of dicts, whose ``description``
+        # was already walked; the key adds no string there.
+        "requirements",
+        "responsibilities",
+        "conditions",
+        "tasks_main",
+        "tasks_additional",
+        "tasks_kpi",
+        # HRP-1353 — the candidate card's Notes.
+        "recruiter_note",
     }
 )
 
@@ -162,7 +173,6 @@ EXTRA_STRINGS: tuple[str, ...] = (
     "Recruiter screen — Tomás Becker",
     "Investor demo interview.",
     "Investor demo interview (S7 extras).",
-    "Investor demo candidate ({key}).",
 )
 
 
@@ -391,7 +401,8 @@ def candidate_identity_strings() -> set[str]:
     name the same person, so they follow the name through the catalog
     too — an ASCII entry per locale, like the employee emails. The
     internal applicant (``employee_index``) is the seeded employee and
-    takes all of it from his user row.
+    takes his name and email from his user row; his phone and LinkedIn
+    (HRP-1353) follow that localized name through the catalog too.
     """
     from app.modules.demo.seed_data import candidates
     from app.modules.demo.seed_data_recruitment_extras import EXTRA_CANDIDATES
@@ -401,7 +412,7 @@ def candidate_identity_strings() -> set[str]:
         out.add(f"{spec['first_name']} {spec['last_name']}")
         if spec.get("employee_index") is None:
             out.add(spec["email"])
-            out.update(spec[key] for key in ("phone", "linkedin") if spec.get(key))
+        out.update(spec[key] for key in ("phone", "linkedin") if spec.get(key))
     return out
 
 

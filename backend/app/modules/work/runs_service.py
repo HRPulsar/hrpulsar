@@ -152,9 +152,9 @@ async def delivered(
     db: AsyncSession, tenant_id: uuid.UUID, skill: WorkStepSkill
 ) -> str | None:
     """The step's ``SKILL.md`` as it is handed out: the stored file, plus
-    "Report each run" while AI works on the step and its bot has a run key
-    (``coverage.ai_step_bot``, the bundle's rule) - a step moved to people
-    is not the bot's to run. The row is only read - its ``content`` stays
+    "Report each run" while a bot - a model or code - works on the step and
+    has a run key (``coverage.ai_step_bot``) - a step moved to people is not
+    the bot's to run. The row is only read - its ``content`` stays
     as generated."""
     if skill.content is None:
         return None

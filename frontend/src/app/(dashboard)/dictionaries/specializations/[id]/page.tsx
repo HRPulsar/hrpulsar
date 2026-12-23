@@ -22,11 +22,18 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { gradeTitleLabel } from "@/lib/reference-labels";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 // HRP-827: the page is part of the dictionaries section - the dashboard's
 // SectionGate opens it at `view` (QA 13.10). The passing score writes the
 // grade system, which stays the admin role's, so it is read-only to anyone
 // else.
+// A draft differs from the saved score by value ("075" equals 75); an
+// emptied field always counts as an edit.
+function scoreDirty(draft: string, saved: number | null | undefined): boolean {
+  return draft.trim() === "" || Number(draft) !== (saved ?? 75);
+}
+
 export default function SpecializationDetailPage() {
   const t = useTranslations("dictionaries");
   const { isAdmin } = usePermissions();
@@ -67,10 +74,23 @@ export default function SpecializationDetailPage() {
     load();
   }, [load]);
 
+  useUnsavedChangesGuard(
+    isAdmin &&
+      chains.some(
+        (c) => c.id in drafts && scoreDirty(drafts[c.id], c.passing_score),
+      ),
+  );
+
   async function saveScore(chain: GradeSpecialization) {
     const raw = drafts[chain.id];
     const value = Number(raw);
-    if (!Number.isFinite(value) || value < 0 || value > 100 || !Number.isInteger(value)) {
+    if (
+      raw.trim() === "" ||
+      !Number.isFinite(value) ||
+      value < 0 ||
+      value > 100 ||
+      !Number.isInteger(value)
+    ) {
       toast.error(t("errorPassingScoreRange"));
       return;
     }
@@ -150,7 +170,7 @@ export default function SpecializationDetailPage() {
                       .sort((a, b) => a.sort_index - b.sort_index)
                       .map((chain) => {
                         const draft = drafts[chain.id] ?? "";
-                        const dirty = draft !== String(chain.passing_score ?? 75);
+                        const dirty = scoreDirty(draft, chain.passing_score);
                         return (
                           <TableRow key={chain.id}>
                             <TableCell className="font-medium">

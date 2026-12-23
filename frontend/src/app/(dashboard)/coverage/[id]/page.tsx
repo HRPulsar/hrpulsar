@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LoadErrorState } from "@/components/load-error-state";
 import { useSectionTab } from "@/components/section-tabs";
-import { AgentGuide } from "@/components/coverage/agent-guide";
+import { AgentGuide, agentGroups } from "@/components/coverage/agent-guide";
 import { ContainerActions } from "@/components/coverage/container-actions";
 import { ProcessView, useCoverage } from "@/components/coverage/coverage-tab";
 import { generationErrorText } from "@/components/coverage/generation-errors";
@@ -35,7 +35,8 @@ import { useSkillWatch } from "@/components/coverage/use-skill-watch";
 import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
-import { BADGE_COLOR } from "@/lib/badge-tones";
+import { CONTAINER_STATUS_COLOR } from "@/lib/coverage-status";
+import { formatDate } from "@/lib/date-format";
 import { newClientId } from "@/lib/utils";
 import { mainSubjectArea, useSubjectAreaLabel } from "@/lib/subject-areas";
 import { ApiError } from "@/lib/api";
@@ -55,11 +56,60 @@ import {
 
 const POLL_INTERVAL_MS = 5_000;
 
-const STATUS_COLOR: Record<WorkContainer["status"], string> = {
-  draft: BADGE_COLOR.neutral,
-  active: BADGE_COLOR.green,
-  archived: BADGE_COLOR.neutral,
-};
+/** HRP-1255: about how many characters of the goal the heading shows before
+ * "Read more". */
+const GOAL_PREVIEW = 100;
+/** A closing mark or two past the limit is not worth an ellipsis. */
+const GOAL_TAIL = 3;
+/** What is not left hanging before the ellipsis: a space, a full stop, a
+ * comma, a dash. */
+const HANGING = /[\s.,;:…–—-]+$/;
+/** A punctuation mark that can close a word. */
+const PUNCT = String.raw`[.,;:!?…)\]}»”"'–—-]`;
+/** Nothing but closing marks. */
+const ONLY_MARKS = new RegExp(String.raw`^(?:\s|${PUNCT})*$`);
+/** What follows a whole word: a space, or marks and then a space. A mark with
+ * a letter or a digit after it - "12.5", "10:30", "don't", "example.com" -
+ * is inside the word, not its end. */
+const WORD_END = new RegExp(String.raw`^(?:\s|${PUNCT}+\s)`);
+
+/** The text as the characters a reader sees, one at a time: a flag, an emoji
+ * with a skin tone or a letter with its accent is one, however many code
+ * points it takes. A browser without `Intl.Segmenter` counts code points. */
+function* graphemes(text: string): Generator<string> {
+  if (typeof Intl.Segmenter !== "function") return yield* text;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  for (const part of segmenter.segment(text)) yield part.segment;
+}
+
+/** The goal cut at the last whole word within the preview, or as it is when
+ * it fits; `cut` says whether anything was left out. */
+function goalPreview(goal: string): { text: string; cut: boolean } {
+  // Only the start is read - the preview and the few characters after it
+  // that decide the cut: a goal can run to thousands of characters, and
+  // this is called on every render.
+  const chars: string[] = [];
+  for (const char of graphemes(goal)) {
+    chars.push(char);
+    if (chars.length > GOAL_PREVIEW + GOAL_TAIL) break;
+  }
+  if (chars.length <= GOAL_PREVIEW) return { text: goal, cut: false };
+  // Past the limit: all of the text when it is that short, else its start.
+  const tail = chars.slice(GOAL_PREVIEW);
+  const after = tail.join("");
+  // Only a closing mark past the limit - "...done." - is the goal as it is.
+  if (tail.length <= GOAL_TAIL && ONLY_MARKS.test(after)) return { text: goal, cut: false };
+  const head = chars.slice(0, GOAL_PREVIEW).join("");
+  // A word that ends right at the limit stays whole.
+  const words = WORD_END.test(after) ? head : head.replace(/\s+\S*$/, "");
+  const whole = words.replace(HANGING, "");
+  // A text with no break near the limit - one long word, a link - is cut by
+  // characters: dropping the word would leave next to nothing, or a bare
+  // ellipsis.
+  const kept =
+    [...graphemes(whole)].length >= GOAL_PREVIEW / 2 ? whole : head.replace(HANGING, "") || head;
+  return { text: `${kept}…`, cut: true };
+}
 
 /** The first one is what a bare address - or an old `?tab=` - opens. */
 const TABS = ["map", "table", "steps"] as const;
@@ -197,7 +247,10 @@ function ContainerView({ id }: { id: string }) {
 
   // HRP-810: the process says what this caller may do with it.
   const access = container?.my_access ?? "read";
-  const canEdit = access !== "read" && container?.status !== "archived";
+  // HRP-1286: an archived process is history - read-only, and the page
+  // asks for nothing.
+  const archived = container?.status === "archived";
+  const canEdit = access !== "read" && !archived;
   // The bot registry and the hire handoff stay with the section's roles.
   const canManageSection = access === "manage";
 
@@ -291,7 +344,7 @@ function ContainerView({ id }: { id: string }) {
   }
 
   const ctx: TodoContext | null = useMemo(
-    () => coverage && { candidates: new Set(coverage.candidate_step_ids), botsRequired: !isDemo },
+    () => coverage && { botsRequired: !isDemo },
     [coverage, isDemo],
   );
   const items = useMemo(() => (coverage && ctx ? toFinish(coverage.steps, ctx) : []), [coverage, ctx]);
@@ -331,7 +384,10 @@ function ContainerView({ id }: { id: string }) {
   const draftedCount = session?.payload?.steps.length ?? 0;
   const hasCoverage = !!coverage && coverage.steps.length > 0 && !!ctx;
   const openItems = items.reduce((sum, i) => sum + i.stepIds.length, 0);
-  const readyInstructions = coverage?.steps.filter((s) => s.skill_status === "ready").length ?? 0;
+  // What the bot kit holds (`bundle.build`): the ready instructions of the
+  // steps AI takes - one of a step given to a person, or left without an AI
+  // role, is not in it, and must not light the download.
+  const readyInstructions = agentGroups(coverage?.steps ?? []).reduce((sum, group) => sum + group.ready, 0);
   // The instruction item's steps that can start now: one being written
   // would be refused (409) and over-quote the total.
   const instructionSteps = new Set(items.find((i) => i.key === "instructions")?.stepIds);
@@ -340,6 +396,17 @@ function ContainerView({ id }: { id: string }) {
     .map((s) => s.step_id);
   const owner = container.owner?.name;
   const goal = container.goal?.trim() || container.description?.trim() || "";
+  const preview = goalPreview(goal);
+  // "Read more" opens the whole goal and description: offered while the
+  // heading leaves some of them out - a cut text, or a description behind
+  // the goal.
+  const more = preview.cut || (!!container.goal?.trim() && !!container.description?.trim());
+  // HRP-1255: N steps · Owner: Full name · Created yyyy-mm-dd.
+  const meta = [
+    steps.length > 0 && t("metaSteps", { count: steps.length }),
+    owner && t("metaOwner", { name: owner }),
+    t("metaCreated", { date: formatDate(container.created_at) }),
+  ].filter(Boolean);
 
   const view = (kind: "map" | "table") =>
     coverageFailed ? (
@@ -349,11 +416,14 @@ function ContainerView({ id }: { id: string }) {
     ) : !hasCoverage || !ctx ? (
       <div className="rounded-lg border border-dashed p-8 text-center" data-testid="coverage-coverage-empty">
         <p className="font-medium">{t("noStepsTitle")}</p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {container.description
-            ? t(canEdit ? "coverageEmptyGenerate" : "coverageEmptyText")
-            : t("noStepsNoDescription")}
-        </p>
+        {/* How to get steps is not said of an archived process. */}
+        {!archived && (
+          <p className="mt-1 text-sm text-muted-foreground">
+            {container.description
+              ? t(canEdit ? "coverageEmptyGenerate" : "coverageEmptyText")
+              : t("noStepsNoDescription")}
+          </p>
+        )}
       </div>
     ) : (
       <div className="space-y-4">
@@ -375,10 +445,12 @@ function ContainerView({ id }: { id: string }) {
           onReload={() => void reloadCoverage()}
           hoursOpen={hoursOpen}
           onHoursOpen={setHoursOpen}
+          archived={archived}
         />
         <AgentGuide
           steps={coverage.steps}
           canEdit={canEdit}
+          archived={archived}
           canRegisterAgent={canEdit && canManageSection}
           packLabel={packLabel}
           onSkill={setGuideSkill}
@@ -391,62 +463,74 @@ function ContainerView({ id }: { id: string }) {
     <div className="space-y-6" data-testid="coverage-detail">
       <div className="space-y-1.5">
         <div className="flex items-start gap-3">
-          <h1 className="min-w-0 flex-1 text-2xl font-semibold tracking-tight" data-testid="coverage-detail-title">
-            {container.title}
-          </h1>
+          {/* HRP-1255: the type and the status right after the title, on its
+              line. */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="min-w-0 text-2xl font-semibold tracking-tight" data-testid="coverage-detail-title">
+              {container.title}
+            </h1>
+            <Badge variant="outline">{t(`type_${container.type}`)}</Badge>
+            <Badge
+              className={CONTAINER_STATUS_COLOR[container.status]}
+              data-testid="coverage-detail-status"
+              data-status={container.status}
+            >
+              {t(`status_${container.status}`)}
+            </Badge>
+            {/* A draft keeps every step preliminary until it is accepted, and
+                accepting lives on the Steps tab: say where. */}
+            {container.status === "draft" && steps.length > 0 && canEdit && tab !== "steps" && (
+              <button
+                type="button"
+                className="text-xs text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300"
+                onClick={() => setParam("tab", "steps")}
+                data-testid="coverage-detail-accept-hint"
+              >
+                {t("acceptStepsHint")}
+              </button>
+            )}
+          </div>
           {/* HRP-1228: Edit, Access, Archive and Delete behind a kebab; HRP-1280:
               a new breakdown too. */}
           <ContainerActions
             container={container}
             testIdPrefix="coverage-btn"
             disabled={busy}
-            onChanged={(updated) => (updated ? setContainer(updated) : void load())}
+            onChanged={(updated) => {
+              if (!updated) return void load();
+              setContainer(updated);
+              // HRP-1286: into the archive or out of it - what the steps
+              // offer follows the status, so the coverage is read again.
+              if (updated.status !== container.status) void reloadCoverage();
+            }}
             onDeleted={() => router.push("/coverage")}
             onBusyChange={setBusy}
             onRegenerate={canEdit && !showBanner && steps.length > 0 && container.description ? askToGenerate : undefined}
           />
         </div>
-        {/* The goal in one line, the rest behind a link. */}
-        <p className="flex items-baseline gap-2 text-sm text-muted-foreground" data-testid="coverage-detail-goal">
-          <span className="line-clamp-2 min-w-0 sm:line-clamp-1">{goal || "—"}</span>
-          {(container.description || container.goal) && (
-            <button
-              type="button"
-              className="shrink-0 whitespace-nowrap text-indigo-700 dark:text-indigo-300 underline-offset-4 hover:underline"
-              onClick={() => setAboutOpen(true)}
-              data-testid="coverage-detail-description-toggle"
-            >
-              {t("fullDescription")}
-            </button>
-          )}
-        </p>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <Badge variant="outline">{t(`type_${container.type}`)}</Badge>
-          <Badge
-            className={STATUS_COLOR[container.status]}
-            data-testid="coverage-detail-status"
-            data-status={container.status}
-          >
-            {t(`status_${container.status}`)}
-          </Badge>
-          {owner && <span>{t("metaOwner", { name: owner })}</span>}
-          {steps.length > 0 && <span>{t("metaSteps", { count: steps.length })}</span>}
+          <span data-testid="coverage-detail-meta">{meta.join(" · ")}</span>
           {mainArea && (
             <Badge variant="outline" data-testid="coverage-detail-subject-area">
               {t("metaSubjectArea", { area: areaLabel(mainArea) })}
             </Badge>
           )}
-          {/* A draft keeps every step preliminary until it is accepted, and
-              accepting lives on the Steps tab: say where. */}
-          {container.status === "draft" && steps.length > 0 && canEdit && tab !== "steps" && (
-            <button
-              type="button"
-              className="text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300"
-              onClick={() => setParam("tab", "steps")}
-              data-testid="coverage-detail-accept-hint"
-            >
-              {t("acceptStepsHint")}
-            </button>
+        </p>
+        {/* About a hundred characters of the goal, the rest behind a link. */}
+        <p className="text-sm text-muted-foreground" data-testid="coverage-detail-goal">
+          {preview.text || "—"}
+          {more && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="whitespace-nowrap text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300"
+                onClick={() => setAboutOpen(true)}
+                data-testid="coverage-detail-description-toggle"
+              >
+                {t("readMore")}
+              </button>
+            </>
           )}
         </p>
       </div>
@@ -566,6 +650,7 @@ function ContainerView({ id }: { id: string }) {
             readyInstructions={readyInstructions}
             pendingInstructions={canEdit ? pendingInstructions : []}
             onQueued={() => void reloadCoverage()}
+            archived={archived}
           />
         </div>
       )}
@@ -600,9 +685,11 @@ function ContainerView({ id }: { id: string }) {
           {steps.length === 0 && !showBanner ? (
             <div className="rounded-lg border border-dashed p-8 text-center" data-testid="coverage-steps-empty">
               <p className="font-medium">{t("noStepsTitle")}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {container.description ? t("noStepsText") : t("noStepsNoDescription")}
-              </p>
+              {!archived && (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {container.description ? t("noStepsText") : t("noStepsNoDescription")}
+                </p>
+              )}
             </div>
           ) : null}
 
@@ -660,7 +747,11 @@ function ContainerView({ id }: { id: string }) {
         title={steps.length > 0 ? t("regenerateSteps") : t("generateSteps")}
         description={[
           steps.length > 0 ? t("regenerateConfirm", { count: steps.length }) : t("generateConfirm"),
-          generationCost !== null ? t("costNote", { cost: generationCost }) : "",
+          // HRP-1313: no price on the demo's own process, unchanged - its
+          // steps are prepared and nothing is charged for them.
+          generationCost !== null && !container.preset_breakdown
+            ? t("costNote", { cost: generationCost })
+            : "",
         ]
           .filter(Boolean)
           .join(" ")}

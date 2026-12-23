@@ -795,6 +795,81 @@ class TestRouter:
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["status"] == "active"
 
+    async def test_a_restore_returns_the_status_the_archive_took(
+        self, client, auth_client, db, tenant, primitives
+    ):
+        """HRP-1286: ``draft`` on an archived container restores it to the
+        status it was archived from - ``active`` when every step is accepted,
+        ``draft`` otherwise - read off the PATCH's own answer, as the screen
+        reads it. The same request twice gives the same status. Nobody asks
+        for ``active`` by hand, and whoever may not edit the container may
+        not restore it."""
+        admin_headers = dict(client.headers)
+
+        async def _make(title: str, *, steps: int = 1) -> str:
+            created = await auth_client.post(
+                "/api/work/containers",
+                json={"type": "process", "title": title, "description": "Inbound"},
+            )
+            assert created.status_code == 201, created.text
+            for n in range(steps):
+                step = await auth_client.post(
+                    f"/api/work/containers/{created.json()['id']}/steps",
+                    json={"title": f"Step {n + 1}"},
+                )
+                assert step.status_code == 201, step.text
+            return f"/api/work/containers/{created.json()['id']}"
+
+        accepted, draft, empty = (
+            await _make("Accepted"),
+            await _make("Draft"),
+            await _make("Empty", steps=0),
+        )
+        took = await auth_client.post(f"{accepted}/accept")
+        assert took.json()["status"] == "active"
+
+        for url, before in ((accepted, "active"), (draft, "draft"), (empty, "draft")):
+            archived = await auth_client.patch(url, json={"status": "archived"})
+            assert archived.json()["status"] == "archived", url
+            # Still history: no content edit, and no ``active`` on request.
+            assert (
+                await auth_client.patch(url, json={"title": "x"})
+            ).status_code == 409
+            by_hand = await auth_client.patch(url, json={"status": "active"})
+            assert by_hand.status_code == 422, by_hand.text
+            restored = await auth_client.patch(url, json={"status": "draft"})
+            assert restored.status_code == 200, restored.text
+            assert restored.json()["status"] == before, url
+            assert (await auth_client.get(url)).json()["status"] == before, url
+            # A second Restore - another tab still showing the archived row,
+            # a retry after a timeout - lands on the same status: it does
+            # not take the acceptance away.
+            again = await auth_client.patch(url, json={"status": "draft"})
+            assert again.status_code == 200, again.text
+            assert again.json()["status"] == before, url
+            assert (await auth_client.get(url)).json()["status"] == before, url
+            # ...and writes nothing: the row is not touched, so the process
+            # keeps its place in a list sorted by the last change.
+            assert again.json()["updated_at"] == restored.json()["updated_at"], url
+
+        # A reader - the container is open to the company - restores nothing.
+        assert (
+            await auth_client.patch(draft, json={"status": "archived"})
+        ).status_code == 200
+        await db.execute(
+            update(WorkContainer)
+            .where(WorkContainer.id == uuid.UUID(draft.rsplit("/", 1)[1]))
+            .values(visibility="company")
+        )
+        await db.commit()
+        _, reader_token = await _user_with_role(db, tenant, "manager")
+        client.headers["Authorization"] = f"Bearer {reader_token}"
+        assert (await client.get(draft)).json()["my_access"] == "read"
+        refused = await client.patch(draft, json={"status": "draft"})
+        assert refused.status_code == 403, refused.text
+        client.headers.update(admin_headers)
+        assert (await auth_client.get(draft)).json()["status"] == "archived"
+
 
 # HRP-1229 (review): the goal is trimmed like the description, and a blank
 # one is no goal - the page shows its card with a dash either way, but a

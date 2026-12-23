@@ -302,14 +302,23 @@ class WorkStep(BaseModel, TenantMixin):
         index=True,
     )
     # HRP-1291: which of the tenant's bots of the step's AI role does the
-    # step; null - the role's own (``coverage._match_agent``). It does not
-    # change the role. A deleted bot drops it.
+    # step; null - no bot on it (HRP-1325: none is picked for the company,
+    # ``coverage._match_agent``). It does not change the role
+    # (``coverage.step_role``). A deleted bot drops it.
     manual_agent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ai_agents.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
+    # HRP-1324: code does the step (``coverage.compute``) - set by the
+    # company, or when a new role takes the step's code bot off it; a code
+    # bot on the step makes it code's without it. ``code_name`` is only the
+    # code's name the screen shows ("Python"); null - the code bot's, if any.
+    by_code: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    code_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # HRP-911: the override as it was stored before - nothing reads or
     # writes it any more. Kept for one release: the previous release's
     # containers still select it while a deploy migrates ahead of the swap

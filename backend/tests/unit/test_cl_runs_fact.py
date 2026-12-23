@@ -14,7 +14,7 @@ from app.modules.work.models import WorkStep, WorkStepRun
 from app.modules.work.schemas import CoverageRead, StepUpdate
 from sqlalchemy import event, select, update
 
-from tests.unit.test_coverage_matching import _agent, _container, _step
+from tests.unit.test_coverage_matching import _agent, _container, _put, _step
 from tests.unit.test_coverage_matching import no_mapping_enqueue as _quiet
 from tests.unit.test_coverage_matching import seeded as _seeded
 
@@ -63,6 +63,7 @@ class TestStepRuns:
         alpha = await _agent(db, tenant, user, "drafting", name="Alpha")
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P5"], runs_per_year=730)
+        await _put(db, tenant, step, alpha)
         await _runs(
             db,
             tenant,
@@ -134,9 +135,9 @@ class TestStepRuns:
         beta = await _agent(db, tenant, user, "drafting", name="Beta")
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P5"])
+        await _put(db, tenant, step, alpha)
         await _runs(db, tenant, step, beta, ("handed_over", 1, 2))
         rows, _ = await _compute(db, tenant, c)
-        assert rows[step["id"]]["agent"]["agent_id"] == alpha["id"]
         assert rows[step["id"]]["runs"]["reported_by"] == ["Beta"]
         await _runs(db, tenant, step, alpha, ("handed_over", 1, 1))
         rows, _ = await _compute(db, tenant, c)
@@ -148,6 +149,7 @@ class TestStepRuns:
         alpha = await _agent(db, tenant, user, "drafting", name="Alpha")
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P5"])
+        await _put(db, tenant, step, alpha)
         await _runs(db, tenant, step, alpha, ("handed_over", 4, 8))
         rows, _ = await _compute(db, tenant, c)
         assert rows[step["id"]]["agent"]["reporting"] is False
@@ -169,6 +171,7 @@ class TestStepRuns:
         await agents_service.issue_run_key(db, tenant.id, alpha["id"], user.id)
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P5"])
+        await _put(db, tenant, step, alpha)
         await _runs(db, tenant, step, alpha, ("handed_over", 4, 8))
         rows, _ = await _compute(db, tenant, c)
         assert rows[step["id"]]["runs"]["silent"] is True
@@ -185,8 +188,11 @@ class TestStepRuns:
         await agents_service.issue_run_key(db, tenant.id, beta["id"], user.id)
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P5"])
+        # HRP-1325: a bot with a key that merely fits the step is not on it.
         rows, _ = await _compute(db, tenant, c)
-        assert rows[step["id"]]["agent"]["agent_id"] == alpha["id"]
+        assert rows[step["id"]]["agent"]["reporting"] is False
+        await _put(db, tenant, step, alpha)
+        rows, _ = await _compute(db, tenant, c)
         assert rows[step["id"]]["agent"]["reporting"] is False
         await service.update_step(
             db,
@@ -199,6 +205,98 @@ class TestStepRuns:
         # The single step's agent reads the same.
         row = await db.get(WorkStep, step["id"])
         assert (await coverage.step_agent(db, tenant.id, row))["reporting"] is True
+
+
+class TestNeedsInstruction:
+    """HRP-1323: a step whose own bot reported a run in 30 days is automated
+    - it asks for no instruction, on the row, in ``todo`` and in the list's
+    count alike."""
+
+    @staticmethod
+    async def _step_with_bot(db, tenant, user):
+        bot = await _agent(db, tenant, user, "drafting", name="Alpha")
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P5"], runs_per_year=730)
+        await _put(db, tenant, step, bot)
+        return bot, c, step
+
+    @staticmethod
+    async def _asked(db, tenant, c, step):
+        rows, result = await _compute(db, tenant, c)
+        row = rows[step["id"]]
+        return (
+            row["needs_instruction"],
+            row["todo"],
+            coverage.summary_of(result)["open"]["instructions"],
+        )
+
+    async def test_a_bot_that_reports_needs_no_instruction(
+        self, db, tenant, user, seeded
+    ):
+        bot, c, step = await self._step_with_bot(db, tenant, user)
+        # The bot stands and nothing came: without the file it will not
+        # start reporting.
+        assert await self._asked(db, tenant, c, step) == (True, "not_automated_yet", 1)
+        # Any report counts - a failed run is a bot at work too.
+        await _runs(db, tenant, step, bot, ("failed", 1, 29))
+        assert await self._asked(db, tenant, c, step) == (False, None, 0)
+
+    async def test_a_report_out_of_the_window_asks_again(
+        self, db, tenant, user, seeded
+    ):
+        bot, c, step = await self._step_with_bot(db, tenant, user)
+        await _runs(db, tenant, step, bot, ("handed_over", 9, 31))
+        assert await self._asked(db, tenant, c, step) == (True, "not_automated_yet", 1)
+
+    async def test_a_report_from_a_bot_not_on_the_step_changes_nothing(
+        self, db, tenant, user, seeded
+    ):
+        _bot, c, step = await self._step_with_bot(db, tenant, user)
+        other = await _agent(db, tenant, user, "drafting", name="Beta")
+        await _runs(db, tenant, step, other, ("handed_over", 9, 1))
+        assert await self._asked(db, tenant, c, step) == (True, "not_automated_yet", 1)
+
+    async def test_a_step_with_no_bot_asks_whoever_reported(
+        self, db, tenant, user, seeded
+    ):
+        bot = await _agent(db, tenant, user, "drafting", name="Alpha")
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P5"])
+        await _runs(db, tenant, step, bot, ("handed_over", 9, 1))
+        assert await self._asked(db, tenant, c, step) == (True, "not_automated_yet", 1)
+
+    async def test_a_step_people_do_asks_for_none(self, db, tenant, user, seeded):
+        """Moved to people, the step is no bot's: nothing to instruct."""
+        _bot, c, step = await self._step_with_bot(db, tenant, user)
+        await service.update_step(
+            db, tenant.id, step["id"], StepUpdate(manual_mode="blocked_judgment")
+        )
+        needs, todo, count = await self._asked(db, tenant, c, step)
+        assert (needs, todo, count) == (False, "unassigned", 0)
+
+    async def test_a_demo_step_closes_on_its_bots_reports(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1201: a demo waits on no bot - and, with one reporting, on no
+        file either."""
+        bot, c, step = await self._step_with_bot(db, tenant, user)
+        tenant.is_demo = True
+        await db.commit()
+        assert await self._asked(db, tenant, c, step) == (True, "not_automated_yet", 1)
+        await _runs(db, tenant, step, bot, ("handed_over", 1, 1))
+        assert await self._asked(db, tenant, c, step) == (False, None, 0)
+
+    async def test_the_route_carries_the_field(
+        self, db, tenant, user, seeded, auth_client
+    ):
+        bot, c, step = await self._step_with_bot(db, tenant, user)
+        url = f"/api/work/containers/{c.id}/coverage"
+        body = (await auth_client.get(url)).json()
+        assert body["steps"][0]["needs_instruction"] is True
+        await _runs(db, tenant, step, bot, ("handed_over", 1, 1))
+        body = (await auth_client.get(url)).json()
+        assert body["steps"][0]["needs_instruction"] is False
+        assert body["steps"][0]["todo"] is None
 
 
 class TestFact:
@@ -214,6 +312,10 @@ class TestFact:
         await service.update_step(
             db, tenant.id, own["id"], StepUpdate(review_human_share=20)
         )
+        # The P1 step's role is another one: the bot comes with its own.
+        await _put(db, tenant, moves, bot, manual_pack_id=bot["pack_id"])
+        await _put(db, tenant, drafts, bot)
+        await _put(db, tenant, own, bot)
         await _runs(db, tenant, moves, bot, ("done", 10, 1), ("handed_over", 2, 2))
         await _runs(db, tenant, drafts, bot, ("handed_over", 4, 1))
         await _runs(

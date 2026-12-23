@@ -29,11 +29,15 @@ export function ToFinish({
   readyInstructions,
   pendingInstructions = [],
   onQueued,
+  archived = false,
 }: {
   containerId: string;
   items: FinishItem[];
   focus: TodoKey | null;
   onFocus: (key: TodoKey | null) => void;
+  /** HRP-1286: an archived process asks for nothing - the list reads as
+   * what was left undone. */
+  archived?: boolean;
   /** Bot instructions already written - the kit has something in it. */
   readyInstructions: number;
   /** The steps whose instruction can be started now (not being written);
@@ -96,8 +100,9 @@ export function ToFinish({
 
   return (
     <section className="flex flex-col rounded-xl border bg-card p-4" data-testid="coverage-to-finish" data-open={open.length}>
-      <header className="flex items-baseline justify-between gap-3">
-        <h2 className="font-semibold">{t("toFinishTitle")}</h2>
+      {/* The hint drops under the title where the two do not fit one line. */}
+      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <h2 className="font-semibold">{t(archived ? "toFinishTitleArchived" : "toFinishTitle")}</h2>
         {open.length > 0 && <span className="text-xs text-muted-foreground">{t("toFinishHint")}</span>}
       </header>
       {open.length === 0 && (
@@ -159,7 +164,9 @@ export function ToFinish({
       <Button
         variant="outline"
         size="sm"
-        className={count > 0 ? "mt-2 w-full" : "mt-3 w-full"}
+        // HRP-1331: the long label wraps inside the button (ru) instead of
+        // running into its border.
+        className={`h-auto min-h-8 w-full whitespace-normal py-1.5 ${count > 0 ? "mt-2" : "mt-3"}`}
         disabled={readyInstructions === 0 || downloading}
         onClick={download}
         data-testid="coverage-guide-download"

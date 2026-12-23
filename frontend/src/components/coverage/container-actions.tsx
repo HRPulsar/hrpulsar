@@ -3,11 +3,13 @@
 // HRP-1228: what can be done with a process or a project - Edit, Access,
 // Archive, Delete - behind one kebab, the same on its page and on its row
 // of the list, as on a vacancy. Each item shows by the rule its button had.
+// HRP-1286: an archived one keeps Access and Delete and gets Restore where
+// Archive was.
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { Archive, Lock, MoreVertical, Pencil, Sparkles, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Lock, MoreVertical, Pencil, Sparkles, Trash2 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccessDialog } from "@/components/coverage/access-dialog";
@@ -72,10 +74,16 @@ export function ContainerActions({
   // it is archived or deleted; both are the section's roles only.
   const canManage = access === "manage";
 
-  async function archive() {
+  /** Archives, or restores: `draft` on an archived container brings it back
+   * to the status it was archived from, which the answer carries (HRP-1286). */
+  async function setArchived(next: boolean) {
     setBusy(true);
     try {
-      onChanged(await workApi.updateContainer(container.id, { status: "archived" }));
+      const updated = await workApi.updateContainer(container.id, {
+        status: next ? "archived" : "draft",
+      });
+      if (!next) toast.success(t(container.type === "process" ? "restoredProcess" : "restoredProject"));
+      onChanged(updated);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"));
     } finally {
@@ -136,10 +144,21 @@ export function ContainerActions({
             <DropdownMenuItem
               disabled={busy || disabled}
               data-testid={`${testIdPrefix}-archive`}
-              onClick={() => void archive()}
+              onClick={() => void setArchived(true)}
             >
               <Archive />
               {t("archiveContainer")}
+            </DropdownMenuItem>
+          )}
+          {/* HRP-1286: whoever archives restores. */}
+          {canManage && archived && (
+            <DropdownMenuItem
+              disabled={busy || disabled}
+              data-testid={`${testIdPrefix}-restore`}
+              onClick={() => void setArchived(false)}
+            >
+              <ArchiveRestore />
+              {t("restoreContainer")}
             </DropdownMenuItem>
           )}
           {canManage && (

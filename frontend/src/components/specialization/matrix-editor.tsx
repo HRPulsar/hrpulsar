@@ -40,6 +40,7 @@ import type { ActiveAiSession } from "@/hooks/use-active-ai-sessions";
 import { usePermissions } from "@/hooks/use-permissions";
 import { activeAiSessionsKey } from "@/hooks/use-active-ai-sessions";
 import { coverageGapMessage } from "@/lib/matrix-grading";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 
 type MatrixState = Record<string, Record<string, string | null>>;
 
@@ -194,6 +195,7 @@ export function MatrixEditor({
   }, [grades, editState, savedState]);
 
   const hasChanges = diffCount > 0;
+  useUnsavedChangesGuard(hasChanges && !readOnly);
 
   const cellIsDirty = useCallback(
     (gradeId: string, compId: string): boolean => {

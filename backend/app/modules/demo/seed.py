@@ -19,6 +19,7 @@ self-hosted base tenant).
 
 from __future__ import annotations
 
+import itertools
 import logging
 import secrets
 import uuid
@@ -28,7 +29,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.currency import installation_currency
@@ -184,6 +185,8 @@ from app.modules.recruitment.models import (
     VacancyCompetence,
     VacancyProfile,
     VacancyStage,
+    vacancy_grades_table,
+    vacancy_specializations_table,
 )
 
 logger = logging.getLogger(__name__)
@@ -1835,10 +1838,11 @@ async def _seed_recruitment_extras(
             salary_currency=installation_currency(),
             division_id=anchor_division.id if anchor_division is not None else None,
             position_id=_position_id(ctx, spec),
-            tasks_main={"demo_investor": True, "key": spec["key"]},
+            **_vacancy_overview(ctx, spec),
         )
         db.add(vacancy)
         await db.flush()
+        await _link_position_pool(db, ctx, vacancy, spec)
         extra_vacancies[spec["key"]] = vacancy
         vacancy_count += 1
 
@@ -1934,13 +1938,15 @@ async def _seed_recruitment_extras(
             person_id=person_id,
             full_name=cand_name,
             email=cand_email,
+            # HRP-1353: the card prints both; the catalog spells them for
+            # the localized name, the internal applicant's included.
+            phone=_translate_optional(spec.get("phone")),
+            linkedin_url=_translate_optional(spec.get("linkedin")),
             location=spec.get("location"),
             current_position=spec.get("current_position"),
             years_of_experience=spec.get("years"),
             source=INVESTOR_MARKER,
-            notes=translate("Investor demo candidate ({key}).").format(
-                key=spec["vacancy_key"]
-            ),
+            notes=spec.get("recruiter_note"),
         )
         # HRP-726: the candidate card's whole left column reads this
         # payload. Looked up by the *spec* email because the internal
@@ -2079,6 +2085,254 @@ async def _seed_recruitment_extras(
     await db.flush()
 
     return (vacancy_count, candidate_count, interview_count)
+
+
+async def _seeded_candidacies(
+    db: AsyncSession, tenant_id: uuid.UUID
+) -> list[tuple[CandidateVacancy, Candidate, dict]]:
+    """HRP-1353: the seed's own candidacies, in fixture order, each with
+    its candidate's fixture spec (empty when none matches).
+
+    Only candidates tagged ``INVESTOR_MARKER`` - the long-lived investor
+    tenant (``seed_demo_investor.py``) keeps the candidacies its users
+    added by hand, and the passes below must not rewrite them. Fixture
+    order keeps the per-candidate variety stable from seed to seed. The
+    internal applicant's employee email is his fixture email in every
+    seed locale, so he keeps his fixture place too.
+    """
+    specs = {
+        translate(spec["email"]): (n, spec)
+        for n, spec in enumerate([*candidates(), *EXTRA_CANDIDATES])
+    }
+    rows = (
+        await db.execute(
+            select(CandidateVacancy, Candidate)
+            .join(Candidate, Candidate.id == CandidateVacancy.candidate_id)
+            .where(
+                CandidateVacancy.tenant_id == tenant_id,
+                Candidate.source == INVESTOR_MARKER,
+            )
+            .order_by(Candidate.email)
+        )
+    ).tuples()
+    unknown: tuple[int, dict] = (len(specs), {})
+    ranked = [
+        (specs.get(candidate.email or "", unknown), cv, candidate)
+        for cv, candidate in rows
+    ]
+    ranked.sort(key=lambda row: row[0][0])
+    return [(cv, candidate, spec) for (_n, spec), cv, candidate in ranked]
+
+
+def _held_interview_stage(spec: dict) -> str:
+    """HRP-1353: the stage code the candidate's held interview took place
+    on. The Interview row has no stage, so the fixture names it - on the
+    spec or on its interview shape; a technical round when it does not."""
+    shape = INTERVIEW_SHAPES.get(spec.get("interview_kind") or "") or {}
+    return (
+        spec.get("held_interview_stage")
+        or shape.get("held_interview_stage")
+        or "tech_interview"
+    )
+
+
+# HRP-1353: days a seeded candidate spent on each stage behind them.
+_DAYS_ON_PASSED_STAGE = 4
+
+
+async def _seed_stage_history(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    owner_user_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    """HRP-1353: the stage moves that brought each candidate where they are.
+
+    The vacancy Analytics tab reads the time on a stage off
+    ``status_history`` and printed "---" on every stage while the seed
+    wrote none. Each candidacy walks the default funnel's working stages
+    up to the one it stands on, a few days apiece, and is added the day
+    the walk starts - the Added date and the moves tell one story. The
+    moves into the stages up to the one the first held interview took
+    place on come before it; the moves past that stage follow it and end
+    by yesterday. The stage it stands on does not change. The candidate
+    is added with the earliest of their candidacies.
+    """
+    stages = (
+        await db.execute(
+            select(VacancyStage.id, VacancyStage.code)
+            .where(
+                VacancyStage.tenant_id == tenant_id,
+                VacancyStage.vacancy_id.is_(None),
+                VacancyStage.stage_type == "active",
+            )
+            .order_by(VacancyStage.sort_order)
+        )
+    ).all()
+    order = [stage_id for stage_id, _code in stages]
+    codes = [code for _id, code in stages]
+    first_held = dict(
+        (
+            await db.execute(
+                select(
+                    Interview.candidate_vacancy_id, func.min(Interview.interview_date)
+                )
+                .where(Interview.tenant_id == tenant_id, Interview.interview_date < now)
+                .group_by(Interview.candidate_vacancy_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    added: dict[uuid.UUID, tuple[Candidate, datetime]] = {}
+    for i, (cv, candidate, spec) in enumerate(await _seeded_candidacies(db, tenant_id)):
+        if cv.stage_id not in order:
+            continue
+        path = order[: order.index(cv.stage_id) + 1]
+        end = now - timedelta(days=1 + i % 5)
+        held = first_held.get(cv.id)
+        # The stage the interview took place on; one a self-hosted tenant
+        # switched off puts every move before the interview.
+        held_code = _held_interview_stage(spec)
+        held_on = codes.index(held_code) if held_code in codes else len(codes)
+        # Move k enters path[k + 1]: the first ``before`` moves precede
+        # the held interview, the rest spread out between it and the end.
+        before = len(path) - 1 if held is None else min(len(path) - 1, held_on)
+        stays = [
+            timedelta(days=_DAYS_ON_PASSED_STAGE + (i + k) % 3) for k in range(before)
+        ]
+        moves: list[datetime] = []
+        if held is not None:
+            after = len(path) - 1 - before
+            last = end if end > held else now - timedelta(days=1)
+            if last <= held:  # An interview from the last day: still after it.
+                last = held + (now - held) / 2
+            moves = [held + (last - held) * (j + 1) / after for j in range(after)]
+            end = min(end, held - timedelta(days=1))
+        at = end - sum(stays, timedelta())
+        cv.created_at = cv.added_at = at
+        if candidate.id not in added or at < added[candidate.id][1]:
+            added[candidate.id] = (candidate, at)
+        moves[:0] = [at + sum(stays[: k + 1], timedelta()) for k in range(before)]
+        history = []
+        for (from_id, to_id), changed in zip(
+            itertools.pairwise(path), moves, strict=True
+        ):
+            history.append(
+                {
+                    "from_stage_id": str(from_id),
+                    "to_stage_id": str(to_id),
+                    "changed_at": changed.isoformat(),
+                    "comment": None,
+                    "changed_by": str(owner_user_id),
+                }
+            )
+        cv.status_history = history
+    # The candidates list's Added column.
+    for candidate, at in added.values():
+        candidate.created_at = at
+    await db.flush()
+
+
+# HRP-1353: profile criticality -> question priority, and the generator's
+# upper bound on a set (``question_service._validate_question_count``).
+_PRIORITY_BY_CRITICALITY = {
+    "critical": "must_ask",
+    "important": "should_ask",
+    "desirable": "nice_to_ask",
+}
+_SEED_SET_SIZE = 15
+
+
+async def _seed_question_sets(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    owner_user_id: uuid.UUID,
+) -> None:
+    """HRP-1353: a pre-interview question set for every seeded candidacy.
+
+    The vacancy Questions tab and the candidate's question block read
+    ``QuestionSet`` rows, which only the AI generator writes - so the demo,
+    which calls no model, showed both empty everywhere. The set is the
+    vacancy's latest competency profile, already in the seed locale: the
+    first question of every competence, then the second, up to the
+    generator's 15, each with the profile's good answer as what to listen
+    for. Prepared the day the candidate is added, so after the stage
+    history; a candidacy that has a set keeps it.
+    """
+    from app.modules.recruitment.common import normalize_competence_id
+    from app.modules.recruitment.models import Question, QuestionSet
+
+    profiles = dict(
+        (
+            await db.execute(
+                select(VacancyProfile.vacancy_id, VacancyProfile.profile_data)
+                .join(Vacancy, Vacancy.id == VacancyProfile.vacancy_id)
+                .where(Vacancy.tenant_id == tenant_id)
+                .order_by(VacancyProfile.version)
+            )
+        )
+        .tuples()
+        .all()
+    )
+    with_set = set(
+        (
+            await db.execute(
+                select(QuestionSet.candidate_vacancy_id).where(
+                    QuestionSet.tenant_id == tenant_id
+                )
+            )
+        ).scalars()
+    )
+    for cv, _candidate, _spec in await _seeded_candidacies(db, tenant_id):
+        if cv.id in with_set:
+            continue
+        competences = (profiles.get(cv.vacancy_id) or {}).get("competences") or []
+        depth = max((len(c.get("questions") or []) for c in competences), default=0)
+        picked = [
+            (comp, question)
+            for i in range(depth)
+            for comp in competences
+            for question in (comp.get("questions") or [])[i : i + 1]
+        ][:_SEED_SET_SIZE]
+        if not picked:
+            continue
+        question_set = QuestionSet(
+            tenant_id=tenant_id,
+            candidate_vacancy_id=cv.id,
+            set_type="pre_interview",
+            # Stored in English like the generator's default; the screen
+            # names it in the interface language (``questionSetName``).
+            name="Pre-interview set",
+            status="ready",
+            generation_mode="initial",
+            created_by=owner_user_id,
+            created_at=cv.added_at,
+            generated_at=cv.added_at,
+        )
+        db.add(question_set)
+        await db.flush()
+        db.add_all(
+            Question(
+                tenant_id=tenant_id,
+                question_set_id=question_set.id,
+                text=question["text"],
+                goal="verify_skill",
+                priority=_PRIORITY_BY_CRITICALITY.get(
+                    comp.get("criticality"), "should_ask"
+                ),
+                competence_id=normalize_competence_id(comp.get("id")),
+                expected_answer_indicators=[question["good_answer"]],
+                rationale=comp.get("why_important"),
+                source="from_competency_indicator",
+                sort_order=position,
+                status="active",
+            )
+            for position, (comp, question) in enumerate(picked)
+        )
+    await db.flush()
 
 
 async def _seed_misc(
@@ -2370,8 +2624,11 @@ async def _seed_work(
                 runs_per_year=step_spec["runs_per_year"],
                 output_type=step_spec["output_type"],
                 state="accepted" if accepted else "system_suggested",
-                # HRP-1291: a bot of the step's role put on it by hand.
+                # HRP-1291 / HRP-1325: the bot the company put on the step,
+                # with its role where that is not the one the step's
+                # capabilities give - what the step's PATCH would store.
                 manual_agent_id=agent_ids.get(step_spec.get("bot", "")),
+                manual_pack_id=packs.get(step_spec.get("pack", "")),
             )
             db.add(step)
             await db.flush()
@@ -2562,6 +2819,57 @@ def _position_id(ctx: CompanyContext, spec: dict) -> uuid.UUID | None:
     return position.id if position is not None else None
 
 
+def _vacancy_overview(ctx: CompanyContext, spec: dict) -> dict[str, Any]:
+    """HRP-1353: the Overview tab's text blocks and hiring manager.
+
+    The tab prints every one of them and printed "---" for all of them.
+    ``tasks_main`` keeps the investor marker ``seed_demo_investor.py
+    --reset`` finds the vacancy by; the tab reads its ``text``.
+    ``hiring_manager_index`` points into ``EMPLOYEE_ASSIGNMENTS``.
+    """
+    users = ctx.employee_users
+    index = spec.get("hiring_manager_index")
+    return {
+        "requirements": spec.get("requirements"),
+        "responsibilities": spec.get("responsibilities"),
+        "conditions": spec.get("conditions"),
+        "tasks_main": {
+            "demo_investor": True,
+            "key": spec["key"],
+            "text": spec.get("tasks_main"),
+        },
+        "tasks_additional": {"text": spec.get("tasks_additional")},
+        "tasks_kpi": {"text": spec.get("tasks_kpi")},
+        "hiring_manager_id": (
+            users[index].id if index is not None and index < len(users) else None
+        ),
+    }
+
+
+async def _link_position_pool(
+    db: AsyncSession, ctx: CompanyContext, vacancy: Vacancy, spec: dict
+) -> None:
+    """HRP-1353: the vacancy's specialization and grade are its position's -
+    the only pair the Overview editor accepts for that position. The
+    vacancy is new, so plain junction rows (the HRP-180 route: no load of
+    the relationship collections)."""
+    position = ctx.positions.get(spec.get("position_key", ""))
+    if position is None:
+        return
+    if position.specialization_id is not None:
+        await db.execute(
+            insert(vacancy_specializations_table).values(
+                vacancy_id=vacancy.id, specialization_id=position.specialization_id
+            )
+        )
+    if position.grade_id is not None:
+        await db.execute(
+            insert(vacancy_grades_table).values(
+                vacancy_id=vacancy.id, grade_id=position.grade_id
+            )
+        )
+
+
 def _add_library_competences(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -2625,10 +2933,11 @@ async def _create_vacancies(
             # HRP-726: the vacancy list's Position column reads this FK
             # and printed "---" on all seven roles while it stayed NULL.
             position_id=_position_id(ctx, spec),
-            tasks_main={"demo_investor": True, "key": spec["key"]},
+            **_vacancy_overview(ctx, spec),
         )
         db.add(vacancy)
         await db.flush()
+        await _link_position_pool(db, ctx, vacancy, spec)
         vacancy_objs[spec["key"]] = vacancy
 
         db.add(
@@ -2654,7 +2963,7 @@ async def _create_vacancies(
 # so nothing ever seeded its funnel — every demo candidate sat in a Stage
 # dropdown with zero options and an empty cell. Fixture ``status`` values
 # map onto the canonical default funnel codes
-# (``vacancy_service.DEFAULT_RECRUITMENT_STAGES``).
+# (``recruitment.common.DEFAULT_RECRUITMENT_STAGES``).
 _STATUS_TO_STAGE_CODE: dict[str, str] = {
     "new": "new",
     "screen": "screening",
@@ -2731,9 +3040,7 @@ async def _create_candidates(
             years_of_experience=spec.get("years"),
             linkedin_url=_translate_optional(spec.get("linkedin")),
             source=INVESTOR_MARKER,
-            notes=translate("Investor demo candidate ({key}).").format(
-                key=spec["vacancy_key"]
-            ),
+            notes=spec.get("recruiter_note"),
         )
         # HRP-680: the resume-only citation chips are click-to-locate
         # into this payload — without it the drill-down had nowhere to
@@ -3649,6 +3956,11 @@ async def clone_seed_into_demo_tenant(
         now=now,
         with_interviews=with_completed_interviews,
     )
+
+    # HRP-1353: after every candidacy and interview exists — the stage
+    # moves and the Added dates, then the question sets stamped with them.
+    await _seed_stage_history(db, tenant_id, owner_user_id=owner_user_id, now=now)
+    await _seed_question_sets(db, tenant_id, owner_user_id=owner_user_id)
 
     # HRP-979: after every candidate and interview exists — each seeded
     # candidate has signed the consent AI processing requires.

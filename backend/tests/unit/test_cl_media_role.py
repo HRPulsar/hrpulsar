@@ -131,7 +131,7 @@ def test_both_prompts_know_p14_and_their_versions_moved():
         for _q, answer in _examples.EXAMPLES
         for step in answer["steps"]
     )
-    assert prompts.PROMPT_VERSION == "v2work.v15"
+    assert prompts.PROMPT_VERSION == "v2work.v16"
     # Decision of 05.12: re-map AI-suggested competences once for P14.
     assert mapping_service.PROMPT_VERSION == "v2map.v9"
 

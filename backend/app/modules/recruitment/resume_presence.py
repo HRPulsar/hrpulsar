@@ -32,6 +32,13 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+# HRP-1322: a resume erased under GDPR is not a resume. An erasure leaves
+# the rows behind - a file still ``completed`` and a mirror that is not
+# NULL - with ``{"redacted": true}`` in place of the payload, so every
+# predicate here read an erased candidate as having a resume: the
+# decisions queue asked the manager for a decision on it, and the prompt
+# loaders handed the stamp to the model as the resume.
+from app.modules.recruitment.gdpr_service import not_redacted
 from app.modules.recruitment.models import Candidate, CandidateFile
 
 __all__ = [
@@ -63,6 +70,7 @@ def _presence_stmts(
             CandidateFile.candidate_id.in_(candidate_ids),
             CandidateFile.file_type == "resume",
             CandidateFile.parse_status == "completed",
+            not_redacted(CandidateFile.parsed_data),
         ),
         # ``is_not(None)``, not truthiness: an empty parse ({}) is still a
         # parse, and the report and the candidates table both count it.
@@ -81,6 +89,7 @@ def _presence_stmts(
             Candidate.id.in_(candidate_ids),
             Candidate.parsed_resume_jsonb.is_not(None),
             func.jsonb_typeof(Candidate.parsed_resume_jsonb) != "null",
+            not_redacted(Candidate.parsed_resume_jsonb),
         ),
     )
 
@@ -129,6 +138,7 @@ def _latest_resume_stmt(
             CandidateFile.candidate_id == candidate_id,
             CandidateFile.file_type == "resume",
             CandidateFile.parse_status == "completed",
+            not_redacted(CandidateFile.parsed_data),
         )
         .order_by(CandidateFile.created_at.desc(), CandidateFile.id.desc())
         .limit(1)
@@ -155,6 +165,7 @@ def _mirror_stmt(
     return select(Candidate.parsed_resume_jsonb).where(
         Candidate.tenant_id == _tenant_uuid(tenant_id),
         Candidate.id == candidate_id,
+        not_redacted(Candidate.parsed_resume_jsonb),
     )
 
 

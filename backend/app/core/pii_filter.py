@@ -80,6 +80,10 @@ _REPLACEMENTS_TAG: list[tuple[re.Pattern[str], str]] = [
     (_RU_PASSPORT, "[REDACTED:passport]"),
 ]
 
+# Every label ``mode='tag'`` writes, for a reader that has to tell one
+# from the words around it.
+TAG_LABELS: tuple[str, ...] = tuple(label for _, label in _REPLACEMENTS_TAG)
+
 _MASK = "***"
 
 
@@ -104,4 +108,4 @@ def redact_pii(
     return out
 
 
-__all__ = ["redact_pii"]
+__all__ = ["TAG_LABELS", "redact_pii"]

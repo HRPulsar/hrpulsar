@@ -88,7 +88,13 @@ async def _reads(
 async def _read(
     db: AsyncSession, actor: access.Actor, row: WorkContainer
 ) -> ContainerRead:
-    return (await _reads(db, actor, [row]))[0]
+    read = (await _reads(db, actor, [row]))[0]
+    # HRP-1313: asked for one container, never per row of the list - the
+    # confirmation that names the price is on the container's own page.
+    preset = await service.demo_preset(
+        db, actor.tenant_id, {"description": row.description, "goal": row.goal}
+    )
+    return read.model_copy(update={"preset_breakdown": preset is not None})
 
 
 # --- Containers -------------------------------------------------------------

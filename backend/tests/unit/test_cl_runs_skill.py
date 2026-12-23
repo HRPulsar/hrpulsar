@@ -19,7 +19,7 @@ from app.modules.work import runs_service
 from app.modules.work.models import WorkStep, WorkStepSkill
 from sqlalchemy import select, update
 
-from tests.unit.test_coverage_matching import _agent, _container, _step
+from tests.unit.test_coverage_matching import _agent, _container, _put, _step
 from tests.unit.test_coverage_matching import no_mapping_enqueue as _quiet
 from tests.unit.test_coverage_matching import seeded as _seeded
 from tests.unit.test_work_agent_bundle import _ready_skill
@@ -39,12 +39,19 @@ def _skill(construction: str) -> str:
 
 
 async def _setup(db, tenant, user):
+    """The company's Drafting bot on a step of its role and on one of
+    another role (P1 gives Extraction): there it stands with its role named,
+    and the instruction is the one written for that role."""
     bot = await _agent(db, tenant, user, "drafting", name="Alpha")
     c = await _container(db, tenant, user)
     draft = await _step(db, tenant, c, ["P5"], title="Draft")
     pull = await _step(db, tenant, c, ["P1"], title="Pull")
+    await _put(db, tenant, draft, bot)
+    await _put(db, tenant, pull, bot, manual_pack_id=bot["pack_id"])
     await _ready_skill(db, tenant, draft, "draft", _skill("acceptance"))
-    await _ready_skill(db, tenant, pull, "pull", _skill("pipeline"))
+    await _ready_skill(
+        db, tenant, pull, "pull", _skill("pipeline"), pack_id=bot["pack_id"]
+    )
     return bot, c, draft, pull
 
 

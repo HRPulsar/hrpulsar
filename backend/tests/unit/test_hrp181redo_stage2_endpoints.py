@@ -317,10 +317,15 @@ class TestEnrichedList:
         row = items[0]
         assert row["last_position"] == "Staff Engineer"
         assert row["years_of_experience"] == 12
-        # HRP-662: divergence is per-competence only. This vacancy has
-        # no profile competences, so there is nothing to disagree about —
-        # the row-level flag no longer invents one from the two totals.
-        assert row["score_divergence"] is False
+        # HRP-1322: the two overall scores sit 1.5 apart on the scale the
+        # vacancy falls back to (0..5, so 0.5 reads 2.5 against a 4.0) - at
+        # the default threshold of 1.0 the row diverges with no competence
+        # to disagree on, and the queue status says the same.
+        assert row["score_divergence"] is True
+        assert row["divergence_count"] == 0
+        assert row["ai_score_on_scale"] == 2.5
+        assert row["has_resume"] is True
+        assert row["decision_status"] == "scores_diverge"
         assert row["manager_score"] == 4.0
         assert row["ai_score"] == 0.5
         assert row["ai_score_normalized"] == 2.5

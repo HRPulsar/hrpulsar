@@ -8,7 +8,8 @@ import {
   Loader2,
   XCircle,
 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { cn } from "@/lib/utils";
 import {
   Popover,
@@ -93,6 +94,7 @@ export function AiVerdictBadge({
   testIdPrefix,
 }: Props) {
   const t = useTranslations("recruitment");
+  const locale = useLocale();
   const cfg = VERDICT_CONFIG[verdict];
   const Icon = cfg.icon;
   const label = aiVerdictLabel(t, verdict);
@@ -176,7 +178,8 @@ export function AiVerdictBadge({
   ) : null;
 
   return (
-    <span className="inline-flex items-center gap-1 align-middle">
+    // HRP-1331: the chips wrap in a narrow column instead of widening it.
+    <span className="inline-flex flex-wrap items-center gap-1 align-middle">
       {badge}
       {modeSubBadge}
       {/* HRP-493: the candidates table no longer passes ``aiScore`` —
@@ -188,7 +191,7 @@ export function AiVerdictBadge({
       {aiScore !== null && aiScore !== undefined && (
         <span className="text-xs tabular-nums text-muted-foreground">
           {/* Canonical raw 0..1 scale (HRP-274) — two decimals. */}
-          {aiScore.toFixed(2)}
+          {formatScore(aiScore, locale, 2)}
         </span>
       )}
       {hasDetails && (
@@ -222,7 +225,7 @@ export function AiVerdictBadge({
               </div>
               {aiScore !== null && aiScore !== undefined && (
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  {t("verdictScore", { score: aiScore.toFixed(2) })}
+                  {t("verdictScore", { score: formatScore(aiScore, locale, 2) })}
                 </span>
               )}
             </div>

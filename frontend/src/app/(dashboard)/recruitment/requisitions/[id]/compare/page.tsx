@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { api } from "@/lib/api";
 import type { ComparisonResponse, ComparisonCompetence, Vacancy } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +33,7 @@ export default function CompareCandidatesPage() {
   const { id } = useParams<{ id: string }>();
   const t = useTranslations("recruitment");
   const tc = useTranslations("common");
+  const locale = useLocale();
   const search = useSearchParams();
   const [comparison, setComparison] = useState<ComparisonResponse | null>(null);
   const [vacancy, setVacancy] = useState<Vacancy | null>(null);
@@ -93,6 +95,9 @@ export default function CompareCandidatesPage() {
 
   const competences = comparison?.competences || [];
   const candidates = comparison?.candidates || [];
+  // HRP-1322: a comparison of competence scores belongs to the Assessments
+  // tab; the vacancy's default tab is its people now.
+  const vacancyHref = `/recruitment/requisitions/${id}?tab=assessments`;
 
   return (
     <div className="space-y-6" data-testid="recruitment-compare-page">
@@ -101,7 +106,7 @@ export default function CompareCandidatesPage() {
           { label: t("vacanciesTitle"), href: "/recruitment/requisitions" },
           {
             label: vacancy?.title || tc("vacancy"),
-            href: `/recruitment/requisitions/${id}`,
+            href: vacancyHref,
           },
           { label: t("compareBreadcrumb") },
         ]}
@@ -125,7 +130,7 @@ export default function CompareCandidatesPage() {
           size="sm"
           variant="outline"
           render={
-            <Link href={`/recruitment/requisitions/${id}`}>
+            <Link href={vacancyHref}>
               <ArrowLeft className="mr-1 size-4" />
               {t("vacancyBackToVacancy")}
             </Link>
@@ -159,13 +164,16 @@ export default function CompareCandidatesPage() {
             <Table data-testid="recruitment-compare-table">
               <TableHeader className="sticky top-0 z-10 bg-background">
                 <TableRow>
-                  <TableHead className="min-w-[240px]">
+                  {/* HRP-1331: names wrap and the columns are narrower,
+                      so the most a comparison takes - five candidates, one
+                      with a long surname - fits a 768 px screen (690 px). */}
+                  <TableHead className="min-w-[8rem]">
                     {t("compareColCompetence")}
                   </TableHead>
                   {candidates.map((cand) => (
                     <TableHead
                       key={cand.id}
-                      className="min-w-[140px] text-center"
+                      className="min-w-[5rem] whitespace-normal text-center"
                     >
                       <Link
                         href={`/recruitment/candidates/${cand.id}?vacancyId=${id}`}
@@ -175,7 +183,7 @@ export default function CompareCandidatesPage() {
                       </Link>
                     </TableHead>
                   ))}
-                  <TableHead className="w-[120px] text-right">Δ</TableHead>
+                  <TableHead className="w-[5rem] text-right">Δ</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -183,7 +191,7 @@ export default function CompareCandidatesPage() {
                   const flag = divergenceFlag(comp);
                   return (
                     <TableRow key={comp.competence_id}>
-                      <TableCell className="font-medium">
+                      <TableCell className="font-medium whitespace-normal">
                         <div>{comp.name}</div>
                         {comp.criticality && (
                           <Badge variant="outline" className="mt-1 text-xs">
@@ -204,7 +212,7 @@ export default function CompareCandidatesPage() {
                             {cell && cell.score != null ? (
                               <div className="flex flex-col items-center">
                                 <span className="text-lg font-semibold">
-                                  {cell.score.toFixed(1)}
+                                  {formatScore(cell.score, locale)}
                                 </span>
                                 <span className="text-xs text-muted-foreground">
                                   {cell.source}
@@ -227,12 +235,12 @@ export default function CompareCandidatesPage() {
                             className="gap-1"
                           >
                             <AlertTriangle className="size-3" />
-                            {comp.divergence.toFixed(1)}
+                            {formatScore(comp.divergence, locale)}
                           </Badge>
                         ) : (
                           <Badge variant="secondary" className="gap-1">
                             <Check className="size-3" />
-                            {comp.divergence.toFixed(1)}
+                            {formatScore(comp.divergence, locale)}
                           </Badge>
                         )}
                       </TableCell>

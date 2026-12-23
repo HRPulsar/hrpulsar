@@ -17,6 +17,7 @@ import {
   ReportsTab,
   VacancyQuestionsTab,
 } from "@/components/recruitment";
+import { RecruitmentSearch } from "@/components/recruitment/recruitment-search";
 import { VacancyAnalyticsTab } from "@/components/recruitment/vacancy-analytics-tab";
 import { VacancyAssessmentScaleBlock } from "@/components/recruitment/vacancy-assessment-scale";
 import { VacancyAttachments } from "@/components/recruitment/vacancy-attachments";
@@ -33,11 +34,22 @@ import {
   vacancyStatusBadgeLabel,
   vacancyStatusOptionLabel,
 } from "@/lib/vacancy-status";
+import {
+  DEFAULT_VACANCY_TAB,
+  VACANCY_TAB_KEYS,
+  tabFromParam,
+} from "@/lib/vacancy-tabs";
 
-// Legacy ?tab=profile / ?tab=candidates → single-page anchors.
-const LEGACY_TAB_ANCHORS: Record<string, string> = {
-  profile: "competences",
-  candidates: "candidates",
+// HRP-1322: the people of the role are what a vacancy opens on; the vacancy
+// card and the rest stay one tab away. The tab lives in `?tab=`, so a link
+// can open any of them and Back from a candidate returns to the people.
+// The tabs, their order and the default are in `@/lib/vacancy-tabs`.
+
+// Legacy ?tab=profile / ?tab=candidates (HRP-180) → where those sections
+// live now: the competences on Overview, the candidates on the default tab.
+const LEGACY_TAB_TARGETS: Record<string, string> = {
+  profile: "?tab=overview#competences",
+  candidates: "",
 };
 
 export default function VacancyDetailPage() {
@@ -51,10 +63,6 @@ export default function VacancyDetailPage() {
   const [etag, setEtag] = useState<string | null>(null);
   const [profile, setProfile] = useState<VacancyProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  // HRP-687: the competences section and the internal-candidates block are
-  // siblings; adding library competences in one unlocks the "Post to talent
-  // market" button in the other, so the page carries the signal.
-  const [libraryCompetencesToken, setLibraryCompetencesToken] = useState(0);
 
   const loadVacancy = useCallback(async () => {
     try {
@@ -90,16 +98,51 @@ export default function VacancyDetailPage() {
     };
   }, [loadVacancy, loadProfile]);
 
-  // HRP-180: rewrite legacy ?tab=profile / ?tab=candidates to the main
-  // page with an anchor — the standalone tabs are gone.
+  const tab = tabFromParam(searchParams.get("tab"));
+
+  // HRP-180: rewrite legacy ?tab=profile / ?tab=candidates to the tab that
+  // holds the section now. Own keys only: ``?tab=constructor`` is no tab.
   useEffect(() => {
-    const tab = searchParams.get("tab");
-    if (tab && LEGACY_TAB_ANCHORS[tab]) {
+    const legacy = searchParams.get("tab");
+    if (legacy && Object.hasOwn(LEGACY_TAB_TARGETS, legacy)) {
       router.replace(
-        `/recruitment/requisitions/${id}#${LEGACY_TAB_ANCHORS[tab]}`,
+        `/recruitment/requisitions/${id}${LEGACY_TAB_TARGETS[legacy]}`,
       );
     }
   }, [searchParams, id, router]);
+
+  // HRP-1322: a bookmark from before the tabs, ``/requisitions/{id}#competences``,
+  // means the competences - on Overview now. The native call, like
+  // ``selectTab``, so the tab follows at once and the jump below runs.
+  useEffect(() => {
+    if (searchParams.get("tab") || window.location.hash !== "#competences") return;
+    window.history.replaceState(null, "", "?tab=overview#competences");
+  }, [searchParams]);
+
+  // A link to `#competences` lands before the vacancy has loaded, so the
+  // browser's own jump finds nothing - repeat it once the section is drawn.
+  useEffect(() => {
+    if (loading) return;
+    const anchor = window.location.hash.slice(1);
+    if (anchor) document.getElementById(anchor)?.scrollIntoView();
+  }, [loading, tab]);
+
+  function selectTab(next: string) {
+    // Read from the address bar, not `searchParams`: the candidates table
+    // keeps its sort there too and the two must not drop each other's keys.
+    const params = new URLSearchParams(window.location.search);
+    if (next === DEFAULT_VACANCY_TAB) params.delete("tab");
+    else params.set("tab", next);
+    const query = params.toString();
+    // The native call, not `router.replace`: it reaches `useSearchParams`
+    // at once, where a router navigation waits for the server and the tab
+    // would lag behind the click.
+    window.history.replaceState(
+      null,
+      "",
+      query ? `?${query}` : window.location.pathname,
+    );
+  }
 
   if (loading) {
     return (
@@ -187,8 +230,8 @@ export default function VacancyDetailPage() {
               vacancy.location,
             ]
               .filter(Boolean)
-              .join(" / ") || t("vacancyNoDetails")}
-            {" --- "}
+              .join(" · ") || t("vacancyNoDetails")}
+            {" · "}
             {vacancy.owner_name
               ? t("vacancyCreatedByLine", {
                   date: formatDate(vacancy.created_at),
@@ -230,39 +273,28 @@ export default function VacancyDetailPage() {
         </div>
       )}
 
-      <Tabs defaultValue="overview">
+      <RecruitmentSearch />
+
+      <Tabs defaultValue={DEFAULT_VACANCY_TAB} value={tab} onValueChange={selectTab}>
         <TabsList data-testid="vacancy-tabs">
-          <TabsTrigger
-            value="overview"
-            data-testid="recruitment-vacancy-tab-overview"
-          >
-            {t("vacancyTabOverview")}
-          </TabsTrigger>
-          <TabsTrigger
-            value="questions"
-            data-testid="recruitment-vacancy-tab-questions"
-          >
-            {t("vacancyTabQuestions")}
-          </TabsTrigger>
-          <TabsTrigger
-            value="assessments"
-            data-testid="recruitment-vacancy-tab-assessments"
-          >
-            {t("vacancyTabAssessments")}
-          </TabsTrigger>
-          <TabsTrigger
-            value="reports"
-            data-testid="recruitment-vacancy-tab-reports"
-          >
-            {t("breadcrumbReports")}
-          </TabsTrigger>
-          <TabsTrigger
-            value="analytics"
-            data-testid="recruitment-vacancy-tab-analytics"
-          >
-            {t("vacancyTabAnalytics")}
-          </TabsTrigger>
+          {VACANCY_TAB_KEYS.map(({ value, testId, labelKey }) => (
+            <TabsTrigger key={value} value={value} data-testid={testId}>
+              {t(labelKey)}
+            </TabsTrigger>
+          ))}
         </TabsList>
+
+        <TabsContent value="candidates" className="space-y-6">
+          <VacancyCandidatesSection
+            vacancyId={vacancy.id}
+            count={vacancy.candidates_count ?? 0}
+            readOnly={statusReadOnly}
+            onCountChange={(n) => {
+              // HRP-427: the first candidate opens a draft vacancy.
+              if (n > 0 && vacancy.status === "draft") void loadVacancy();
+            }}
+          />
+        </TabsContent>
 
         <TabsContent value="overview" className="space-y-6">
           <VacancyOverviewSection
@@ -301,19 +333,6 @@ export default function VacancyDetailPage() {
             profile={profile}
             canEdit={canEdit}
             onProfileChange={loadProfile}
-            onLibraryCompetencesChange={() =>
-              setLibraryCompetencesToken((n) => n + 1)
-            }
-          />
-          <VacancyCandidatesSection
-            vacancyId={vacancy.id}
-            count={vacancy.candidates_count ?? 0}
-            internalReloadToken={libraryCompetencesToken}
-            readOnly={statusReadOnly}
-            onCountChange={(n) => {
-              // HRP-427: the first candidate opens a draft vacancy.
-              if (n > 0 && vacancy.status === "draft") void loadVacancy();
-            }}
           />
         </TabsContent>
 

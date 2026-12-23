@@ -18,13 +18,11 @@ import {
   VacancyStagesDrawer,
 } from "@/components/recruitment";
 import { usePermissions } from "@/hooks/use-permissions";
+import { api } from "@/lib/api";
 
 interface VacancyCandidatesSectionProps {
   vacancyId: string;
   count: number;
-  /** HRP-687: bumped by the competences section when its library-linked
-   *  set changes — the internal block re-reads the posting precondition. */
-  internalReloadToken?: number;
   /** HRP-836: a closed or cancelled vacancy's candidates are read-only. */
   readOnly?: boolean;
   /** HRP-427: the first candidate opens a draft vacancy — the page re-reads
@@ -35,7 +33,6 @@ interface VacancyCandidatesSectionProps {
 export function VacancyCandidatesSection({
   vacancyId,
   count,
-  internalReloadToken,
   readOnly = false,
   onCountChange,
 }: VacancyCandidatesSectionProps) {
@@ -54,9 +51,32 @@ export function VacancyCandidatesSection({
     setReloadToken((n) => n + 1);
   }, []);
 
+  const countChanged = useCallback(
+    (n: number) => {
+      setCurrentCount(n);
+      onCountChange?.(n);
+    },
+    [onCountChange],
+  );
+  // HRP-1322: a read cut at the table's limit does not say how many people
+  // the vacancy holds - the vacancy does.
+  const rowCountChanged = useCallback(
+    (n: number | null) => {
+      if (n !== null) return countChanged(n);
+      api
+        .get<{ candidates_count?: number }>(`/recruitment/vacancies/${vacancyId}`)
+        .then((v) => countChanged(v.candidates_count ?? 0))
+        .catch(() => {
+          /* the count shown stands until the next read */
+        });
+    },
+    [countChanged, vacancyId],
+  );
+
   return (
     <Card data-testid="vacancy-section-candidates" id="candidates">
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
+      {/* HRP-1331: on a phone the buttons go to the next line, not off the card. */}
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>
           {t("candidatesTitle")}{" "}
           <span className="text-sm font-normal text-muted-foreground">
@@ -64,7 +84,7 @@ export function VacancyCandidatesSection({
           </span>
         </CardTitle>
         {canManage && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="outline"
@@ -85,20 +105,20 @@ export function VacancyCandidatesSection({
       </CardHeader>
       <CardContent>
         {/* HRP-667: the internal shortlist sits above the external one —
-            "who do we already have" is the question that comes first. */}
+            "who do we already have" is the question that comes first. It
+            reads the posting precondition (HRP-687) each time the tab opens:
+            the competences live on Overview, and a tab not shown is not
+            mounted. */}
         <InternalCandidatesBlock
           vacancyId={vacancyId}
-          reloadToken={internalReloadToken}
           onAdded={triggerReload}
           readOnly={readOnly}
         />
         <VacancyCandidatesTable
           vacancyId={vacancyId}
           reloadToken={reloadToken}
-          onRowCountChange={(n) => {
-            setCurrentCount(n);
-            onCountChange?.(n);
-          }}
+          total={currentCount}
+          onRowCountChange={rowCountChanged}
           readOnly={readOnly}
         />
       </CardContent>

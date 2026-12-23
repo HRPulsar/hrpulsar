@@ -411,12 +411,6 @@ def test_the_frontend_asks_the_registry_routes():
             "POST",
             'api.post<{ id: string }>("/ai-workforce/agents"',
         ),
-        ("/api/ai-workforce/agents/{agent_id}", "GET", "`/ai-workforce/agents/${id}`"),
-        (
-            "/api/ai-workforce/agents/{agent_id}/primitives",
-            "PUT",
-            "api.put<RegisteredAgent>(`/ai-workforce/agents/${id}/primitives`",
-        ),
     ]:
         assert (route, method) in routes
         assert called in source

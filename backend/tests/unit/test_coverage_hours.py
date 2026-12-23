@@ -19,6 +19,7 @@ from sqlalchemy.exc import OperationalError
 from tests.unit.test_coverage_matching import (  # noqa: F401 - pytest fixtures
     _agent,
     _container,
+    _put,
     _step,
     no_mapping_enqueue,
     seeded,
@@ -180,17 +181,23 @@ class TestReviewShare:
 
 class TestAlreadyAutomated:
     async def test_counts_the_hours_a_registered_agent_does(self, db, tenant, user):
-        """A pack that could take the step is potential; "I already use
-        this" registers an agent, and only then are the hours automated."""
+        """A pack that could take the step is potential, and so is a bot the
+        company only registered (HRP-1325); the hours are automated once it
+        puts the bot on the step."""
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
         await _step(db, tenant, c, STAYS, **_hours(96))
-        await _step(db, tenant, c, MOVES)  # no estimate: no hours to count
+        bare = await _step(db, tenant, c, MOVES)  # no estimate: no hours to count
         result = await coverage.compute(db, tenant.id, c.id)
         assert result["hours"]["total"] == 156
         assert result["hours"]["automated"] == 0
 
-        await _agent(db, tenant, user, "extraction")
+        bot = await _agent(db, tenant, user, "extraction")
+        result = await coverage.compute(db, tenant.id, c.id)
+        assert result["hours"]["automated"] == 0
+
+        await _put(db, tenant, moves, bot)
+        await _put(db, tenant, bare, bot)
         result = await coverage.compute(db, tenant.id, c.id)
         assert result["hours"]["automated"] == 60
         assert result["hours"]["total"] == 156
@@ -198,20 +205,24 @@ class TestAlreadyAutomated:
     async def test_a_step_the_mode_keeps_with_a_person_is_not_automated(
         self, db, tenant, user
     ):
-        """(a) A judgement step is in ``stays`` however well a registered
-        agent matches it, so its hours are not automated as well, and (b) the
-        card stops reading "120 of 156 already automated" over 44 that stay.
+        """(a) A step kept with people is in ``stays`` whatever bot was put
+        on it, so its hours are not automated as well, and (b) the card
+        stops reading "120 of 156 already automated" over 44 that stay.
         """
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
-        judgement = await _step(db, tenant, c, STAYS, **_hours(96))
-        # One agent for both steps: the pack of the first, P6 added by hand.
-        await _agent(db, tenant, user, "extraction", add=["P6"])
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
+        kept = await _step(db, tenant, c, MOVES, **_hours(96))
+        bot = await _agent(db, tenant, user, "extraction")
+        await _put(db, tenant, moves, bot)
+        await _put(db, tenant, kept, bot)
+        await service.update_step(
+            db, tenant.id, kept["id"], StepUpdate(manual_mode="blocked_judgment")
+        )
         result = await coverage.compute(db, tenant.id, c.id)
-        row = next(s for s in result["steps"] if s["step_id"] == judgement["id"])
+        row = next(s for s in result["steps"] if s["step_id"] == kept["id"])
         assert row["mode"] == "blocked_judgment"
         assert row["verdict"] == "agent"
-        assert row["agent"]["agent_id"] is not None
+        assert row["agent"]["agent_id"] is None
 
         hours = result["hours"]
         assert hours["stays"] == 96
@@ -225,7 +236,7 @@ class TestAlreadyAutomated:
 
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, MOVES, **_hours(60))
-        await _agent(db, tenant, user, "extraction")
+        await _put(db, tenant, step, await _agent(db, tenant, user, "extraction"))
         doer = await _employee(db, tenant)
         await service.update_step(
             db, tenant.id, step["id"], StepUpdate(executor_employee_ids=[doer.id])
@@ -240,11 +251,11 @@ class TestStoredSummary:
         """One summary is stored for every reader of the list: no money in
         it and nobody's name, whatever the coverage itself carries."""
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
         await _step(db, tenant, c, REVIEW, **_hours(40))
         await _step(db, tenant, c, STAYS, **_hours(50))
         await _step(db, tenant, c, STAYS, **_hours(50))
-        await _agent(db, tenant, user, "extraction")
+        await _put(db, tenant, moves, await _agent(db, tenant, user, "extraction"))
         result = await coverage.compute(db, tenant.id, c.id)
         summary = coverage.summary_of(result)
         assert summary == {
@@ -274,8 +285,10 @@ class TestStoredSummary:
 
         c = await _container(db, tenant, user)
         # Both an extraction pack's, nobody's bot yet, no instruction written.
-        await _step(db, tenant, c, MOVES, **_hours(10))
-        await _step(db, tenant, c, MOVES, responsibility="formal", **_hours(10))
+        first = await _step(db, tenant, c, MOVES, **_hours(10))
+        second = await _step(
+            db, tenant, c, MOVES, responsibility="formal", **_hours(10)
+        )
         await _step(db, tenant, c, STAYS, **_hours(10))  # nobody can: a gap
         on_site = await _step(db, tenant, c, ["B2"], **_hours(10))  # nobody on it
         # Counted among the steps, in no item: nobody classified it yet.
@@ -301,7 +314,12 @@ class TestStoredSummary:
         await service.update_step(
             db, tenant.id, on_site["id"], StepUpdate(executor_employee_ids=[doer.id])
         )
-        await _agent(db, tenant, user, "extraction")
+        bot = await _agent(db, tenant, user, "extraction")
+        # HRP-1325: registered is not connected - the role still waits.
+        assert open_of(await coverage.compute(db, tenant.id, c.id))["bots"] == 1
+        await _put(db, tenant, first, bot)
+        assert open_of(await coverage.compute(db, tenant.id, c.id))["bots"] == 1
+        await _put(db, tenant, second, bot)
         assert open_of(await coverage.compute(db, tenant.id, c.id)) == {
             "people": 1,
             "checkers": 1,
@@ -358,7 +376,7 @@ class TestStoredSummary:
         """The list is ordered by ``updated_at``: a figure recomputed on a
         read is not an edit and must not lift the container to the top."""
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        step = await _step(db, tenant, c, MOVES, **_hours(60))
         await db.refresh(c)
         assert c.coverage_summary is None
         touched = c.updated_at
@@ -373,7 +391,10 @@ class TestStoredSummary:
         result = await coverage.compute(db, tenant.id, c.id)
         assert await coverage.remember_summary(db, tenant.id, c.id, result) is False
 
-        await _agent(db, tenant, user, "extraction")
+        # A step edit that is no content: it moves no ``updated_at`` either.
+        await _put(db, tenant, step, await _agent(db, tenant, user, "extraction"))
+        await db.refresh(c)
+        touched = c.updated_at
         result = await coverage.compute(db, tenant.id, c.id)
         assert await coverage.remember_summary(db, tenant.id, c.id, result) is True
         await db.refresh(c)
@@ -416,9 +437,9 @@ class TestStoredSummary:
         """The demo seed computes it without the human layer: the hours and
         the shares follow the modes and the agents alone."""
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
         await _step(db, tenant, c, STAYS, **_hours(96))
-        await _agent(db, tenant, user, "extraction")
+        await _put(db, tenant, moves, await _agent(db, tenant, user, "extraction"))
         full = await coverage.compute(db, tenant.id, c.id)
         bare = await coverage.compute(db, tenant.id, c.id, people=False)
         assert coverage.summary_of(bare) == coverage.summary_of(full)
@@ -439,19 +460,19 @@ class TestStoredSummary:
         """Under four steps in scope the process page shows no percentages -
         and then the list column shows none either, rather than its own."""
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
         await _step(db, tenant, c, STAYS, **_hours(96))
-        await _agent(db, tenant, user, "extraction")
+        await _put(db, tenant, moves, await _agent(db, tenant, user, "extraction"))
         result = await coverage.compute(db, tenant.id, c.id)
         assert result["shares"] is None
         assert result["hours"]["automated"] == 60
         assert coverage.summary_of(result)["automated_share"] is None
 
-    async def test_registering_an_agent_reaches_the_list(
+    async def test_a_bot_put_on_a_step_reaches_the_list(
         self, db, tenant, user, auth_client
     ):
         c = await _container(db, tenant, user)
-        await _step(db, tenant, c, MOVES, **_hours(60))
+        moves = await _step(db, tenant, c, MOVES, **_hours(60))
         await _step(db, tenant, c, STAYS, **_hours(96))
         # Four steps in scope, or the percentages stay off the whole screen.
         await _step(db, tenant, c, STAYS)
@@ -469,8 +490,8 @@ class TestStoredSummary:
         assert res.json()["hours"]["automated"] == 0
         assert (await listed())["coverage_summary"]["automated_share"] == 0
 
-        await _agent(db, tenant, user, "extraction")
-        # Registered, but the list follows the next computation, not the agent.
+        await _put(db, tenant, moves, await _agent(db, tenant, user, "extraction"))
+        # On the step, but the list follows the next computation, not the bot.
         assert (await listed())["coverage_summary"]["automated_share"] == 0
         res = await auth_client.get(f"/api/work/containers/{c.id}/coverage")
         assert res.json()["hours"]["automated"] == 60

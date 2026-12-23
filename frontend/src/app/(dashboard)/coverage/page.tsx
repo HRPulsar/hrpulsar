@@ -7,6 +7,7 @@ import { CircleHelp, Plus, Search, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -33,6 +34,7 @@ import { hoursSummary } from "@/components/coverage/process-lanes";
 import { employeeStatusLabel } from "@/components/employees/employee-status";
 import { usePermissions } from "@/hooks/use-permissions";
 import { BADGE_COLOR } from "@/lib/badge-tones";
+import { CONTAINER_STATUS_COLOR } from "@/lib/coverage-status";
 import { wholePercents } from "@/lib/whole-percents";
 import { cn } from "@/lib/utils";
 import {
@@ -116,9 +118,16 @@ function Tile({
   accent?: string;
   testId: string;
 }) {
+  const t = useTranslations("coverage");
   return (
     <div className="rounded-xl border bg-card px-4 py-3" data-testid={testId}>
-      <p className="text-sm text-muted-foreground">{title}</p>
+      <p className="flex items-center gap-1 text-sm text-muted-foreground">
+        {title}
+        {/* HRP-1255: every tile adds up accepted work only (`totalsOf`), and
+            says so behind a "?" that names its tile - three hints with one
+            label would read to a screen reader as one phrase three times. */}
+        <Hint title={title} text={t("listTotalsTip")} data-testid={`${testId}-hint`} />
+      </p>
       <p className={cn("mt-0.5 text-2xl font-semibold tabular-nums", accent)}>{value}</p>
       <p className="text-xs text-muted-foreground">{sub}</p>
     </div>
@@ -166,6 +175,9 @@ export default function CoveragePage() {
   const [search, setSearch] = useState("");
   const [types, setTypes] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
+  // HRP-1255: the archive stays out of the list until asked for, as on the
+  // vacancy list (HRP-417).
+  const [showArchived, setShowArchived] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [howOpen, setHowOpen] = useState(false);
   const retry = useCallback(() => setReloadKey((k) => k + 1), []);
@@ -188,12 +200,22 @@ export default function CoveragePage() {
   }, [reloadKey]);
 
   const query = search.trim().toLocaleLowerCase();
-  const shown = items?.filter(
+  const matching = items?.filter(
     (c) =>
       (!query || c.title.toLocaleLowerCase().includes(query)) &&
-      (types.length === 0 || types.includes(c.type)) &&
-      (statuses.length === 0 || statuses.includes(c.status)),
+      (types.length === 0 || types.includes(c.type)),
   );
+  // The Archived status filter asks for the archive by itself, so the
+  // toggle goes while it is set.
+  const archivedAsked = statuses.includes("archived");
+  // N of "Show archived (N)": what the toggle adds under the other filters.
+  const archivedCount = matching?.filter((c) => c.status === "archived").length ?? 0;
+  const shown = matching?.filter((c) =>
+    c.status === "archived"
+      ? showArchived || archivedAsked
+      : statuses.length === 0 || statuses.includes(c.status),
+  );
+  const hasFilters = !!search || types.length > 0 || statuses.length > 0 || showArchived;
   // Over the whole list, not the filtered rows: the tiles name active work.
   const totals = items ? totalsOf(items) : null;
   const perYear = (percent: string | null) =>
@@ -307,9 +329,18 @@ export default function CoveragePage() {
             placeholder={t("allStatuses")}
             className="w-36"
           />
+          {!archivedAsked && (
+            <label className="flex items-center gap-2 text-sm" data-testid="coverage-show-archived">
+              <Checkbox
+                checked={showArchived}
+                onCheckedChange={(checked) => setShowArchived(!!checked)}
+              />
+              {t("showArchived", { count: archivedCount })}
+            </label>
+          )}
           {/* HRP-859 REDO: like /assessments - shown once any filter is set,
               resets them all. */}
-          {(search || types.length > 0 || statuses.length > 0) && (
+          {hasFilters && (
             <Button
               variant="ghost"
               size="sm"
@@ -317,6 +348,7 @@ export default function CoveragePage() {
                 setSearch("");
                 setTypes([]);
                 setStatuses([]);
+                setShowArchived(false);
               }}
               data-testid="coverage-btn-clear-filters"
             >
@@ -331,7 +363,10 @@ export default function CoveragePage() {
         <LoadErrorState onRetry={retry} testIdPrefix="coverage" />
       ) : items === null || shown === undefined ? (
         <div className="py-12 text-center text-muted-foreground">{tc("loading")}</div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 || (shown.length === 0 && !hasFilters) ? (
+        // Nothing yet - whatever filter is still set from before the last
+        // one was deleted, since the filters go with the list - or nothing
+        // but the archive, which the toggle over the list opens (HRP-1255).
         <div
           className="rounded-lg border border-dashed p-10 text-center"
           data-testid="coverage-empty"
@@ -395,12 +430,19 @@ export default function CoveragePage() {
                 const h = s ? hoursSummary(s.hours) : null;
                 const share = s?.automated_share ?? null;
                 const next = nextOf(c);
-                const meta = [t(`type_${c.type}`), t(`status_${c.status}`)];
                 // No summary says nothing (the process was not opened since
                 // summaries were kept), and neither does an old one without
                 // a step count.
-                if (s?.steps === 0) meta.push(t("listNotBrokenDown"));
-                else if (s?.steps !== undefined) meta.push(t("listSteps", { count: s.steps }));
+                const stepsNote =
+                  s?.steps === 0
+                    ? t("listNotBrokenDown")
+                    : s?.steps !== undefined
+                      ? t("listSteps", { count: s.steps })
+                      : null;
+                // The meta line around the status chip: type · [status] ·
+                // steps · owner.
+                const metaLead = `${t(`type_${c.type}`)} · `;
+                const metaTail = ` · ${stepsNote ? `${stepsNote} · ` : ""}`;
                 const owner = c.owner
                   ? [
                       c.owner.name,
@@ -410,13 +452,28 @@ export default function CoveragePage() {
                     ].join(" · ")
                   : t("accessOwnerNone");
                 return (
-                  <TableRow key={c.id} data-testid={`coverage-row-${c.id}`}>
+                  <TableRow
+                    key={c.id}
+                    data-testid={`coverage-row-${c.id}`}
+                    // HRP-1255: an archived row reads light grey, as an
+                    // archived vacancy does.
+                    className={c.status === "archived" ? "opacity-60" : undefined}
+                  >
                     <TableCell className="min-w-56 whitespace-normal px-3 py-3">
                       <Link href={`/coverage/${c.id}`} className="font-medium hover:underline">
                         {c.title}
                       </Link>
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        {meta.join(" · ")} ·{" "}
+                        {metaLead}
+                        {/* HRP-1255: the chip of the process page. */}
+                        <Badge
+                          className={cn("align-middle", CONTAINER_STATUS_COLOR[c.status])}
+                          data-testid={`coverage-row-${c.id}-status`}
+                          data-status={c.status}
+                        >
+                          {t(`status_${c.status}`)}
+                        </Badge>
+                        {metaTail}
                         <span data-testid={`coverage-row-${c.id}-owner`}>{owner}</span>
                       </p>
                     </TableCell>

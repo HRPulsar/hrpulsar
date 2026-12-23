@@ -26,6 +26,7 @@ from datetime import UTC
 import pytest
 from app.modules.auth.schemas import RegisterRequest
 from app.modules.auth.service import register
+from app.modules.recruitment.common import DEFAULT_RECRUITMENT_STAGES
 from app.modules.recruitment.models import (
     Candidate,
     CandidateFile,
@@ -33,10 +34,7 @@ from app.modules.recruitment.models import (
     Vacancy,
     VacancyStage,
 )
-from app.modules.recruitment.vacancy_service import (
-    DEFAULT_RECRUITMENT_STAGES,
-    seed_default_recruitment_stages,
-)
+from app.modules.recruitment.vacancy_service import seed_default_recruitment_stages
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -125,7 +125,7 @@ describe("the table's next-action button", () => {
         <NextIntlClientProvider locale="en" messages={enMessages}>
           <ProcessTable
             coverage={coverage}
-            ctx={{ candidates: new Set(), botsRequired: true }}
+            ctx={{ botsRequired: true }}
             focus={null}
             selected="s1"
             openItems={1}

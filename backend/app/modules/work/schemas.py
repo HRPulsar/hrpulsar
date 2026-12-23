@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -16,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.ai_workforce.schemas import AgentCategory
 from app.modules.company.subject_areas import SUBJECT_AREAS, SubjectArea
 from app.modules.work.models import (
     HOURS_PER_RUN_MAX,
@@ -64,6 +66,9 @@ TEXT_MAX = 20_000
 MAX_STEP_EXECUTORS = 50
 # HRP-1280: a step's phase, the column's width.
 PHASE_MAX = 80
+# HRP-1324: the name of the code that does a step - the width of a bot's
+# name, which it stands in for.
+CODE_NAME_MAX = 200
 Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX)
 ]
@@ -80,6 +85,16 @@ def _blank_to_none(value: Any) -> Any:
     rather than a goal of spaces and line breaks."""
     if isinstance(value, str):
         return value.strip() or None
+    return value
+
+
+def _single_line(value: str | None) -> str | None:
+    """HRP-1324: a name the screen shows on one line - a line break or a
+    control character inside it is refused, not kept."""
+    if value is not None and any(
+        unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value
+    ):
+        raise ValueError("Must be one line, without line breaks or control characters")
     return value
 
 
@@ -114,7 +129,9 @@ class ContainerUpdate(BaseModel):
     description: Description | None = None
     goal: str | None = Field(default=None, max_length=TEXT_MAX)
     # ``active`` is reached only through accept, which also flips the steps
-    # and pins the catalog version.
+    # and pins the catalog version. HRP-1286: ``draft`` takes a container out
+    # of the archive, and the answer carries the status its steps give it -
+    # ``active`` when every one is accepted - so asking twice changes nothing.
     status: Literal["draft", "archived"] | None = None
     owner_id: uuid.UUID | None = None
     gap_default_label: GapLabel | None = None
@@ -167,6 +184,12 @@ class ContainerRead(BaseModel):
     # row written by an older release must read as "not known" rather than
     # fail the whole list.
     coverage_summary: dict[str, Any] | None = None
+    # HRP-1313: a breakdown of this text is answered by the demo's prepared
+    # steps (``service.demo_preset``) and costs nothing, so the screen names
+    # no price for it. The router answers it for a single container - False
+    # outside a demo sandbox and for any other text. None is "not asked":
+    # the list does not look, and a null there is not a "no".
+    preset_breakdown: bool | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -259,9 +282,16 @@ class StepCreate(BaseModel):
 
 class StepUpdate(BaseModel):
     _reject_null = field_validator(
-        "title", "responsibility", "output_type", "executor_employee_ids", mode="before"
+        "title",
+        "responsibility",
+        "output_type",
+        "executor_employee_ids",
+        "by_code",
+        mode="before",
     )(_not_null)
     _phase = field_validator("phase", mode="before")(_blank_to_none)
+    _code_name = field_validator("code_name", mode="before")(_blank_to_none)
+    _code_name_line = field_validator("code_name")(_single_line)
 
     # ponytail: the single executor of 2.6.1 and earlier, for a client on the
     # old contract during the deploy (a cached SPA, an API consumer) - read
@@ -306,9 +336,16 @@ class StepUpdate(BaseModel):
     # HRP-911: the pack by id - two packs may share a code.
     manual_pack_id: uuid.UUID | None = None
     # HRP-1291: an active bot of the tenant whose AI role is the step's;
-    # ``null`` - the role's own. Naming a role by hand clears it, unless the
-    # same request names a bot of the new role.
+    # ``null`` - no bot on the step (HRP-1325). A bot of another role comes
+    # with ``manual_pack_id`` in the same request. Naming a role by hand
+    # takes off a bot of another role, unless the same request names a bot
+    # of the new role.
     manual_agent_id: uuid.UUID | None = None
+    # HRP-1324: code does the step; ``false`` makes it an AI step again -
+    # with ``manual_agent_id: null`` where its code bot stands. ``code_name``
+    # is only the code's name ("Python"); ``null`` or a blank one clears it.
+    by_code: bool | None = None
+    code_name: str | None = Field(default=None, max_length=CODE_NAME_MAX)
     hourly_rate: StepHourlyRate | None = None
 
 
@@ -348,6 +385,8 @@ class StepRead(BaseModel):
     manual_mode: AutomationMode | None
     manual_pack_id: uuid.UUID | None
     manual_agent_id: uuid.UUID | None
+    by_code: bool
+    code_name: str | None
     hourly_rate: float | None
     primitive_codes: list[str]
     capabilities: list[StepCapability]
@@ -390,8 +429,10 @@ class DecomposedStep(BaseModel):
     reversibility: Reversibility | None = None
     # W6: the model's estimate of the step's yearly hours, as two numbers.
     # Unbounded here on purpose: a number out of range is dropped by the
-    # worker's ``_normalise`` (the step shows "hours not set"), not a
-    # validation failure that retries the whole paid answer.
+    # worker's ``_normalise`` (the step shows "hours not set"; HRP-1327:
+    # positive hours under the minimum become the minimum, and the drops
+    # are counted in the payload), not a validation failure that retries
+    # the whole paid answer.
     hours_per_run: float | None = None
     runs_per_year: float | None = None
     output_type: OutputType = "draft"
@@ -534,10 +575,14 @@ class CoverageAgent(BaseModel):
     # HRP-863: the company named this pack on the step; ``pack_code`` is the
     # effective one either way.
     pack_manual: bool = False
+    # HRP-1325: the bot the company put on the step, and nobody else.
     agent_id: uuid.UUID | None
     agent_name: str | None
-    # HRP-1291: the bot was put on this step by hand (``manual_agent_id``).
+    # HRP-1291: the bot was put on this step by hand (``manual_agent_id``) -
+    # since HRP-1325 every bot of a step is.
     agent_manual: bool = False
+    # HRP-1324: the bot's category in the registry; None without a bot.
+    agent_category: AgentCategory | None = None
     # HRP-1295: the bot has an active run report key - for every reader,
     # who sees no registry (``AgentRead.run_key`` is the managers').
     reporting: bool = False
@@ -580,11 +625,14 @@ class CoverageFact(BaseModel):
 
 class CoverageBot(BaseModel):
     """HRP-1291: an active bot of the tenant with an AI role - the menu of
-    the step's bot. Names are no personal data: every reader gets them."""
+    the step's bot, and what a step's ``fitting_bot_ids`` point at. Names
+    are no personal data: every reader gets them."""
 
     agent_id: uuid.UUID
     name: str
     pack_id: uuid.UUID
+    # HRP-1325: the role's code, for its name next to a bot of another role.
+    pack_code: str | None = None
 
 
 class CoverageGround(BaseModel):
@@ -670,6 +718,10 @@ class CoverageStep(BaseModel):
     quality: Quality | None
     verdict: Verdict
     agent: CoverageAgent | None
+    # HRP-1325: the company's bots that could be put on the step - ids of
+    # ``CoverageRead.bots``, in its order - offered while none stands on it
+    # and no person is named to do it; [] otherwise.
+    fitting_bot_ids: list[uuid.UUID] = []
     # The assigned executor first among ``executors``, or the person the
     # match found when it found one; ``human_backup`` - the match behind an
     # agent.
@@ -710,6 +762,15 @@ class CoverageStep(BaseModel):
     todo: GapKind | None = None
     # HRP-1295: None - no bot ever reported a run of the step.
     runs: CoverageRuns | None = None
+    # HRP-1323: the step still asks for its bot instruction - an AI step
+    # without a ready one, unless its own bot reported a run in 30 days.
+    needs_instruction: bool = False
+    # HRP-1324: the step's flag and the code's name as stored, and whether
+    # code does the step - an AI step with the flag or with a bot of the
+    # category ``code``: no bot instruction, no bot to put on it.
+    by_code: bool = False
+    code_name: str | None = None
+    code_does: bool = False
 
 
 class CoverageShares(BaseModel):

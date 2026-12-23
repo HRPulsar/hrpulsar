@@ -84,8 +84,10 @@ export function PackChip({ code, label, testId }: { code: string | null; label: 
   if (!code || !tRef.has(key)) return <>{label}</>;
   return (
     <Popover>
+      {/* HRP-1331: a button centres its text; a role name that wraps
+          stays aligned like the short ones. */}
       <PopoverTrigger
-        className="rounded-sm underline decoration-dotted underline-offset-4 transition-colors hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="rounded-sm text-left underline decoration-dotted underline-offset-4 transition-colors hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid={testId}
       >
         {label}

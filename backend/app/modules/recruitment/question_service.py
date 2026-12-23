@@ -76,6 +76,7 @@ from app.modules.recruitment.schemas import (
     QuestionCreate2,
     QuestionUpdate2,
 )
+from app.modules.recruitment.score_normalization import gap_reaches
 
 if TYPE_CHECKING:
     from app.modules.ai.providers import GenerationTarget
@@ -661,7 +662,8 @@ async def _collect_manager_divergence(
         if entry is None or not scores:
             continue
         manager_mean = sum(scores) / len(scores)
-        if abs(manager_mean - entry[1]) >= threshold:
+        # HRP-1322: the matrix's comparison, float noise and all.
+        if gap_reaches(manager_mean, entry[1], threshold):
             out.append({"competence_id": comp_id, "disagreed": True})
     return out
 

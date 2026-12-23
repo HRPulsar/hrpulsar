@@ -147,7 +147,7 @@ describe("the map's cards", () => {
       step({ step_id: "s3", position: 3, in_scope: false, mode: null, verdict: "unclassified", quality: null }),
     ],
   } satisfies Coverage;
-  const ctx = { candidates: new Set<string>(), botsRequired: true };
+  const ctx = { botsRequired: true };
   const card = (id: string) => byId(`coverage-match-row-${id}`)!;
 
   it("are draggable for an editor, and say why a step out of scope is not", async () => {

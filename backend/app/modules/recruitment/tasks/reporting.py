@@ -45,7 +45,9 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
     from sqlalchemy.orm import Session
 
     from app.config import settings
+    from app.core.i18n import resolve_locale
     from app.core.s3 import upload_file
+    from app.modules.auth.models import User
     from app.modules.company.models import Tenant
     from app.modules.recruitment.assessment_service import (
         _ai_score_on_scale,
@@ -57,6 +59,7 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
     from app.modules.recruitment.common import (
         candidate_display_name,
         normalize_competence_id,
+        stage_display_name,
     )
     from app.modules.recruitment.manager_assessment_models import (
         AssessmentScale,
@@ -79,6 +82,7 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
     )
     from app.modules.recruitment.score_normalization import (
         clamp_unit_score,
+        gap_reaches,
         match_percent,
         scale_percent,
     )
@@ -173,7 +177,21 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                     .scalars()
                     .all()
                 )
-                stage_names = {s.id: s.name for s in stage_rows}
+                # HRP-1357: a default stage nobody renamed reads in the
+                # language the requester saw the screen in when asking for
+                # the report; a row from before that has their account's.
+                report_locale = (export.report_data or {}).get("locale")
+                if not report_locale:
+                    requester = db.get(User, export.generated_by)
+                    owner = db.get(Tenant, vacancy.tenant_id)
+                    report_locale = resolve_locale(
+                        user_language=requester.language if requester else None,
+                        tenant_default=owner.default_locale if owner else None,
+                    )
+                stage_names = {
+                    s.id: stage_display_name(s.code, s.name, report_locale)
+                    for s in stage_rows
+                }
 
             interviews = (
                 db.execute(
@@ -599,8 +617,10 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                             ai_not_covered += 1
                     divergence = False
                     if manager_score is not None and ai_score is not None:
-                        divergence = (
-                            abs(manager_score - ai_score) >= divergence_threshold
+                        # HRP-1322: the matrix's comparison, so 2.3 against
+                        # 1.3 diverges in the workbook as it does on screen.
+                        divergence = gap_reaches(
+                            manager_score, ai_score, divergence_threshold
                         )
                         if divergence:
                             divergence_count += 1

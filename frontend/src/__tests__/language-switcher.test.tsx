@@ -15,7 +15,18 @@ let signedIn = false;
 
 vi.mock("@/lib/api", () => ({ api: { put: (...args: unknown[]) => put(...args) } }));
 vi.mock("@/lib/auth", () => ({ isAuthenticated: () => signedIn }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => refresh() }) }));
+// Plain elements instead of the Radix menu, so a test can click an item.
+vi.mock("@/components/ui/dropdown-menu", () => {
+  type Props = React.ButtonHTMLAttributes<HTMLButtonElement>;
+  return {
+    DropdownMenu: ({ children }: Props) => <>{children}</>,
+    DropdownMenuContent: ({ children }: Props) => <div>{children}</div>,
+    DropdownMenuTrigger: (props: Props) => <button {...props} />,
+    DropdownMenuItem: (props: Props) => <button {...props} />,
+  };
+});
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () => (key: string) => key,
@@ -30,6 +41,7 @@ let root: Root;
 
 beforeEach(() => {
   put.mockClear();
+  refresh.mockClear();
   signedIn = false;
   document.cookie = "NEXT_LOCALE=; path=/; max-age=0";
   window.__ENV__ = { NEXT_PUBLIC_AVAILABLE_LOCALES: "de,en" };
@@ -106,5 +118,53 @@ describe("LanguageSwitcher testid namespace", () => {
     window.__ENV__ = { NEXT_PUBLIC_AVAILABLE_LOCALES: "en" };
     render({ testIdPrefix: "auth" });
     expect(container.querySelector("[data-testid=auth-btn-language]")).toBeNull();
+  });
+});
+
+describe("LanguageSwitcher and unsaved input (HRP-1357)", () => {
+  // A switch remounts the signed-in page, so the page's own beforeunload
+  // guard is asked first and nothing is written until the user agrees.
+  const guard = (e: Event) => e.preventDefault();
+
+  afterEach(() => {
+    window.removeEventListener("beforeunload", guard);
+    vi.restoreAllMocks();
+  });
+
+  function pickGerman() {
+    act(() => root.render(<LanguageSwitcher />));
+    const item = container.querySelector<HTMLButtonElement>(
+      "[data-testid=header-menu-language-de]",
+    );
+    act(() => item!.click());
+  }
+
+  it("switches at once when nothing is unsaved", () => {
+    const confirm = vi.spyOn(window, "confirm");
+    pickGerman();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(document.cookie).toContain("NEXT_LOCALE=de");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("staying keeps the edits, the language, the cookie and the account", () => {
+    signedIn = true;
+    window.addEventListener("beforeunload", guard);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    pickGerman();
+    expect(confirm).toHaveBeenCalledWith("changeLanguageUnsavedConfirm");
+    expect(document.cookie).not.toContain("NEXT_LOCALE=de");
+    expect(put).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("leaving switches the language and the account", () => {
+    signedIn = true;
+    window.addEventListener("beforeunload", guard);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    pickGerman();
+    expect(document.cookie).toContain("NEXT_LOCALE=de");
+    expect(put).toHaveBeenCalledWith("/auth/me", { language: "de" });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

@@ -650,7 +650,10 @@ async def create_round(
     cv_id: uuid.UUID,
     payload: RoundCreate,
 ) -> dict[str, Any]:
-    cv = await _load_cv(db, tenant_id, cv_id)
+    # HRP-1322: the candidacy's row lock, as the candidacy PATCH takes it
+    # before it checks for a round - a score typed into the short dialog
+    # and the first round cannot both land.
+    cv = await _load_cv(db, tenant_id, cv_id, for_update=True)
 
     rounds = await db.execute(
         select(AssessmentRound).where(
@@ -2557,9 +2560,21 @@ async def _round_vacancy_id(db: AsyncSession, rd: AssessmentRound) -> uuid.UUID:
 
 
 async def _load_cv(
-    db: AsyncSession, tenant_id: uuid.UUID, cv_id: uuid.UUID
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    cv_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> CandidateVacancy:
-    cv = await db.get(CandidateVacancy, cv_id)
+    """``for_update`` takes the row lock and re-reads the row under it, as
+    ``_load_round`` does - FOR NO KEY UPDATE, the lock the candidate PATCH
+    takes, which the foreign-key checks of child inserts do not wait on."""
+    cv = await db.get(
+        CandidateVacancy,
+        cv_id,
+        with_for_update={"key_share": True} if for_update else None,
+        populate_existing=for_update,
+    )
     if cv is None or cv.tenant_id != tenant_id:
         raise AppError("candidate_vacancy_not_found", status.HTTP_404_NOT_FOUND)
     return cv

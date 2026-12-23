@@ -528,6 +528,9 @@ async def test_the_seeded_agents_automate_part_of_both_processes(
     assert all(a.pack_id is not None and a.is_active for a in agents)
 
     title_of = {spec["key"]: spec["title"] for spec in WORK_CONTAINERS}
+    # HRP-1324: the Scheduler is a script - code does its steps.
+    scheduler = next(a.id for a in agents if a.category == "code")
+    model_bot_waits = False
     for key in PROCESS_KEYS:
         container = (
             await db.execute(
@@ -547,15 +550,22 @@ async def test_the_seeded_agents_automate_part_of_both_processes(
         )
         # The list column reads the summary stored at seed time.
         assert container.coverage_summary["automated_share"] > 0, key
-        # A step a seeded agent covers still waits for its instruction,
-        # like every other agent step of the demo (HRP-1201).
+        # A step a seeded model bot covers still waits for its instruction,
+        # like every other agent step of the demo (HRP-1201); HRP-1324: one
+        # the Scheduler does is code's and waits for none.
         todo = await coverage_service.gaps(db, tenant.id, container.id)
-        with_agent = {
-            g["agent"]["agent_id"] is not None
-            for g in todo
-            if g["kind"] == "not_automated_yet"
+        waiting = {
+            g["agent"]["agent_id"] for g in todo if g["kind"] == "not_automated_yet"
         }
-        assert with_agent == {True, False}, key
+        assert None in waiting and scheduler not in waiting, key
+        model_bot_waits |= bool(waiting - {None})
+        coded = [
+            r
+            for r in report["steps"]
+            if r["agent"] and r["agent"]["agent_id"] == scheduler
+        ]
+        assert coded and all(r["code_does"] for r in coded), key
+    assert model_bot_waits
 
 
 def test_the_onboarding_preset_answers_its_own_text_only():
@@ -591,6 +601,40 @@ def test_the_onboarding_preset_answers_its_own_text_only():
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_only_the_seeded_onboarding_process_reads_as_the_preset(
+    auth_client, db: AsyncSession, tenant, user
+):
+    """HRP-1313: of the work the seed writes, the onboarding process alone
+    answers ``preset_breakdown`` on its own read - the page drops the price
+    for it and for no other - and nothing of a company that is not a demo
+    sandbox does. Read off the API, as the page reads it."""
+    await _seed(db, tenant, user)
+    key_of = {spec["title"]: spec["key"] for spec in WORK_CONTAINERS}
+    rows = await db.execute(
+        select(WorkContainer.id, WorkContainer.title).where(
+            WorkContainer.tenant_id == tenant.id
+        )
+    )
+    id_of = {key_of[title]: container_id for container_id, title in rows.tuples()}
+    assert set(id_of) == set(key_of.values())
+
+    async def preset_keys() -> set[str]:
+        said = {}
+        for key, container_id in id_of.items():
+            read = await auth_client.get(f"/api/work/containers/{container_id}")
+            assert read.status_code == 200, read.text
+            said[key] = read.json()["preset_breakdown"]
+        # A single read always answers: True or False, never the list's null.
+        assert all(isinstance(value, bool) for value in said.values()), said
+        return {key for key, value in said.items() if value}
+
+    assert await preset_keys() == {"customer_onboarding"}
+    tenant.is_demo = False
+    await db.commit()
+    assert await preset_keys() == set()
 
 
 @pytest.mark.asyncio

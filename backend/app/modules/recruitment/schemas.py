@@ -208,6 +208,9 @@ class VacancyRead(BaseModel):
     candidates_count: int = 0
     has_profile: bool = False
     active_invites_count: int = 0
+    # HRP-1322: why a draft cannot be published yet; null when nothing
+    # stops it and on every other status.
+    publish_blocker: Literal["no_competences"] | None = None
     # HRP-678
     internal_search_allowed: bool = True
 
@@ -499,10 +502,12 @@ class CandidateVacancyEnrichedRead(BaseModel):
     ``divergence_top`` previews up to 5 of those cells for the tooltip
     on the Divergence column badge.
 
-    HRP-662: ``score_divergence`` is no longer a second opinion with its
-    own hard-coded threshold — it is ``divergence_count > 0``, so the
-    highlight and the count in one row always tell the same story.
-    Both are populated by ``candidate_service.apply_matrix_aggregates``.
+    HRP-662 / HRP-1322: ``score_divergence`` is one rule, computed with
+    ``decision_status`` in ``candidate_service._apply_decisions`` - the
+    manager and the AI sit the workspace threshold apart on the overall
+    score (``overall_divergence``) or on at least one competence
+    (``divergence_count``) - so the highlight, the chip and the queue
+    status tell the same story.
     """
 
     id: uuid.UUID
@@ -551,8 +556,72 @@ class CandidateVacancyEnrichedRead(BaseModel):
     # ``resume_analysis_service.apply_ai_analysis_state``; there is no
     # mirror column to go stale.
     ai_analysis_in_progress: bool = False
+    # HRP-1322 - the decisions queue: the status, the resume it asks for,
+    # and the units the overall scores are compared in (the vacancy scale).
+    decision_status: Literal[
+        "rejected",
+        "hired",
+        "hired_score_missing",
+        "closed",
+        "needs_evidence",
+        "needs_decision",
+        "scores_diverge",
+        "aligned",
+    ]
+    # What a ``needs_evidence`` row waits for: the resume, or - with the
+    # manager's score already in - the AI analysis to compare it with.
+    evidence_missing: Literal["resume", "ai_analysis"] | None = None
+    has_resume: bool
+    # A live manager-assessment round exists: the Manager score is the
+    # round's, and the PATCH refuses a typed one.
+    has_manager_round: bool
+    # The two overall scores sit the threshold apart (half of
+    # ``score_divergence``; the other half is ``divergence_count``).
+    overall_divergence: bool
+    ai_score_on_scale: float | None = None
+    scale_min: float | None = None
+    scale_max: float | None = None
+    # ``manager_score`` in "% of scale" (``scale_percent``): the Manager
+    # column's sort key for a row whose score reached no competence cell.
+    manager_score_percent: float | None = None
     version: int
     added_at: datetime
+
+
+class SearchVacancyHit(BaseModel):
+    """HRP-1322: a vacancy found by its title, position or division."""
+
+    id: uuid.UUID
+    title: str
+    status: str
+    position_title: str | None = None
+    division_name: str | None = None
+
+
+class SearchPersonHit(BaseModel):
+    """HRP-1322: a candidate found by name, resume text or a transcript.
+
+    ``snippet`` is the text around the match (null for a name match);
+    ``vacancy_id`` is the vacancy the candidate page opens in - the one the
+    transcript belongs to, else the latest application the caller may read.
+    """
+
+    candidate_id: uuid.UUID
+    candidate_name: str
+    source: Literal["name", "resume", "transcript"]
+    snippet: str | None = None
+    vacancy_id: uuid.UUID | None = None
+    vacancy_title: str | None = None
+
+
+class RecruitmentSearchRead(BaseModel):
+    """Two capped groups; ``*_truncated`` says the group was cut at the
+    limit and the query is worth narrowing."""
+
+    vacancies: list[SearchVacancyHit]
+    vacancies_truncated: bool
+    people: list[SearchPersonHit]
+    people_truncated: bool
 
 
 class VacancyInternalCandidateRead(BaseModel):
@@ -600,7 +669,10 @@ class CandidateVacancyPatch(BaseModel):
 
     stage_id: uuid.UUID | None = None
     status: str | None = Field(default=None, max_length=50)
-    manager_score: float | None = Field(default=None, ge=0, le=10)
+    # HRP-1322: the upper bound is the vacancy's assessment scale, checked
+    # in the service (``manager_score_out_of_scale``) - a fixed 10 here let
+    # a 10 through on a 1-4 scale and refused a 15 on a 1-20 one.
+    manager_score: float | None = Field(default=None, ge=0)
     comment: str | None = None
 
 

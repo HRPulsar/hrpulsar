@@ -238,7 +238,11 @@ export default function CandidateListPage() {
                         "bg-indigo-50/60 dark:bg-indigo-950/20",
                     )}
                   >
-                    <TableCell className="font-medium">
+                    {/* HRP-1331: the name and the email wrap, so the list
+                        fits its box from 768 px up with every column; the
+                        internal badge goes to the next line and wraps as in
+                        the Decisions table. */}
+                    <TableCell className="font-medium whitespace-normal">
                       <Link
                         href={`/recruitment/candidates/${candidate.id}`}
                         className="hover:underline"
@@ -252,23 +256,26 @@ export default function CandidateListPage() {
                         ).trim() || t("candidateParsing")}
                       </Link>
                       {candidate.is_employee && (
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "ml-2 border text-[10px]",
-                            BADGE_OUTLINE.indigo,
-                          )}
-                          data-testid={`recruitment-candidate-row-${candidate.id}-internal-badge`}
-                        >
-                          {t("internalCandidateBadge")}
-                        </Badge>
+                        <>
+                          {" "}
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "h-auto border text-left text-[10px] whitespace-normal",
+                              BADGE_OUTLINE.indigo,
+                            )}
+                            data-testid={`recruitment-candidate-row-${candidate.id}-internal-badge`}
+                          >
+                            {t("internalCandidateBadge")}
+                          </Badge>
+                        </>
                       )}
                     </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {candidate.email || candidate.person?.email || "---"}
+                    <TableCell className="text-muted-foreground whitespace-normal [overflow-wrap:anywhere]">
+                      {candidate.email || candidate.person?.email || "—"}
                     </TableCell>
                     <TableCell className="text-muted-foreground capitalize">
-                      {candidateSourceLabel(t, candidate.source) || "---"}
+                      {candidateSourceLabel(t, candidate.source) || "—"}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {candidate.resumes_count ?? 0}

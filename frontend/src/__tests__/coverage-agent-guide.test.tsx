@@ -102,15 +102,6 @@ describe("agentGroups", () => {
     ).toEqual([]);
   });
 
-  it("names every registered agent of the type once", () => {
-    const named = (position: number, name: string) =>
-      step(position, "extraction", {
-        agent: { pack_id: "p", pack_code: "extraction", agent_id: `a-${name}`, agent_name: name },
-      });
-    const [group] = agentGroups([named(1, "Claude Code"), named(2, "Claude Code"), named(3, "Cursor")]);
-    expect(group.agentNames).toEqual(["Claude Code", "Cursor"]);
-  });
-
   it("keeps the tenant's own pack apart from the built-in one of the same code", () => {
     // HRP-911: two agent types to set up, as the archive's README lists them.
     const own = step(2, "drafting", {
@@ -137,13 +128,14 @@ afterEach(() => {
 
 const onSkill = vi.fn();
 
-async function render(steps: CoverageStep[], props: { canEdit?: boolean; canRegisterAgent?: boolean } = {}) {
+async function render(steps: CoverageStep[], props: { canEdit?: boolean; archived?: boolean; canRegisterAgent?: boolean } = {}) {
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <AgentGuide
           steps={steps}
           canEdit={props.canEdit ?? true}
+          archived={props.archived}
           canRegisterAgent={props.canRegisterAgent ?? true}
           packLabel={(code) => `pack:${code}`}
           onSkill={onSkill}
@@ -217,13 +209,15 @@ describe("AgentGuide", () => {
 
   it("offers the registration only where no bot is connected and the viewer may", async () => {
     const registered = step(2, "drafting", {
-      agent: { pack_id: "p-d", pack_code: "drafting", agent_id: "a-1", agent_name: "Claude Code" },
+      agent: { pack_id: "p-d", pack_code: "drafting", agent_id: "a-1", agent_name: "Claude Code", agent_manual: true },
     });
     await render([step(1, "extraction"), registered]);
 
     expect(byId("coverage-guide-group-extraction-use-agent")).not.toBeNull();
     expect(byId("coverage-guide-group-drafting-use-agent")).toBeNull();
-    expect(byId("coverage-guide-group-drafting-agent")!.textContent).toBe("Your bot: Claude Code");
+    // HRP-1325: a bot stands on a step, named under it - the role has no line.
+    expect(byId("coverage-guide-group-drafting-agent")).toBeNull();
+    expect(byId("coverage-guide-step-bot-s-2")!.textContent).toBe("Bot for this step: Claude Code");
     expect(byId("coverage-guide-group-extraction-agent")!.textContent).toBe(
       enMessages.coverage.rolesGuideNoBot,
     );
@@ -242,5 +236,13 @@ describe("AgentGuide", () => {
     expect(byId("coverage-guide-skill-s-1")!.title).toBe(enMessages.coverage.instructionReadOnlyHint);
     expect((byId("coverage-guide-skill-s-2") as HTMLButtonElement).disabled).toBe(false);
     expect(byId("coverage-guide-skill-s-2")!.textContent).toBe(enMessages.coverage.openInstruction);
+  });
+
+  it("says an archived process is why an instruction cannot be started", async () => {
+    // HRP-1286: the owner reads the archive as the reason, not a missing role.
+    await render([step(1, "extraction")], { canEdit: false, archived: true });
+
+    expect((byId("coverage-guide-skill-s-1") as HTMLButtonElement).disabled).toBe(true);
+    expect(byId("coverage-guide-skill-s-1")!.title).toBe(enMessages.coverage.archivedReadOnly);
   });
 });

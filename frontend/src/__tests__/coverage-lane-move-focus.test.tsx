@@ -92,7 +92,7 @@ async function map(row: CoverageStep, onOverride: () => Promise<boolean>) {
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <ProcessMap
           coverage={coverage(row)}
-          ctx={{ candidates: new Set(), botsRequired: true }}
+          ctx={{ botsRequired: true }}
           focus={null}
           selected={null}
           onSelect={() => {}}

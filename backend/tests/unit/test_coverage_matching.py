@@ -10,6 +10,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from app.core.errors import AppError
 from app.core.security import hash_password
 from app.modules.ai_workforce import service as agents_service
 from app.modules.ai_workforce.models import AIAgentPack
@@ -273,17 +274,28 @@ async def _pack_id(db, code) -> uuid.UUID:
     ).scalar_one()
 
 
-async def _agent(db, tenant, user, pack_code, *, name="Cursor", add=()):
+async def _agent(
+    db, tenant, user, pack_code, *, name="Cursor", add=(), category="other"
+):
+    # HRP-1324: a model's bot by default - code does a step with no bot
+    # instruction and no bot to wait for, which is not what most tests mean.
     return await agents_service.create_agent(
         db,
         tenant.id,
         AgentCreate(
             name=name,
-            category="code",
+            category=category,
             pack_id=await _pack_id(db, pack_code),
             primitives=[PrimitiveOverride(code=c, mode="add") for c in add],
         ),
         user_id=user.id,
+    )
+
+
+async def _put(db, tenant, step, agent, **more):
+    """HRP-1325: the company puts the bot on the step, as the panel does."""
+    return await service.update_step(
+        db, tenant.id, step["id"], StepUpdate(manual_agent_id=agent["id"], **more)
     )
 
 
@@ -438,31 +450,150 @@ class TestAgentLayer:
         assert by_id[fits["id"]]["agent"]["pack_code"] == "drafting"
         assert by_id[spans["id"]]["verdict"] == "gap"
 
-    async def test_registered_agent_is_named(self, db, tenant, user, seeded):
+    async def test_a_registered_agent_is_offered_and_named_once_put(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1325: a bot whose capabilities cover the step is a
+        suggestion; it is the step's bot only after the company put it."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1", "P2"])
         agent = await _agent(db, tenant, user, "compliance_check", name="Harvey")
-        row, _ = await _row(db, tenant, c, step["id"])
-        assert row["agent"] == {
+        role = {
             "pack_id": agent["pack_id"],
             "pack_code": "compliance_check",
             "pack_manual": False,
-            "agent_id": agent["id"],
-            "agent_name": "Harvey",
-            "agent_manual": False,
             # HRP-1295: no run report key.
             "reporting": False,
         }
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["agent"] == {
+            **role,
+            "agent_id": None,
+            "agent_name": None,
+            "agent_manual": False,
+            "agent_category": None,
+        }
+        # Ids into the process's ``bots``, which carries the name and role.
+        row, result = await _row(db, tenant, c, step["id"])
+        assert row["fitting_bot_ids"] == [agent["id"]]
+        assert result["bots"] == [
+            {
+                "agent_id": agent["id"],
+                "name": "Harvey",
+                "pack_id": agent["pack_id"],
+                "pack_code": "compliance_check",
+            }
+        ]
 
-    async def test_agent_overrides_extend_the_match(self, db, tenant, user, seeded):
-        """pack ∪ add − remove: an agent with an added code matches a step
-        no built-in pack covers."""
+        await _put(db, tenant, step, agent)
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert row["agent"] == {
+            **role,
+            "agent_id": agent["id"],
+            "agent_name": "Harvey",
+            "agent_manual": True,
+            # HRP-1324: what the registry says the bot is.
+            "agent_category": "other",
+        }
+        assert row["fitting_bot_ids"] == []
+
+    async def test_agent_overrides_extend_the_offer(self, db, tenant, user, seeded):
+        """pack ∪ add − remove: an agent with an added code is offered for a
+        step no built-in pack covers - and takes it, with its role, once the
+        company puts it there."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1", "P4", "P5"])
-        await _agent(db, tenant, user, "investigation", name="Sherlock", add=["P5"])
+        sherlock = await _agent(
+            db, tenant, user, "investigation", name="Sherlock", add=["P5"]
+        )
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (row["verdict"], row["agent"]) == ("gap", None)
+        assert row["fitting_bot_ids"] == [sherlock["id"]]
+
+        # What "Put" sends for a bot of a role the step does not have.
+        await _put(db, tenant, step, sherlock, manual_pack_id=sherlock["pack_id"])
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["verdict"] == "agent"
-        assert row["agent"]["agent_name"] == "Sherlock"
+        assert (row["agent"]["pack_code"], row["agent"]["agent_name"]) == (
+            "investigation",
+            "Sherlock",
+        )
+
+    async def test_a_code_most_roles_share_hands_the_step_to_no_bot(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1325: P1 is in most roles, so every bot covers a P1 step. The
+        first by name used to take it; now each is offered, by name, and the
+        role stays the catalog's."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        zoe = await _agent(db, tenant, user, "drafting", name="Zoe")
+        ada = await _agent(db, tenant, user, "investigation", name="Ada")
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (row["agent"]["pack_code"], row["agent"]["agent_id"]) == (
+            "extraction",
+            None,
+        )
+        assert row["fitting_bot_ids"] == [ada["id"], zoe["id"]]
+
+    async def test_a_bot_never_moves_the_steps_role(self, db, tenant, user, seeded):
+        """The role is the step's own (``step_role``), read the same way by
+        the row and by the PATCH. A row left with a bot of another role and
+        no role named - what the PATCH stored until HRP-1325, when the
+        first bot by name gave the step its role - reads without the bot,
+        and the PATCH refuses that bot as it stands: one answer, not two.
+        The migration ``hrp1325role`` names the role on such rows; the
+        screen sends the role with the bot."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        ada = await _agent(db, tenant, user, "investigation", name="Ada")
+        await db.execute(
+            text("UPDATE work_steps SET manual_agent_id = :bot WHERE id = :step"),
+            {"bot": ada["id"], "step": step["id"]},
+        )
+        await db.commit()
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (row["agent"]["pack_code"], row["agent"]["agent_id"]) == (
+            "extraction",
+            None,
+        )
+        # Offered: it holds P1, and comes with its role.
+        assert row["fitting_bot_ids"] == [ada["id"]]
+        with pytest.raises(AppError) as exc:
+            await _put(db, tenant, step, ada)
+        assert exc.value.code == "work_step_agent_invalid"
+
+        await _put(db, tenant, step, ada, manual_pack_id=ada["pack_id"])
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (
+            row["agent"]["pack_code"],
+            row["agent"]["pack_manual"],
+            row["agent"]["agent_name"],
+        ) == ("investigation", True, "Ada")
+
+    async def test_no_bot_is_offered_where_none_would_do_the_work(
+        self, db, tenant, user, seeded
+    ):
+        """A step people are named to do, one kept with people, and one that
+        has its bot offer nothing."""
+        c = await _container(db, tenant, user)
+        assigned = await _step(db, tenant, c, ["P1"])
+        kept = await _step(db, tenant, c, ["P1"])
+        taken = await _step(db, tenant, c, ["P1"])
+        bot = await _agent(db, tenant, user, "extraction", name="Parser")
+        emp = await _employee(db, tenant)
+        await service.update_step(
+            db,
+            tenant.id,
+            assigned["id"],
+            StepUpdate(executor_employee_ids=[emp.id]),
+        )
+        await service.update_step(
+            db, tenant.id, kept["id"], StepUpdate(manual_mode="blocked_judgment")
+        )
+        await _put(db, tenant, taken, bot)
+        result = await coverage.compute(db, tenant.id, c.id)
+        assert [s["fitting_bot_ids"] for s in result["steps"]] == [[], [], []]
 
     async def test_inactive_agent_is_ignored(self, db, tenant, user, seeded):
         c = await _container(db, tenant, user)
@@ -473,30 +604,13 @@ class TestAgentLayer:
         assert row["verdict"] == "agent"  # the pack still covers it
         assert row["agent"]["agent_name"] is None
 
-    def test_two_matching_agents_resolve_the_same_way(self):
-        """Whatever order the registry comes back in, the step keeps the
-        same owner between two refreshes of the tab."""
+    def test_a_bot_without_a_role_is_never_offered(self):
+        """It cannot be put on a step (``service._ensure_step_bot``)."""
         agents = [
-            {
-                "id": uuid.UUID(int=2),
-                "name": "Zoe",
-                "pack_id": None,
-                "pack_code": "extraction",
-                "codes": {"P1"},
-            },
-            {
-                "id": uuid.UUID(int=1),
-                "name": "Ada",
-                "pack_id": None,
-                "pack_code": "extraction",
-                "codes": {"P1"},
-            },
+            {"id": uuid.UUID(int=1), "name": "Ada", "pack_id": None, "codes": {"P1"}}
         ]
-        assert coverage._match_agent({"P1"}, [], agents)["agent_name"] == "Ada"
-        assert (
-            coverage._match_agent({"P1"}, [], list(reversed(agents)))["agent_name"]
-            == "Ada"
-        )
+        assert coverage._fitting({"P1"}, [], agents) == []
+        assert coverage._match_agent({"P1"}, [], agents, None, uuid.UUID(int=1)) is None
 
     async def test_a_truncated_agent_registry_is_logged(
         self, db, tenant, user, seeded, caplog
@@ -1094,17 +1208,15 @@ class TestGapsAndWeights:
         self, db, tenant, user, seeded
     ):
         """HRP-1199: "I already use this" on the next step offers the agent
-        named on the first one. The registry refuses a second agent with
-        the same name, and the agent is matched by codes - so picking it
-        adds the step's codes to it, and the step reads as that agent's."""
-        from app.core.errors import AppError
-
+        named on the first one - the registry refuses a second agent with
+        the same name. HRP-1325: picking it puts it on that step, with its
+        role when the step's is another; its capabilities are not touched,
+        and the first step stays its own."""
         c = await _container(db, tenant, user)
         first = await _step(db, tenant, c, ["P1"])
         second = await _step(db, tenant, c, ["P1", "P5"])  # drafting, not extraction
         agent = await _agent(db, tenant, user, "extraction", name="ChatGPT")
-        row, _ = await _row(db, tenant, c, first["id"])
-        assert row["agent"]["agent_id"] == agent["id"]
+        await _put(db, tenant, first, agent)
         row, _ = await _row(db, tenant, c, second["id"])
         assert (row["agent"]["pack_code"], row["agent"]["agent_id"]) == (
             "drafting",
@@ -1115,14 +1227,8 @@ class TestGapsAndWeights:
             await _agent(db, tenant, user, "drafting", name="chatgpt")
         assert (err.value.code, err.value.status_code) == ("ai_agent_name_taken", 409)
 
-        # What the screen sends: the agent's overrides plus the missing code.
-        await agents_service.set_agent_primitives(
-            db,
-            tenant.id,
-            agent["id"],
-            [PrimitiveOverride(code="P5", mode="add")],
-            user_id=user.id,
-        )
+        # What the screen sends for a bot of another role.
+        await _put(db, tenant, second, agent, manual_pack_id=agent["pack_id"])
         row, _ = await _row(db, tenant, c, second["id"])
         assert (row["agent"]["agent_id"], row["agent"]["agent_name"]) == (
             agent["id"],
@@ -1228,19 +1334,35 @@ class TestGapsAndWeights:
         self, db, tenant, user, seeded
     ):
         """A tenant may add any catalog code to its own agent, including a
-        judgement one. Such a step matches an agent but the catalog still
-        blocks it, and offering a skill for it would land on a 422."""
+        judgement one. The catalog still blocks such a step: the bot is not
+        offered for it (HRP-1325), no skill is, and people do it."""
         c = await _container(db, tenant, user)
         judged = await _step(db, tenant, c, ["P1", "P6"])
         await _agent(db, tenant, user, "extraction", add=["P6"])
         row, _ = await _row(db, tenant, c, judged["id"])
-        assert row["verdict"] == "agent"
+        assert (row["verdict"], row["agent"], row["fitting_bot_ids"]) == (
+            "gap",
+            None,
+            [],
+        )
         assert row["mode"] == "blocked_judgment"
-        # HRP-1280: not automatable, so people do it - and nobody is on it.
-        assert coverage.gap_kind(row) == "unassigned"
         assert [g["kind"] for g in await coverage.gaps(db, tenant.id, c.id)] == [
-            "unassigned"
+            "no_owner"
         ]
+
+    async def test_a_step_kept_with_people_is_not_listed_as_automatable(
+        self, db, tenant, user, seeded
+    ):
+        """An AI role matches the step, but the company keeps it with people
+        (HRP-1280): no skill is offered for it, and nobody is on it."""
+        c = await _container(db, tenant, user)
+        kept = await _step(db, tenant, c, ["P1"])
+        await service.update_step(
+            db, tenant.id, kept["id"], StepUpdate(manual_mode="blocked_judgment")
+        )
+        row, _ = await _row(db, tenant, c, kept["id"])
+        assert (row["verdict"], row["mode"]) == ("agent", "blocked_judgment")
+        assert coverage.gap_kind(row) == "unassigned"
 
     async def test_hourly_rate_travels_with_the_coverage(
         self, db, tenant, user, seeded

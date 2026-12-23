@@ -1,4 +1,4 @@
-"""Request middleware: Request ID generation and log context injection."""
+"""Request middleware: Request ID generation and request context injection."""
 
 import contextvars
 import uuid
@@ -6,6 +6,8 @@ import uuid
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import Response
+
+from app.core.i18n import request_locale, resolve_locale_from_request
 
 # Context variables — accessible from any async code in the same request
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -32,7 +34,12 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         # Extract tenant/user from request state if auth middleware set them
         tenant_id_var.set(getattr(request.state, "tenant_id", None))
         user_id_var.set(getattr(request.state, "user_id", None))
-
-        response = await call_next(request)
+        # HRP-1357: the reader's interface locale, for the default stage
+        # names the API renders (``recruitment.common.stage_display_name``).
+        locale_token = request_locale.set(resolve_locale_from_request(request))
+        try:
+            response = await call_next(request)
+        finally:
+            request_locale.reset(locale_token)
         response.headers["X-Request-ID"] = rid
         return response

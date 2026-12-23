@@ -173,8 +173,11 @@ test.describe("Recruitment — fullscreen assessment canvas (HRP-510)", () => {
     // The shell has no app chrome — that is the whole point of the route.
     await expect(page.getByTestId("sidebar-nav")).toHaveCount(0);
 
+    // Opened on its own, the canvas is the Assessments tab's (HRP-1322).
     await page.getByTestId("canvas-back-link").click();
-    await page.waitForURL(`**/recruitment/requisitions/${fx.vacancyId}`);
+    await page.waitForURL(
+      new RegExp(`/recruitment/requisitions/${fx.vacancyId}\\?tab=assessments$`),
+    );
   });
 
   test("scale switch, filters and the candidate panel reshape the grid", async ({

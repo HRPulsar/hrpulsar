@@ -20,11 +20,9 @@ import pytest
 from app.config import settings
 from app.core.i18n import translate
 from app.modules.company.models import Tenant
+from app.modules.recruitment.common import DEFAULT_RECRUITMENT_STAGES
 from app.modules.recruitment.models import VacancyStage
-from app.modules.recruitment.vacancy_service import (
-    DEFAULT_RECRUITMENT_STAGES,
-    seed_default_recruitment_stages,
-)
+from app.modules.recruitment.vacancy_service import seed_default_recruitment_stages
 from migrations.versions.hrp781stagei18n01_localize_default_stage_names import (
     STAGE_NAMES,
 )

@@ -1,7 +1,8 @@
 "use client";
 
 import { forwardRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore, formatScoreDraft } from "@/lib/recruitment-helpers";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -47,8 +48,11 @@ export const ScoreCell = forwardRef<HTMLDivElement, ScoreCellProps>(
     ref,
   ) {
     const t = useTranslations("recruitment");
+    const locale = useLocale();
+    // HRP-1331: the edit opens in the reader's numbers, as the cell shows
+    // them ("2,5" in ru; commit takes the comma).
     const displayString =
-      value === null || value === undefined ? "" : String(value);
+      value === null || value === undefined ? "" : formatScoreDraft(value, locale);
     const [draftOverride, setDraftOverride] = useState<string | null>(null);
     const editing = draftOverride !== null;
     const draft = draftOverride ?? displayString;
@@ -82,7 +86,7 @@ export const ScoreCell = forwardRef<HTMLDivElement, ScoreCellProps>(
       value === null || value === undefined ? (
         <span className="text-muted-foreground/50">—</span>
       ) : (
-        value.toFixed(step < 1 ? 1 : 0)
+        formatScore(value, locale, step < 1 ? 1 : 0)
       );
 
     return (

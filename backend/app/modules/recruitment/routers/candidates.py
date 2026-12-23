@@ -22,6 +22,7 @@ from app.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.recruitment import (
+    search_service,
     service,
 )
 from app.modules.recruitment.models import Vacancy
@@ -46,6 +47,7 @@ from app.modules.recruitment.schemas import (
     CandidateVacancyPatch,
     CandidateVacancyRead,
     CandidateVacancyStatusUpdate,
+    RecruitmentSearchRead,
     ResumeDedupPreviewItem,
     ResumeParseStatusResponse,
 )
@@ -54,6 +56,7 @@ from app.modules.recruitment.scope import (
     assert_candidate_linkable,
     assert_every_application_in_scope,
     assert_in_scope,
+    candidate_query_scope,
     candidate_reachable,
     candidate_scope,
     cv_scope,
@@ -66,6 +69,26 @@ from app.modules.recruitment.scope import (
 )
 
 router = APIRouter(tags=["recruitment"])
+
+
+# ── Search ──────────────────────────────────────────────────────────
+
+
+@router.get("/recruitment/search", response_model=RecruitmentSearchRead)
+async def search_recruitment(
+    # The minimum length is the service's: it applies to the query as it
+    # is matched, with the spaces around it gone.
+    q: str = Query(max_length=search_service.MAX_QUERY_LENGTH),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    scope_filter: ColumnElement[bool] | None = Depends(list_scope_filter),
+):
+    """HRP-1322: vacancies and people matching ``q`` - by vacancy title,
+    position and division, and by name, resume text and interview
+    transcripts - within what the caller's lists show."""
+    return await search_service.search_recruitment(
+        db, current_user.tenant_id, q, scope_filter=scope_filter
+    )
 
 
 # ── Candidates ──────────────────────────────────────────────────────
@@ -405,6 +428,9 @@ async def list_vacancy_candidates_enriched(
     vacancy_id: uuid.UUID,
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    # HRP-1322: one person's row, for the candidate page; someone who is
+    # not on this vacancy is an empty list.
+    candidate_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     # HRP-267: rationale identical to GET /assessment-matrix —
     # candidate / invited-evaluator tokens must not be able to enumerate
@@ -413,9 +439,15 @@ async def list_vacancy_candidates_enriched(
     # manager role out, and the vacancy's candidate table came up empty.
     current_user: User = Depends(get_current_user),
     _scope: None = Depends(vacancy_scope),
+    _candidate_scope: None = Depends(candidate_query_scope),
 ):
     items, _total = await service.list_vacancy_candidates_enriched(
-        db, current_user.tenant_id, vacancy_id, skip=skip, limit=limit
+        db,
+        current_user.tenant_id,
+        vacancy_id,
+        skip=skip,
+        limit=limit,
+        candidate_id=candidate_id,
     )
     return items
 

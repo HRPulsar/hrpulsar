@@ -6,7 +6,8 @@
 // with an Overall radio row, expandable indicators and a comment — and
 // must stay visually identical, so the JSX lives here once.
 
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { formatScore } from "@/lib/recruitment-helpers";
 import { AlertTriangle, ChevronRight, Info } from "lucide-react";
 
 import {
@@ -270,6 +271,7 @@ export function CompetenceScoreList({
   // HRP-1023: the shipped scale's labels in the interface language - the
   // internal sheet and the external evaluator's sheet both render here.
   const tRef = useTranslations("reference");
+  const locale = useLocale();
   const scaleLevels = localizeRecruitmentScaleLevels(tRef, storedLevels);
   return (
     <div className="space-y-2">
@@ -340,7 +342,7 @@ export function CompetenceScoreList({
                     data-testid={`assessment-competence-round-average-${comp.id}`}
                   >
                     {t("evalSheetRoundAverage", {
-                      score: aggregate.average.toFixed(1),
+                      score: formatScore(aggregate.average, locale),
                     })}
                   </span>
                 </span>
