@@ -132,6 +132,37 @@ test.describe("Public check — input page", () => {
 });
 
 test.describe("Public check — result, share, preview", () => {
+  test("a long description opens in place, a short one has no button (HRP-1379)", async ({
+    page,
+    request,
+  }) => {
+    const lines = ["Collect the stories.", "Enrich them.", "Drop the copies.", "Send the issue."];
+    const long = await seedReadyCheck(request, {
+      description: `${uniqueProcess()}\n${lines.join("\n")}`,
+    });
+    await page.goto(`${CHECK_ORIGIN}/r/${long.token}`);
+    const text = page.getByTestId("check-description");
+    const toggle = page.getByTestId("check-description-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false", { timeout: 15000 });
+    const folded = (await text.boundingBox())!.height;
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect((await text.boundingBox())!.height).toBeGreaterThan(folded);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    const short = await seedReadyCheck(request);
+    await page.goto(`${CHECK_ORIGIN}/r/${short.token}`);
+    await expect(text).toBeVisible({ timeout: 15000 });
+    // Narrow, it does not fit; back at its width the button goes - so the
+    // absence is one that was measured, not one from before the measuring.
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 240, height: wide.height });
+    await expect(toggle).toBeVisible();
+    await page.setViewportSize(wide);
+    await expect(toggle).toHaveCount(0);
+  });
+
   test("three lists with reasons, the headline, preliminary, the bridge and the share buttons", async ({
     page,
     request,
@@ -158,6 +189,8 @@ test.describe("Public check — result, share, preview", () => {
       const block = page.getByTestId(`check-list-${list}`);
       for (const position of steps) {
         await expect(block.getByTestId(`check-step-${position}-reason`)).not.toBeEmpty();
+        // HRP-1379: the number in the process, not in the list.
+        await expect(block.getByTestId(`check-step-number-${position}`)).toHaveText(`${position}.`);
       }
     }
     // HRP-1280: the physical step is people's work, counted in their hours.

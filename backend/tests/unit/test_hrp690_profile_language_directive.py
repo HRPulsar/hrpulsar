@@ -188,58 +188,37 @@ async def test_apply_falls_back_to_the_vacancy_then_to_english(db: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_celery_task_stamps_the_same_language(db: AsyncSession, monkeypatch):
-    """The background twin of the apply path, through the sync resolver.
-
-    Run for real against the test DB (the task opens its own psycopg2
-    session) with only the LLM call stubbed, so both branches of the
-    upsert — create and re-generate — are the ones that ship. Driven from
-    a worker thread because the task calls ``asyncio.run`` itself, exactly
-    as it does under a Celery worker.
-    """
-    import asyncio
-
-    from app.config import settings as app_settings
-    from app.modules.ai import providers
-    from app.modules.recruitment import ai_service
-    from app.modules.recruitment.tasks.generation import generate_profile_task
-
-    from tests.conftest import TEST_DB_URL
-
+async def test_generation_prompts_in_the_language_apply_records(
+    db: AsyncSession, user, monkeypatch
+):
+    """The generator's half of the same decision, on the first run and on a
+    re-generation after the content language changed."""
     tenant = await _tenant(db, "ru")
     vacancy = await _vacancy(db, tenant, "en")
+    prompted: list[str] = []
 
-    captured: dict = {}
-
-    async def fake_generate_vacancy_profile(vacancy_data, credentials=None):
-        captured["language"] = vacancy_data["language"]
+    async def fake_generate_vacancy_profile(vacancy_data, **_kwargs):
+        prompted.append(vacancy_data["language"])
         return {"competences": []}
 
-    monkeypatch.setattr(app_settings, "database_url", TEST_DB_URL)
-    monkeypatch.setattr(providers, "resolve_generation_target_sync", lambda *a: None)
     monkeypatch.setattr(
         ai_service, "generate_vacancy_profile", fake_generate_vacancy_profile
     )
 
-    async def _stored_language() -> tuple[str, int]:
-        row = (
-            await db.execute(
-                select(VacancyProfile)
-                .where(VacancyProfile.vacancy_id == vacancy.id)
-                .execution_options(populate_existing=True)
-            )
-        ).scalar_one()
-        return row.language, row.version
+    async def _generate_and_apply() -> str:
+        generated = await vacancy_profile_service.generate_profile_now(
+            db, tenant.id, user.id, vacancy.id
+        )
+        applied = await vacancy_profile_service.apply_profile_session(
+            db,
+            tenant.id,
+            vacancy.id,
+            generated["session_id"],
+            VacancyProfileUpdate(profile_data={"competences": []}),
+        )
+        return applied["language"]
 
-    def _run() -> dict:
-        return generate_profile_task(str(vacancy.id), str(tenant.id))
-
-    assert (await asyncio.to_thread(_run))["status"] == "completed"
-    # The prompt language and the recorded language are one decision.
-    assert captured["language"] == "ru"
-    assert await _stored_language() == ("ru", 1)
-
-    # Second run takes the ``existing`` branch, which used to stamp nothing.
+    assert await _generate_and_apply() == "ru"
     settings_row = (
         await db.execute(
             select(TenantAISettings).where(TenantAISettings.tenant_id == tenant.id)
@@ -247,7 +226,5 @@ async def test_celery_task_stamps_the_same_language(db: AsyncSession, monkeypatc
     ).scalar_one()
     settings_row.content_language = "de"
     await db.commit()
-
-    await asyncio.to_thread(_run)
-    assert captured["language"] == "de"
-    assert await _stored_language() == ("de", 2)
+    assert await _generate_and_apply() == "de"
+    assert prompted == ["ru", "de"]

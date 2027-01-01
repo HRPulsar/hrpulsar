@@ -266,7 +266,8 @@ async def test_the_query_is_literal_and_cleaned_before_its_length_is_judged(
             "code": "search_query_too_short",
             "detail": "Type at least 2 characters to search.",
         }
-    assert (await _search(auth_client, " ab ")) == EMPTY
+    # Not hex digits: the fixtures put a random hex suffix into their titles.
+    assert (await _search(auth_client, " zq ")) == EMPTY
     # And a ceiling: the field stops at 200 characters, so does the API.
     assert (await _search(auth_client, "x" * 200)) == EMPTY
     too_long = await auth_client.get("/api/recruitment/search", params={"q": "x" * 201})

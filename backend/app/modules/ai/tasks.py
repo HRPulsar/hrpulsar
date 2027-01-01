@@ -13,51 +13,20 @@ inside the task after the work succeeds. On task failure (LLM error, DB
 error) we don't deduct.
 """
 
-import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import settings
 from app.core import ai_usage_hooks, billing_hooks
 from app.core.celery_app import celery
-from app.database import make_async_engine
+
+# The old name stays: the tasks below call it, and tests swap it here.
+from app.core.task_runner import run_with_async_session as _run_with_async_session
 
 logger = logging.getLogger(__name__)
-
-
-def _run_with_async_session(
-    coro_factory: Callable[[async_sessionmaker[AsyncSession]], Awaitable[Any]],
-) -> Any:
-    """Wrap a coroutine with a freshly-created async engine + session factory.
-
-    A new engine per task run keeps the connection pool tied to the event
-    loop that asyncio.run() creates. Sharing app.database.engine across
-    Celery's prefork workers risks asyncpg "loop is closed" errors when a
-    second task lands on the same worker — short-lived engines avoid that.
-    """
-
-    async def _inner() -> Any:
-        engine = make_async_engine(
-            settings.database_url,
-            pool_size=2,
-            max_overflow=2,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-        session_factory = async_sessionmaker(
-            engine, class_=AsyncSession, expire_on_commit=False
-        )
-        try:
-            return await coro_factory(session_factory)
-        finally:
-            await engine.dispose()
-
-    return asyncio.run(_inner())
 
 
 async def _generate_json_with_retries(
@@ -289,7 +258,9 @@ def suggest_pdp_task(
         )
 
         async with session_factory() as db:
-            prompt = await service._collect_context_for_pdp(db, assessment_id)
+            prompt = await service._collect_context_for_pdp(
+                db, tenant_id, assessment_id
+            )
 
         result = await _generate_json_with_retries(
             prompt,

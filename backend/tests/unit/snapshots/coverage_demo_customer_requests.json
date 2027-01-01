@@ -1,0 +1,1303 @@
+{
+  "compute": {
+    "agent_required": false,
+    "bots": [
+      {
+        "agent_id": "agent:Customer chatbot",
+        "name": "Customer chatbot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Scheduler",
+        "name": "Scheduler",
+        "pack_code": "coordinator",
+        "pack_id": "pack:coordinator"
+      },
+      {
+        "agent_id": "agent:Voice bot",
+        "name": "Voice bot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:4",
+      "step:5",
+      "step:6",
+      "step:8",
+      "step:9",
+      "step:11",
+      "step:12"
+    ],
+    "container_id": "container:customer_requests",
+    "hourly_rate": null,
+    "hourly_rate_currency": null,
+    "hours": {
+      "automated": 468.0,
+      "fact_30d": {
+        "ai_steps": 10,
+        "freed": 24.1,
+        "plan_freed": 34.52054794520548,
+        "steps_reporting": 2
+      },
+      "freed": 1752.0,
+      "moves": 1308.0,
+      "stays": 180.0,
+      "to_review": 888.0,
+      "to_review_after": 444.0,
+      "total": 2376.0,
+      "unestimated": 0
+    },
+    "mapping_pending": false,
+    "money": null,
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 0,
+      "draft": 3,
+      "no": 1,
+      "strong": 7
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 55.05050505050505,
+      "stays": 7.575757575757576,
+      "to_review": 37.37373737373738
+    },
+    "status": "active",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Customer chatbot",
+          "agent_manual": true,
+          "agent_name": "Customer chatbot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": true,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P1"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 92
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P1"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": "Who is asking, about what and through which channel, taken from the call, the email or the chat into one record.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 240.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": "Intake",
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": {
+          "by_status_30d": {
+            "done": 184,
+            "escalated": 9,
+            "failed": 3,
+            "handed_over": 0
+          },
+          "count_30d": 196,
+          "last_at": "2026-01-15T10:00:00+00:00",
+          "plan_30d": 197.26027397260273,
+          "reported_by": [],
+          "silent": false
+        },
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:1",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Register the request from any channel and give it a number",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "triage_router",
+          "pack_id": "pack:triage_router",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 92
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P3"
+        ],
+        "description": "Topic and priority by the published rules: what is broken, for how many people, and how fast it is needed.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Intake",
+        "position": 2,
+        "quality": "strong",
+        "required_codes": [
+          "P3"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:2",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Determine the topic and urgency of the request",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "triage_router",
+          "pack_id": "pack:triage_router",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 92
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P3"
+        ],
+        "description": "Technical support, sales or accounting \u2014 by the routing table, not by who happens to be online.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Intake",
+        "position": 3,
+        "quality": "strong",
+        "required_codes": [
+          "P3"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:3",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Send the request to the right specialist",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Voice bot",
+          "agent_manual": true,
+          "agent_name": "Voice bot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": false,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P12"
+                ],
+                "competence_id": "competence:Product Knowledge",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Product Knowledge"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 83
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P12"
+                ],
+                "competence_id": "competence:Product Knowledge",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Product Knowledge"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P12"
+        ],
+        "description": "The standard questions for this type of request: what exactly happens, since when, on which account.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 180.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "checkers"
+        ],
+        "phase": "Diagnose",
+        "position": 4,
+        "quality": "strong",
+        "required_codes": [
+          "P12"
+        ],
+        "review_human_share": null,
+        "runs": {
+          "by_status_30d": {
+            "done": 38,
+            "escalated": 6,
+            "failed": 0,
+            "handed_over": 0
+          },
+          "count_30d": 44,
+          "last_at": "2026-01-15T10:00:00+00:00",
+          "plan_30d": 98.63013698630137,
+          "reported_by": [],
+          "silent": false
+        },
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:4",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Contact the customer and clarify the details of the problem",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P2"
+                ],
+                "competence_id": "competence:Product Knowledge",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Product Knowledge"
+              },
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P1"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 88
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P2"
+                ],
+                "competence_id": "competence:Product Knowledge",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Product Knowledge"
+              },
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P1"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P2"
+        ],
+        "description": "The article or the closed request that matches, checked against this customer's setup before it is trusted.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 360.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Diagnose",
+        "position": 5,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P2"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:5",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Look for an answer in the knowledge base and past requests",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "investigation",
+          "pack_id": "pack:investigation",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Bella Martins",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Bella Martins / Staff review \u2014 Bella Martins (follow-up)",
+                "codes": [
+                  "P4"
+                ],
+                "competence_id": "competence:Distributed Systems",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Distributed Systems"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Bella Martins",
+            "position": "Backend Engineer L4 \u2014 Staff",
+            "score": 83
+          },
+          {
+            "employee_id": "employee:Anna Rising",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Anna Rising / Q4 360\u00b0 review \u2014 Anna Rising",
+                "codes": [
+                  "P4"
+                ],
+                "competence_id": "competence:PostgreSQL",
+                "passing_score": 75,
+                "percent": 79,
+                "state": "assessed",
+                "title": "PostgreSQL"
+              },
+              {
+                "assessment_id": "assessment:Anna Rising / Q4 360\u00b0 review \u2014 Anna Rising",
+                "codes": [
+                  "P4"
+                ],
+                "competence_id": "competence:Distributed Systems",
+                "passing_score": 75,
+                "percent": 71,
+                "state": "below",
+                "title": "Distributed Systems"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Anna Rising",
+            "position": "Backend Engineer L3",
+            "score": 79
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P4"
+        ],
+        "description": "For what the knowledge base cannot answer: the customer's report, the logs and the recent releases, until the cause is clear.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 360.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Diagnose",
+        "position": 6,
+        "quality": "draft",
+        "required_codes": [
+          "P4"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:6",
+        "subject_area": "software_development",
+        "tentative": false,
+        "title": "Find the cause together with the engineer on duty",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "B4"
+        ],
+        "description": "A screen share where the customer's admin makes the change themselves, corrected as they go.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": "Resolve",
+        "position": 7,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:7",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Show the customer the fix hands on",
+        "todo": "unassigned",
+        "verdict": "out_of_scope"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P5"
+                ],
+                "competence_id": "competence:Written Communication",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Written Communication"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 83
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P5"
+        ],
+        "description": "When the investigation takes longer: what is being done, when to expect an answer, and an update when the status changes.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 48.0,
+        "human": {
+          "employee_id": "employee:Hannah Adler",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+              "codes": [
+                "P5"
+              ],
+              "competence_id": "competence:Written Communication",
+              "passing_score": 75,
+              "percent": 83,
+              "state": "assessed",
+              "title": "Written Communication"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 0,
+          "missing_codes": [],
+          "name": "Hannah Adler",
+          "position": "Account Executive",
+          "score": 83
+        },
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Resolve",
+        "position": 8,
+        "quality": "draft",
+        "required_codes": [
+          "P5"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:8",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Tell the customer the timeline and the current status",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P5"
+                ],
+                "competence_id": "competence:Written Communication",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Written Communication"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 83
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P5"
+        ],
+        "description": "The answer for this customer: what happened, what to do, and what we are doing about it.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 480.0,
+        "human": {
+          "employee_id": "employee:Hannah Adler",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+              "codes": [
+                "P5"
+              ],
+              "competence_id": "competence:Written Communication",
+              "passing_score": 75,
+              "percent": 83,
+              "state": "assessed",
+              "title": "Written Communication"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 0,
+          "missing_codes": [],
+          "name": "Hannah Adler",
+          "position": "Account Executive",
+          "score": 83
+        },
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Resolve",
+        "position": 9,
+        "quality": "draft",
+        "required_codes": [
+          "P5"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:9",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Write the customer the solution",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2",
+          "P6"
+        ],
+        "description": "What the contract says, what the customer is worth to us and what the precedent costs \u2014 and the call on the money.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "hire",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Resolve",
+        "position": 10,
+        "quality": "no",
+        "required_codes": [
+          "P2",
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:10",
+        "subject_area": "finance",
+        "tentative": false,
+        "title": "Decide on a disputed invoice: refund, discount or refusal",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "triage_router",
+          "pack_id": "pack:triage_router",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P1",
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 92
+          },
+          {
+            "employee_id": "employee:Sean Best",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Sean Best / Sales enablement review \u2014 Sean Best",
+                "codes": [
+                  "P1",
+                  "P3"
+                ],
+                "competence_id": "competence:Sales Discovery",
+                "passing_score": 75,
+                "percent": 92,
+                "state": "assessed",
+                "title": "Sales Discovery"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Sean Best",
+            "position": "Account Executive",
+            "score": 92
+          }
+        ],
+        "candidates_count": 2,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P3"
+        ],
+        "description": "What was done, the cause and the product area, by the closing checklist, so the data is ready for analysis.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 240.0,
+        "human": null,
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Close",
+        "position": 11,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P3"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:11",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Record the result and close the request",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "code",
+          "agent_id": "agent:Scheduler",
+          "agent_manual": true,
+          "agent_name": "Scheduler",
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": null,
+        "codes": [
+          "P11"
+        ],
+        "description": "The survey goes out after closing, a reminder follows if there is no answer, and the score lands on the request.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 48.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": "Close",
+        "position": 12,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:12",
+        "subject_area": "customer_support",
+        "tentative": false,
+        "title": "Ask the customer to rate the service",
+        "todo": null,
+        "verdict": "agent"
+      }
+    ],
+    "title": "Handling inbound customer requests"
+  },
+  "summary": {
+    "automated_share": 19.7,
+    "hours": {
+      "automated": 468.0,
+      "freed": 1752.0,
+      "moves": 1308.0,
+      "stays": 180.0,
+      "to_review": 888.0,
+      "to_review_after": 444.0,
+      "total": 2376.0,
+      "unestimated": 0
+    },
+    "open": {
+      "bots": 0,
+      "checkers": 5,
+      "instructions": 7,
+      "people": 2
+    },
+    "shares": {
+      "moves": 55.05,
+      "stays": 7.58,
+      "to_review": 37.37
+    },
+    "steps": 12
+  }
+}

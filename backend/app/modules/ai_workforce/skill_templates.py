@@ -42,6 +42,13 @@ ACCEPTANCE_PACKS = (
     "media_generation",
 )
 
+
+def construction_of(pack_code: str) -> str:
+    """How the agent of an AI role ends its work: a pipeline's result goes
+    out, an acceptance draft goes to the person who accepts it."""
+    return "pipeline" if pack_code in PIPELINE_PACKS else "acceptance"
+
+
 # Pack-specific line under "Focus": the one thing that distinguishes this
 # pack's agent from the generic construction.
 _FOCUS = {
@@ -174,14 +181,14 @@ _TITLES = {p["code"]: p["title_en"] for p in PACKS}
 
 
 def _build(code: str) -> str:
-    pipeline = code in PIPELINE_PACKS
+    construction = construction_of(code)
     head = _HEADER.format(
         title=_TITLES[code],
         code=code,
-        construction="pipeline" if pipeline else "acceptance",
+        construction=construction,
         focus=_FOCUS[code],
     )
-    return head + (_PIPELINE_BODY if pipeline else _ACCEPTANCE_BODY)
+    return head + (_PIPELINE_BODY if construction == "pipeline" else _ACCEPTANCE_BODY)
 
 
 SKELETONS: dict[str, str] = {code: _build(code) for code in _FOCUS}

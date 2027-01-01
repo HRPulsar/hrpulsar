@@ -23,7 +23,7 @@ from app.modules.competence.schemas import (
     CompetenceCreate,
     CompetenceGroupCreate,
 )
-from app.modules.dictionary.models import DictionaryItem
+from app.modules.dictionary.models import DictionaryItem, DictionaryItemTenantOverride
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,14 +115,24 @@ class TestCreateSessionPreconditions:
         self, db: AsyncSession, tenant, user
     ) -> None:
         from fastapi import HTTPException
-        from sqlalchemy import update
 
-        # Other tests seed origin/tenant specializations into the shared test
-        # DB (no per-test rollback), so deactivate them first.
-        await db.execute(
-            update(DictionaryItem)
-            .where(DictionaryItem.type == "specialization")
-            .values(is_active=False)
+        # Other tests seed origin specializations into the shared test DB (no
+        # per-test rollback). Switch the active ones off for this tenant only,
+        # through its overrides: the rows are every tenant's, and switched
+        # off themselves they stayed off for the rest of the process
+        # (HRP-1388).
+        origin_ids = await db.scalars(
+            select(DictionaryItem.id).where(
+                DictionaryItem.type == "specialization",
+                DictionaryItem.tenant_id.is_(None),
+                DictionaryItem.is_active.is_(True),
+            )
+        )
+        db.add_all(
+            DictionaryItemTenantOverride(
+                item_id=item_id, tenant_id=tenant.id, is_active=False
+            )
+            for item_id in origin_ids
         )
         await db.commit()
 
@@ -159,21 +169,36 @@ class TestCreateSessionPreconditions:
         from fastapi import HTTPException
         from sqlalchemy import update
 
-        # Other tests may have seeded origin/tenant skill levels into the
-        # shared test DB (no per-test rollback). Deactivate them all so the
-        # pre-condition check sees zero active rows.
-        await db.execute(update(SkillLevel).values(is_active=False))
+        # Other tests may have seeded origin skill levels into the shared
+        # test DB (no per-test rollback). Deactivate the active ones this
+        # tenant can see, so the pre-condition check finds none — and put
+        # them back: origin rows are every tenant's, and left off they
+        # starved every later test in the process of active levels
+        # (HRP-1388).
+        visible = (SkillLevel.tenant_id == tenant.id) | SkillLevel.tenant_id.is_(None)
+        active_ids = list(
+            await db.scalars(
+                select(SkillLevel.id).where(SkillLevel.is_active.is_(True), visible)
+            )
+        )
+        switch = update(SkillLevel).where(SkillLevel.id.in_(active_ids))
+        await db.execute(switch.values(is_active=False))
         await db.commit()
 
-        with pytest.raises(HTTPException) as exc_info:
-            await service.create_session(
-                db,
-                tenant.id,
-                user.id,
-                SessionCreate(
-                    scope="competence_indicators", target_id=tenant_competence.id
-                ),
-            )
+        try:
+            with pytest.raises(HTTPException) as exc_info:
+                await service.create_session(
+                    db,
+                    tenant.id,
+                    user.id,
+                    SessionCreate(
+                        scope="competence_indicators", target_id=tenant_competence.id
+                    ),
+                )
+        finally:
+            await db.rollback()
+            await db.execute(switch.values(is_active=True))
+            await db.commit()
         assert exc_info.value.status_code == 422
 
     async def test_competence_indicators_passes_with_skill_level(

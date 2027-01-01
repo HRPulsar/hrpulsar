@@ -103,7 +103,9 @@ async def _make_self_assessment_ready(
     a_obj.criteria_type = "current_positions"
     await db.commit()
 
-    detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, a["id"], visible_employee_ids=None
+    )
     self_part_id = next(
         p["id"] for p in detail["participants"] if p["role"] == "self"
     )

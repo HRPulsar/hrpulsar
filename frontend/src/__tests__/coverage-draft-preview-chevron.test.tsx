@@ -55,6 +55,8 @@ const CONTAINER: WorkContainer = {
   coverage_summary: null,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
+  owner: null,
+  preset_breakdown: null,
 };
 
 const STEP = { id: "s-1", container_id: "a", position: 1, title: "Collect invoices" } as WorkStep;

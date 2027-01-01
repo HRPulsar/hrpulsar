@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import type { Notification } from "@/lib/types";
+import { useWebSocketEvent } from "@/lib/ws";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,6 +16,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Bell } from "lucide-react";
 
+const POLL_MS = 30_000;
+// A bulk action sends one event per notification: read the count once, after the last.
+const BURST_MS = 500;
+
 export function NotificationBell() {
   const t = useTranslations("common");
   const [unreadCount, setUnreadCount] = useState(0);
@@ -22,20 +27,34 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [timeSnapshot, setTimeSnapshot] = useState(0);
 
-  useEffect(() => {
-    let active = true;
-    async function fetchCount() {
-      try {
-        const data = await api.get<{ count: number }>("/notifications/unread-count");
-        if (active) setUnreadCount(data.count);
-      } catch {
-        // ignore
-      }
+  const lastReadRef = useRef(0);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchCount = useCallback(async () => {
+    const read = ++lastReadRef.current;
+    try {
+      const data = await api.get<{ count: number }>("/notifications/unread-count");
+      // An older answer may land after a newer one.
+      if (read === lastReadRef.current) setUnreadCount(data.count);
+    } catch {
+      // ignore
     }
-    fetchCount();
-    const interval = setInterval(fetchCount, 30000);
-    return () => { active = false; clearInterval(interval); };
   }, []);
+
+  // The first read, then a poll as the fallback for a dropped socket.
+  useEffect(() => {
+    burstTimerRef.current = setTimeout(fetchCount, 0);
+    const interval = setInterval(fetchCount, POLL_MS);
+    return () => {
+      clearInterval(interval);
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    };
+  }, [fetchCount]);
+
+  useWebSocketEvent("notification.new", () => {
+    if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    burstTimerRef.current = setTimeout(fetchCount, BURST_MS);
+  });
 
   async function loadNotifications() {
     try {
@@ -58,6 +77,8 @@ export function NotificationBell() {
     try {
       await api.post("/notifications/mark-read", {});
       setUnreadCount(0);
+      // Drops the reads asked for before this, and finds what arrived meanwhile.
+      void fetchCount();
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
     } catch {
       // ignore

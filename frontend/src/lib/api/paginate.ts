@@ -37,6 +37,8 @@ const MAX_PAGES = 200;
 export async function fetchAllPages<T>(
   fetchPage: (skip: number, limit: number) => Promise<PagedResponse<T>>,
   pageSize: number = MAX_PAGE_SIZE,
+  /** Ends the walk early, on the page that has what the caller came for. */
+  enough?: (page: T[]) => boolean,
 ): Promise<DrainedPages<T>> {
   const items: T[] = [];
   let total = 0;
@@ -46,6 +48,7 @@ export async function fetchAllPages<T>(
     const response = await fetchPage(skip, pageSize);
     total = response.total ?? 0;
     items.push(...response.items);
+    if (enough?.(response.items)) break;
     // An empty page means the server has nothing more to give, whatever
     // `total` claims — stop rather than loop forever on a stale count.
     if (response.items.length === 0) break;

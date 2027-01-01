@@ -109,7 +109,11 @@ ERROR_CODES = (
     "parse_error",
     "reaped_stuck",
     "output_truncated",
-    # HRP-1005: the workspace's processor list allows no AI provider.
+    # HRP-1005, HRP-987: why the AI settings refused the call - ``REFUSAL_CODES``
+    # of ``ai.runtime``.
+    "ai_no_allowed_processor",
+    "ai_model_unavailable",
+    # Either of the two, on rows from before HRP-1424.
     "no_allowed_processor",
     # HRP-854: a refused credit hold on the 402 path - the reader's locale
     # renders "credit limit reached" instead of the stored en message.
@@ -312,9 +316,10 @@ class WorkStep(BaseModel, TenantMixin):
         index=True,
     )
     # HRP-1324: code does the step (``coverage.compute``) - set by the
-    # company, or when a new role takes the step's code bot off it; a code
-    # bot on the step makes it code's without it. ``code_name`` is only the
-    # code's name the screen shows ("Python"); null - the code bot's, if any.
+    # company, by a breakdown whose description says so (HRP-1383), or when
+    # a new role takes the step's code bot off it; a code bot on the step
+    # makes it code's without it. ``code_name`` is only the code's name the
+    # screen shows ("Python"); null - the code bot's, if any.
     by_code: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )

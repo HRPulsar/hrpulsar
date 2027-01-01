@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { ALERT_TONE } from "@/lib/badge-tones";
+import { DEFAULT_PASSING_SCORE } from "@/lib/employee-issues";
 import { useCompetenceTree } from "@/hooks/use-competence-tree";
 import { dictionaryItemLabel, skillLevelLabel } from "@/lib/reference-labels";
 import type {
@@ -45,7 +46,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CompetenceTreeSheet } from "./competence-tree-sheet";
 
 const ALL_GRADES_VALUE = "__all__";
-const DEFAULT_PASSING_SCORE = 75;
 
 export interface CriteriaSheetProps {
   open: boolean;

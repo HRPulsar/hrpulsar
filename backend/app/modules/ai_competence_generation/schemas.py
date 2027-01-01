@@ -260,7 +260,6 @@ class SessionRead(BaseModel):
     parent_session_id: uuid.UUID | None
     prompt_version: str
     llm_model: str | None
-    tokens_used: int | None
 
     created_at: datetime
     updated_at: datetime

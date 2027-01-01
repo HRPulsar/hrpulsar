@@ -35,6 +35,18 @@ describe("generationErrorText", () => {
     );
   });
 
+  // HRP-1424: a breakdown and a bot instruction carry the same two codes; the
+  // first is the old one, on rows from before: it did not tell the two apart.
+  it.each([
+    ["no_allowed_processor", "genErrorNoUsableModel"],
+    ["ai_no_allowed_processor", "genErrorNoProcessor"],
+    ["ai_model_unavailable", "genErrorModelUnavailable"],
+  ])("says why the AI settings refused the call: %s", (code, key) => {
+    for (const surface of ["generationFailed", "instructionFailed"]) {
+      expect(generationErrorText(t, code, "en text", surface)).toBe(coverage[key]);
+    }
+  });
+
   it("reads an unknown code as the surface's generic failure", () => {
     expect(generationErrorText(t, "service_error", "TypeError", "instructionFailed")).toBe(
       coverage.instructionFailed,
@@ -54,6 +66,7 @@ describe("generationErrorText", () => {
       "genErrorDemoQuota",
       "genErrorNoProcessor",
       "genErrorModelUnavailable",
+      "genErrorNoUsableModel",
       "genErrorTruncated",
       "genErrorOverload",
       "genErrorInsufficientData",

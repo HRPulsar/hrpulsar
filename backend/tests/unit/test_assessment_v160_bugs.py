@@ -187,7 +187,9 @@ class TestBug6SubmitAnswersFlipsCompletionAndStatus:
         await seed_send_prereqs(db, tenant.id, created["id"])
         await service.change_status(db, tenant.id, created["id"], "sent")
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         await service.record_answer(
@@ -233,7 +235,9 @@ class TestBug6SubmitAnswersFlipsCompletionAndStatus:
         await seed_send_prereqs(db, tenant.id, created["id"])
         await service.change_status(db, tenant.id, created["id"], "sent")
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         # Submit answers for every indicator that belongs to the assessment —

@@ -70,15 +70,17 @@ from app.modules.assessment.schemas import (
     StatusChange,
 )
 from app.modules.assessment.scope import (
+    AssessmentViewer,
     assert_assessee_in_scope,
     assert_assessees_in_scope,
     assessment_group_scope,
     assessment_scope,
+    assessment_viewer,
     cpa_scope,
+    detailed_results_scope,
     pdp_scope,
     pdp_status_scope,
     reads_plans,
-    runs_assessments,
     runs_plans,
 )
 from app.modules.auth.dependencies import get_current_user, require_role
@@ -119,10 +121,11 @@ async def create_assessment(
     data: AssessmentCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     await assert_assessee_in_scope(db, current_user, data.employee_id)
     return await service.create_assessment(
-        db, current_user.tenant_id, current_user.id, data
+        db, current_user.tenant_id, current_user.id, data, viewer=viewer
     )
 
 
@@ -137,22 +140,20 @@ async def list_assessments(
     q: str | None = Query(default=None, max_length=255),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     items, total = await service.list_assessments(
         db,
         current_user.tenant_id,
         employee_id,
         skip,
         limit,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
+        restrict_to_active=not viewer.reads,
         status_codes=status,
         q=q,
+        viewer=viewer,
     )
     return {"items": items, "total": total}
 
@@ -162,19 +163,16 @@ async def get_assessment(
     assessment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     return await service.get_assessment_detail(
         db,
         current_user.tenant_id,
         assessment_id,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
-        hide_results_for_employee=respondent,
+        restrict_to_active=not viewer.reads,
+        viewer=viewer,
     )
 
 
@@ -185,9 +183,10 @@ async def change_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.change_status(
-        db, current_user.tenant_id, assessment_id, data.status_code
+        db, current_user.tenant_id, assessment_id, data.status_code, viewer=viewer
     )
 
 
@@ -198,6 +197,7 @@ async def update_assessment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     # Honour PATCH semantics: only forward fields the client actually sent.
     # `data.ended_at = None` means "clear deadline"; absence means "leave it".
@@ -207,7 +207,7 @@ async def update_assessment(
     if "ended_at" in data.model_fields_set:
         kwargs["ended_at"] = data.ended_at
     return await service.update_assessment(
-        db, current_user.tenant_id, assessment_id, **kwargs
+        db, current_user.tenant_id, assessment_id, **kwargs, viewer=viewer
     )
 
 
@@ -274,9 +274,10 @@ async def set_assessment_criteria(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.set_assessment_criteria(
-        db, current_user.tenant_id, assessment_id, data
+        db, current_user.tenant_id, assessment_id, data, viewer=viewer
     )
 
 
@@ -289,8 +290,11 @@ async def set_group_criteria(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_group_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    return await service.set_group_criteria(db, current_user.tenant_id, group_id, data)
+    return await service.set_group_criteria(
+        db, current_user.tenant_id, group_id, data, viewer=viewer
+    )
 
 
 @router.get(
@@ -362,21 +366,18 @@ async def get_results(
     assessment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     # HRP-112: results inherit the same scope fence as `GET /assessments/{id}`.
     # Without this, a restricted caller can read calibrated scores via the URL.
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     return await service.get_results(
         db,
         current_user.tenant_id,
         assessment_id,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
-        hide_results_for_employee=respondent,
+        restrict_to_active=not viewer.reads,
+        viewer=viewer,
     )
 
 
@@ -388,22 +389,23 @@ async def get_detailed_results(
     assessment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_read_assessments),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
+    _scope: None = Depends(detailed_results_scope),
 ):
     """HRP-154: per-competence/skill-level/indicator breakdown for the
     Results page. Whoever reads the section's list (HRP-826: ``manage``
     on the section, which ``platform_admin`` always reaches, or ``view``
-    for admin, hr and manager - QA 27.10); a respondent gets 403. The
+    for admin, hr and manager - QA 27.10); a respondent gets 403, and
+    so does the assessee of an assessment somebody else started, whatever
+    their role (HRP-1226, ``detailed_results_scope``). The
     employee-id scope from ``get_results`` is reused so a manager
     can't peek at out-of-division assessments via the URL.
     """
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
     return await service.get_detailed_results(
         db,
         current_user.tenant_id,
         assessment_id,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
     )
 
 
@@ -434,9 +436,10 @@ async def start_calibration(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.start_calibration(
-        db, current_user.tenant_id, assessment_id
+        db, current_user.tenant_id, assessment_id, viewer=viewer
     )
 
 
@@ -450,9 +453,10 @@ async def save_calibration(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.save_calibration(
-        db, current_user.tenant_id, assessment_id, data.totals
+        db, current_user.tenant_id, assessment_id, data.totals, viewer=viewer
     )
 
 
@@ -465,9 +469,10 @@ async def cancel_calibration(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.cancel_calibration(
-        db, current_user.tenant_id, assessment_id
+        db, current_user.tenant_id, assessment_id, viewer=viewer
     )
 
 
@@ -526,9 +531,10 @@ async def set_assessment_scale(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.set_assessment_scale(
-        db, current_user.tenant_id, assessment_id, data.scale_id
+        db, current_user.tenant_id, assessment_id, data.scale_id, viewer=viewer
     )
 
 
@@ -539,9 +545,10 @@ async def set_group_scale(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_group_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.set_group_scale(
-        db, current_user.tenant_id, group_id, data.scale_id
+        db, current_user.tenant_id, group_id, data.scale_id, viewer=viewer
     )
 
 
@@ -557,10 +564,11 @@ async def create_mass_assessment(
     data: MassAssessmentCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     await assert_assessees_in_scope(db, current_user, data.employee_ids)
     return await service.create_mass_assessment(
-        db, current_user.tenant_id, current_user.id, data
+        db, current_user.tenant_id, current_user.id, data, viewer=viewer
     )
 
 
@@ -598,23 +606,21 @@ async def list_assessments_grouped(
     status: list[str] | None = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     items, total = await service.list_assessments_grouped(
         db,
         current_user.tenant_id,
         skip,
         limit,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
+        restrict_to_active=not viewer.reads,
         search=search,
         type_codes=type,
         status_codes=status,
         tab=tab,
+        viewer=viewer,
     )
     return {"items": items, "total": total}
 
@@ -624,18 +630,16 @@ async def get_assessment_group(
     group_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     return await service.get_assessment_group(
         db,
         current_user.tenant_id,
         group_id,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
+        restrict_to_active=not viewer.reads,
+        viewer=viewer,
     )
 
 
@@ -647,6 +651,7 @@ async def get_group_analytics(
     group_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     """HRP-528: aggregated analytics for a mass assessment.
 
@@ -664,18 +669,14 @@ async def get_group_analytics(
     employee-only caller. Hence the same ``hide_results_for_employee`` gate as
     on the results route.
     """
-    from app.core.access_scope import get_visible_employee_ids
-
-    visible_ids = await get_visible_employee_ids(db, current_user)
-    respondent = not await runs_assessments(db, current_user)
     return await group_analytics.get_group_analytics(
         db,
         current_user.tenant_id,
         group_id,
-        visible_employee_ids=visible_ids,
+        visible_employee_ids=viewer.visible,
         participant_user_id=current_user.id,
-        restrict_to_active=respondent,
-        hide_results_for_employee=respondent,
+        restrict_to_active=not viewer.reads,
+        hide_results_for_employee=not viewer.reads,
     )
 
 
@@ -689,9 +690,10 @@ async def update_assessment_group(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_group_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.update_assessment_group(
-        db, current_user.tenant_id, group_id, title=data.title
+        db, current_user.tenant_id, group_id, title=data.title, viewer=viewer
     )
 
 
@@ -705,9 +707,10 @@ async def bulk_change_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(assessment_group_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.bulk_change_status(
-        db, current_user.tenant_id, group_id, data.status_code
+        db, current_user.tenant_id, group_id, data.status_code, viewer=viewer
     )
 
 
@@ -774,14 +777,14 @@ async def get_cpa_analytics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_manage_assessments),
     _scope: None = Depends(cpa_scope),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
-    from app.core.access_scope import get_visible_employee_ids
-
     return await service.get_cpa_analytics(
         db,
         current_user.tenant_id,
         cpa_id,
-        await get_visible_employee_ids(db, current_user),
+        visible_employee_ids=viewer.visible,
+        viewer=viewer,
     )
 
 
@@ -918,6 +921,7 @@ async def _own_pdps(db: AsyncSession, current_user: User, tab: PDPTab) -> list[d
         db,
         current_user.tenant_id,
         own.id,
+        visible_employee_ids=None,
         hide_drafts=True,
         statuses=_PDP_TODO_STATUSES if tab == "todo" else None,
     )

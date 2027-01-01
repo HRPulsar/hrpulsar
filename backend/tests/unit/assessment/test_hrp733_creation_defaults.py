@@ -139,7 +139,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["criteria_type"] == "current_positions"
         assert detail["competence_ids"] == [competence.id]
         assert detail["scale_id"] == default_scale.id
@@ -169,7 +171,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["criteria_type"] is None
         assert detail["competence_ids"] == []
         # The scale is independent of the position, so it is still filled.
@@ -204,7 +208,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["criteria_type"] is None
         assert detail["competence_ids"] == []
 
@@ -222,7 +228,9 @@ class TestHRP733CreationDefaults:
             AssessmentCreate(employee_id=employee.id, type_code="self"),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["criteria_type"] is None
         assert detail["scale_id"] is None
 
@@ -247,7 +255,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["scale_id"] == tenant_scale.id
 
     async def test_snapshot_scales_are_never_offered(
@@ -275,7 +285,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["scale_id"] == global_scale.id
 
     async def test_an_explicit_scale_is_not_overwritten(
@@ -299,7 +311,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["scale_id"] == chosen.id
 
     async def test_explicit_specialization_and_grade_are_kept(
@@ -330,7 +344,9 @@ class TestHRP733CreationDefaults:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["specialization_id"] == spec.id
         assert detail["grade_id"] == grade.id
         assert detail["criteria_type"] is None

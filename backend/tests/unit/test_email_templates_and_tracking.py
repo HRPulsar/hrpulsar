@@ -6,7 +6,7 @@ import hmac
 import json
 import time
 from datetime import UTC, datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from app.config import settings
@@ -241,6 +241,25 @@ class TestSendEmailReturnTuple:
             mock_settings.smtp_host = ""
             result = send_email("test@test.com", "Test", "<p>test</p>")
         assert result == (False, None)
+
+    @pytest.mark.parametrize("sender", ["_send_via_smtp", "_send_via_resend"])
+    def test_the_log_names_the_address_and_the_id_not_the_subject(
+        self, sender, caplog, monkeypatch
+    ):
+        """HRP-1422: a subject carries candidate names, and the erasure of a
+        candidate does not reach the application log."""
+        import resend
+        from app.core import email
+
+        monkeypatch.setattr(email.smtplib, "SMTP", MagicMock())
+        monkeypatch.setattr(resend.Emails, "send", lambda _params: {"id": "m-1"})
+        with caplog.at_level("INFO", logger=email.__name__):
+            ok, message_id = getattr(email, sender)(
+                "to@test.com", "Transcript ready: Grace Hopper", "<p>x</p>"
+            )
+        assert ok
+        assert "to@test.com" in caplog.text and message_id in caplog.text
+        assert "Grace" not in caplog.text
 
     def test_subject_header_injection_is_stripped_for_every_sender(self):
         """One guard at the choke point: ~40 renderers and the DB-template

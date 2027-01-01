@@ -642,7 +642,7 @@ async def test_transcription_stores_turns_not_fragments(db, tenant, user, monkey
     from app.config import settings as app_settings
     from app.modules.recruitment import media_prep
     from app.modules.recruitment import transcription_service as ts
-    from app.modules.recruitment.models import InterviewSegment
+    from app.modules.recruitment.models import Interview, InterviewSegment
     from app.modules.recruitment.tasks import transcribe_interview_task
     from sqlalchemy import select
 
@@ -681,12 +681,25 @@ async def test_transcription_stores_turns_not_fragments(db, tenant, user, monkey
     )
     monkeypatch.setattr(dc, "resolve_provider_sync", lambda db, tenant_id: fake)
     dc._breakers.clear()
+    notices: list[dict] = []
+    monkeypatch.setattr(
+        "app.modules.recruitment.notifications.notify_sync",
+        lambda _db, **kwargs: notices.append(kwargs),
+    )
 
     result = await asyncio.to_thread(
         transcribe_interview_task.run, str(pair["interview_id"]), str(tenant.id)
     )
 
     assert result["status"] == "completed"
+    # HRP-1422: the notice names the candidate, not "Transcript ready: None".
+    (notice,) = notices
+    interview = await db.get(Interview, pair["interview_id"])
+    assert notice["event"] == "recruitment.interview.transcript_ready"
+    assert (
+        notice["context"]["candidate_name"]
+        == interview.candidate_vacancy.candidate.full_name
+    )
     # The role pass read 12 sentences, not 19 fragments.
     ((state, questions),) = fake.calls
     assert len(state["turns"]) == len(questions) == 12

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Paperclip, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { api, errorText } from "@/lib/api";
 import { toast } from "sonner";
 
 type Attachment = {
@@ -16,25 +16,23 @@ type Attachment = {
 };
 
 const MAX_FILES = 10;
-const MAX_BYTES = 25 * 1024 * 1024;
-
-// Mirrors the backend allowlist (HRP-135). Anything outside surfaces as
-// 415 from the API — the UI also blocks the picker upfront.
+// ALLOWED_UPLOAD_MIMES of the backend (HRP-1425), kept equal to it by
+// test_front_back_constants_parity. The size limit is a setting of the
+// deployment, so only the API checks it, and its refusal names the limit.
 const MIME_ALLOW = [
   "application/pdf",
+  "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-powerpoint",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.ms-excel",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "text/plain",
-  "text/markdown",
   "text/csv",
-  "application/json",
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
-  "application/zip",
-  "application/epub+zip",
 ];
 
 function formatSize(bytes: number | null): string {
@@ -104,10 +102,6 @@ export function VacancyAttachments({ vacancyId, canEdit }: Props) {
     }
     setBusy(true);
     for (const f of accepted) {
-      if (f.size > MAX_BYTES) {
-        toast.error(t("attachmentsFileTooLarge", { name: f.name }));
-        continue;
-      }
       if (f.type && !MIME_ALLOW.includes(f.type)) {
         toast.error(
           t("attachmentsUnsupportedType", { name: f.name, type: f.type }),
@@ -120,9 +114,10 @@ export function VacancyAttachments({ vacancyId, canEdit }: Props) {
           f,
         );
       } catch (err) {
+        const reason = errorText(err, "");
         toast.error(
-          err instanceof Error
-            ? `${f.name}: ${err.message}`
+          reason
+            ? `${f.name}: ${reason}`
             : t("attachmentsUploadFailed", { name: f.name }),
         );
       }
@@ -160,7 +155,6 @@ export function VacancyAttachments({ vacancyId, canEdit }: Props) {
             {t("attachmentsCounter", {
               count: items.length,
               max: MAX_FILES,
-              size: formatSize(MAX_BYTES),
             })}
           </span>
         </div>

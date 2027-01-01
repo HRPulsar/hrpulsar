@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeAgent, makeStep } from "./coverage-step-factory";
 import type { Coverage, CoverageStep, StepSkill } from "@/lib/api/work";
 
 const getCoverage = vi.fn();
@@ -36,35 +37,22 @@ const SKILL: StepSkill = {
   status: "ready",
   skill_name: "check-invoice",
   content: "# Check",
+  in_library: false,
   error_code: null,
   error_message: null,
   generated_at: "2026-11-17T00:00:00Z",
 };
 
-const STEP: CoverageStep = {
+const STEP: CoverageStep = makeStep({
   step_id: "s-1",
-  position: 1,
   title: "Check the invoice",
-  state: "accepted",
-  codes: ["P1"],
-  required_codes: ["P1"],
-  in_scope: true,
   mode: "automatable",
-  quality: "strong",
-  verdict: "agent",
-  agent: { pack_id: "p-1", pack_code: "extraction", agent_id: null, agent_name: null },
-  human: null,
-  human_backup: false,
-  executors: [],
-  accountable: null,
-  needs_accountable: false,
-  gap_label: null,
-  hours_per_year: null,
-  hire_need: null,
+  lane: "ai",
+  hours_lane: "ai",
+  ai_step: true,
+  agent: makeAgent({ pack_id: "p-1", pack_code: "extraction" }),
   skill_status: "generating",
-  tentative: false,
-  review_human_share: null,
-};
+});
 
 const COVERAGE: Coverage = {
   container_id: "c-1",
@@ -81,12 +69,14 @@ const COVERAGE: Coverage = {
     to_review_after: 0,
     freed: 0,
     automated: 0,
+    fact_30d: null,
   },
   quality: { no: 0, draft: 0, strong: 1, better_than_human: 0 },
   hourly_rate: null,
   hourly_rate_currency: null,
   money: null,
   review_human_share_default: 50,
+  bots: [],
   steps: [STEP],
 };
 

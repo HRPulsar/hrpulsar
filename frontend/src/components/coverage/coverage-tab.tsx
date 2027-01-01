@@ -6,7 +6,7 @@
 // step panel, which holds every action on a step; the dialogs it opens -
 // assign, hire, bot instruction, hours, match grounds - live here.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
@@ -15,19 +15,21 @@ import { useCapabilityLabel } from "@/components/coverage/capability-label";
 import { HireFromStepDialog } from "@/components/coverage/hire-from-step-dialog";
 import { HoursEditor } from "@/components/coverage/hours-editor";
 import { MatchGroundsDrawer } from "@/components/coverage/match-grounds-drawer";
+import { useProcess } from "@/components/coverage/process-context";
 import { ProcessMap } from "@/components/coverage/process-map";
-import { type TodoContext, suggestionOf } from "@/components/coverage/process-lanes";
+import { suggestionOf } from "@/components/coverage/process-lanes";
 import { ProcessTable } from "@/components/coverage/process-table";
 import { SkillDialog } from "@/components/coverage/skill-dialog";
 import { StepPanel } from "@/components/coverage/step-panel";
 import { type SkillWatch, useFollowSkills } from "@/components/coverage/use-skill-watch";
+import { useAuth } from "@/context/auth-context";
+import { usePermissions } from "@/hooks/use-permissions";
 import {
   type AgentPack,
   type Coverage,
   type CoverageHuman,
   type CoverageStep,
   type Primitive,
-  type StepPatch,
   type TodoKey,
   type WorkStep,
   workApi,
@@ -35,21 +37,36 @@ import {
 
 const MAPPING_POLL_MS = 10_000;
 const MAPPING_POLL_LIMIT = 30;
+const SECTION_ASKS = 3;
 
 /** The coverage of a process and its reload, with the polls that keep it
  * fresh: the competence mapping in a worker, and the bot instructions
- * being written (HRP-1192). */
-export function useCoverage(containerId: string, skillWatch?: SkillWatch) {
+ * being written (HRP-1192). `onRead` hears of every reading that reached the
+ * page (`StepChanges.rowsRead`). */
+export function useCoverage(containerId: string, skillWatch?: SkillWatch, onRead?: () => void) {
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [failed, setFailed] = useState(false);
-  const load = useCallback(async () => {
+  // HRP-1417: a poll sent before a save answers with the rows from before it.
+  // Past the save's own reading (`load`), which is on its way, such an answer
+  // is dropped: a button waiting for its step's new row must not take it for
+  // that one and offer the paid change again.
+  const loads = useRef(0);
+  const read = useCallback(async () => {
+    const at = loads.current;
     try {
-      setCoverage(await workApi.getCoverage(containerId));
+      const next = await workApi.getCoverage(containerId);
+      if (at !== loads.current) return;
+      setCoverage(next);
       setFailed(false);
+      onRead?.();
     } catch {
-      setFailed(true);
+      if (at === loads.current) setFailed(true);
     }
-  }, [containerId]);
+  }, [containerId, onRead]);
+  const load = useCallback(() => {
+    loads.current += 1;
+    return read();
+  }, [read]);
 
   useEffect(() => {
     // The state writes happen after the await, not in the effect body.
@@ -57,7 +74,27 @@ export function useCoverage(containerId: string, skillWatch?: SkillWatch) {
     void load();
   }, [load]);
 
-  useFollowSkills(skillWatch, coverage?.steps, load);
+  useFollowSkills(skillWatch, coverage?.steps, read);
+
+  // HRP-1363: `/auth/me` opens Bot skills with the first skill the reader may
+  // open, and that one may have just been made here. A step names no skill to
+  // a reader the matrix closes the section to, and one answer is enough. An
+  // account that could not be read is asked for again with the next reading
+  // of the coverage, `SECTION_ASKS` times in all.
+  const { refresh } = useAuth();
+  const { canViewSection } = usePermissions();
+  const sectionAsks = useRef({ left: SECTION_ASKS, waiting: false });
+  const sectionMissing =
+    !!coverage?.steps.some((s) => s.bot_skill_id) && !canViewSection("bot-skills");
+  useEffect(() => {
+    const asks = sectionAsks.current;
+    if (!sectionMissing || asks.waiting || asks.left === 0) return;
+    asks.waiting = true;
+    void refresh().then((answered) => {
+      asks.waiting = false;
+      asks.left = answered ? 0 : asks.left - 1;
+    });
+  }, [coverage, sectionMissing, refresh]);
 
   // Bounded: once the budget is spent the screen no longer refreshes on its
   // own, so the banner that promises it goes.
@@ -73,13 +110,13 @@ export function useCoverage(containerId: string, skillWatch?: SkillWatch) {
         setPollExhausted(true);
         return;
       }
-      void load();
+      void read();
     }, MAPPING_POLL_MS);
     return () => {
       window.clearInterval(timer);
       setPollExhausted(false);
     };
-  }, [mappingPending, load]);
+  }, [mappingPending, read]);
 
   return { coverage, failed, load, refining: mappingPending && !pollExhausted };
 }
@@ -124,49 +161,37 @@ export function escClosesPanel(e: KeyboardEvent): boolean {
 
 interface ProcessViewProps {
   view: "map" | "table";
-  containerId: string;
   coverage: Coverage;
-  ctx: TodoContext;
   steps: WorkStep[];
   primitives: Primitive[];
-  canEdit: boolean;
-  canOpenHireNeed: boolean;
-  canRegisterAgent: boolean;
   focus: TodoKey | null;
   openItems: number;
   selected: string | null;
   onSelect: (stepId: string | null) => void;
-  onStepsChanged: (updater: (prev: WorkStep[]) => WorkStep[]) => void;
-  onReload: () => void;
   /** The hours editor for every step, opened from the hours card. */
   hoursOpen: boolean;
   onHoursOpen: (open: boolean) => void;
-  /** HRP-1286: the process is archived - the table's next actions are off. */
-  archived?: boolean;
+  /** HRP-1417: said over the view - in the open panel, which holds the
+   * controls it is about and covers the view on a phone. */
+  notice?: ReactNode;
 }
 
 export function ProcessView({
   view,
-  containerId,
   coverage,
-  ctx,
   steps,
   primitives,
-  canEdit,
-  canOpenHireNeed,
-  canRegisterAgent,
   focus,
   openItems,
   selected,
   onSelect,
-  onStepsChanged,
-  onReload,
   hoursOpen,
   onHoursOpen,
-  archived = false,
+  notice,
 }: ProcessViewProps) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
+  const { containerId, reload } = useProcess();
   const capabilityLabel = useCapabilityLabel(primitives);
   const [skillStep, setSkillStep] = useState<CoverageStep | null>(null);
   const [hireStep, setHireStep] = useState<CoverageStep | null>(null);
@@ -194,27 +219,6 @@ export function ProcessView({
         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false,
       );
   }, [focus, view]);
-
-  const saved = useCallback(
-    (step: WorkStep) => {
-      onStepsChanged((prev) => prev.map((s) => (s.id === step.id ? step : s)));
-      onReload();
-    },
-    [onStepsChanged, onReload],
-  );
-  // Resolves whether the change landed: a lane move waits for it (HRP-1287).
-  const override = useCallback(
-    async (stepId: string, patch: StepPatch) => {
-      try {
-        saved(await workApi.updateStep(stepId, patch));
-        return true;
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("saveFailed"));
-        return false;
-      }
-    },
-    [saved, t],
-  );
 
   const row = coverage.steps.find((s) => s.step_id === selected) ?? null;
   // Closing gives the keyboard back to the step it came from.
@@ -265,14 +269,11 @@ export function ProcessView({
       key={row.step_id}
       row={row}
       notes={steps.find((s) => s.id === row.step_id)?.notes}
-      ctx={ctx}
-      canEdit={canEdit}
-      archived={archived}
-      canOpenHireNeed={canOpenHireNeed}
-      canRegisterAgent={canRegisterAgent}
       capabilityLabel={capabilityLabel}
       packs={packs}
       bots={coverage.bots}
+      steps={coverage.steps}
+      stored={steps}
       onLoadPacks={loadPacks}
       onClose={close}
       onSkill={() => setSkillStep(row)}
@@ -280,34 +281,22 @@ export function ProcessView({
       onAssign={(field) => setAssign({ row, field })}
       onGrounds={(people, count) => setGroundsOf({ people, count })}
       onEditHours={() => setHoursStep(row.step_id)}
-      onOverride={(patch) => override(row.step_id, patch)}
-      onSaved={saved}
-      onChanged={onReload}
     />
   );
 
   return (
     <div ref={viewRef}>
+      {!panel && notice}
       {view === "map" ? (
-        <ProcessMap
-          coverage={coverage}
-          ctx={ctx}
-          focus={focus}
-          selected={selected}
-          onSelect={toggle}
-          canEdit={canEdit}
-          onOverride={override}
-        />
+        <ProcessMap coverage={coverage} focus={focus} selected={selected} onSelect={toggle} />
       ) : (
         <ProcessTable
           coverage={coverage}
-          ctx={ctx}
           focus={focus}
           selected={selected}
           openItems={openItems}
           onSelect={toggle}
           onOpen={onSelect}
-          archived={archived}
         />
       )}
       {/* HRP-1294: over the view at every width, the view keeps its width and
@@ -320,6 +309,7 @@ export function ProcessView({
           aria-label={t("panelAria", { title: row.title })}
           className="fixed inset-y-0 right-0 z-40 w-full overflow-y-auto border-l bg-card shadow-xl sm:w-[440px]"
         >
+          {notice}
           {panel}
         </aside>
       )}
@@ -332,14 +322,6 @@ export function ProcessView({
           onClose={() => {
             setHoursStep(null);
             onHoursOpen(false);
-          }}
-          onSaved={(updated, keepOpen) => {
-            onStepsChanged((prev) => prev.map((s) => updated.get(s.id) ?? s));
-            if (!keepOpen) {
-              setHoursStep(null);
-              onHoursOpen(false);
-            }
-            onReload();
           }}
         />
       )}
@@ -354,13 +336,12 @@ export function ProcessView({
           currentIds={currentAssignees(steps.find((s) => s.id === assign.row.step_id), assign.field)}
           suggestedIds={
             assign.field === "executor_employee_ids" && !assign.row.executors.length
-              ? (assign.row.candidates?.length ? assign.row.candidates : [suggestionOf(assign.row)])
+              ? (assign.row.candidates.length ? assign.row.candidates : [suggestionOf(assign.row)])
                   .filter((p): p is CoverageHuman => !!p)
                   .map((p) => p.employee_id)
               : undefined
           }
           onClose={() => setAssign(null)}
-          onSaved={saved}
         />
       )}
 
@@ -378,7 +359,7 @@ export function ProcessView({
           containerId={containerId}
           step={{ id: hireStep.step_id, title: hireStep.title }}
           onClose={() => setHireStep(null)}
-          onCreated={onReload}
+          onCreated={reload}
         />
       )}
 
@@ -388,9 +369,7 @@ export function ProcessView({
           // each step gets its own instance.
           key={skillStep.step_id}
           step={skillStep}
-          canEdit={canEdit}
           onClose={() => setSkillStep(null)}
-          onChanged={onReload}
         />
       )}
     </div>

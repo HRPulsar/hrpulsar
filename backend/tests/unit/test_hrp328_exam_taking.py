@@ -254,7 +254,11 @@ class TestReview:
         )
 
         review = await service.get_exam_review(
-            db, tenant.id, exam["id"], acting_employee_id=employee.id
+            db,
+            tenant.id,
+            exam["id"],
+            acting_employee_id=employee.id,
+            visible_employee_ids=None,
         )
         rq = review["questions"][0]
         assert any(o["is_correct"] for o in rq["options"])
@@ -268,7 +272,11 @@ class TestReview:
         _, exam, _ = await _sent_exam(db, tenant, user, employee)
         with pytest.raises(HTTPException) as exc:
             await service.get_exam_review(
-                db, tenant.id, exam["id"], acting_employee_id=employee.id
+                db,
+                tenant.id,
+                exam["id"],
+                acting_employee_id=employee.id,
+                visible_employee_ids=None,
             )
         assert exc.value.status_code == 409
 

@@ -148,7 +148,7 @@ class TestPDPCrud:
         await service.create_pdp(
             db, tenant.id, user.id, PDPCreate(title="Plan", employee_id=employee.id)
         )
-        pdps = await service.list_pdps(db, tenant.id)
+        pdps = await service.list_pdps(db, tenant.id, visible_employee_ids=None)
         assert len(pdps) >= 1
 
     async def test_list_pdps_filter_by_employee(
@@ -157,7 +157,9 @@ class TestPDPCrud:
         await service.create_pdp(
             db, tenant.id, user.id, PDPCreate(title="Plan", employee_id=employee.id)
         )
-        pdps = await service.list_pdps(db, tenant.id, employee_id=employee.id)
+        pdps = await service.list_pdps(
+            db, tenant.id, employee_id=employee.id, visible_employee_ids=None
+        )
         assert all(p["employee_id"] == employee.id for p in pdps)
 
     async def test_get_pdp_detail(self, db: AsyncSession, tenant, user, employee):
@@ -758,7 +760,9 @@ class TestPDPListVisibility:
             db, tenant.id, user.id, PDPCreate(title="Draft 1", employee_id=employee.id)
         )
         # hide_drafts=False simulates the router's branch for admin roles.
-        pdps = await service.list_pdps(db, tenant.id, hide_drafts=False)
+        pdps = await service.list_pdps(
+            db, tenant.id, hide_drafts=False, visible_employee_ids=None
+        )
         statuses = [p["status"] for p in pdps]
         assert "draft" in statuses
 
@@ -775,7 +779,9 @@ class TestPDPListVisibility:
         await service.change_pdp_status(db, tenant.id, sendable["id"], "sent")
 
         # hide_drafts=True simulates a non-admin caller.
-        pdps = await service.list_pdps(db, tenant.id, hide_drafts=True)
+        pdps = await service.list_pdps(
+            db, tenant.id, hide_drafts=True, visible_employee_ids=None
+        )
         ids = {p["id"] for p in pdps}
         assert sendable["id"] in ids
         assert draft["id"] not in ids

@@ -9,15 +9,9 @@ import { EmployeeSummaryLine } from "@/components/employee/employee-summary-line
 import { RequireSection } from "@/components/require-section";
 import { usePermissions } from "@/hooks/use-permissions";
 import { ApiError, api } from "@/lib/api";
-import { dictionaryItemLabel } from "@/lib/reference-labels";
 import type {
-  DictionaryItem,
-  Division,
-  Employee,
-  EmployeeList,
   ExamResult,
   MassExamDetail,
-  PositionList,
 } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +20,7 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { PeopleSelectList } from "@/components/people-select-list";
+import { EmployeeMultiPicker } from "@/components/employee-multi-picker";
 import {
   Card,
   CardContent,
@@ -120,7 +114,6 @@ export default function ExamDetailGuarded() {
 function ExamDetailPage() {
   const t = useTranslations("exams");
   const tc = useTranslations("common");
-  const tRef = useTranslations("reference");
   const { id } = useParams<{ id: string }>();
   // Below `manage` the page reads (QA 26.10): every edit asks for it.
   const manage = usePermissions().canManageSection("exams");
@@ -157,21 +150,7 @@ function ExamDetailPage() {
 
   // Assign employees
   const [assignOpen, setAssignOpen] = useState(false);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [employeesLoading, setEmployeesLoading] = useState(false);
-  const [employeeFilter, setEmployeeFilter] = useState("");
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
-  // HRP-225 REDO: division / position / specialization filters + select-all,
-  // mirroring the Mass assessment "Select employees" step.
-  const [divisions, setDivisions] = useState<Division[]>([]);
-  const [positions, setPositions] = useState<{ id: string; title: string }[]>([]);
-  const [specializations, setSpecializations] = useState<DictionaryItem[]>([]);
-  const [filterDivision, setFilterDivision] = useState("");
-  const [filterPosition, setFilterPosition] = useState("");
-  const [filterSpecialization, setFilterSpecialization] = useState("");
-  const selectedFilterSpec = filterSpecialization
-    ? specializations.find((s) => s.id === filterSpecialization)
-    : undefined;
 
   // Deadline edit
   const [deadlineOpen, setDeadlineOpen] = useState(false);
@@ -385,125 +364,12 @@ function ExamDetailPage() {
   function openAssignDialog() {
     setAssignOpen(true);
     setSelectedEmployeeIds(new Set());
-    setEmployeeFilter("");
-    setFilterDivision("");
-    setFilterPosition("");
-    setFilterSpecialization("");
-    if (
-      divisions.length === 0 &&
-      positions.length === 0 &&
-      specializations.length === 0
-    ) {
-      void Promise.all([
-        api.get<Division[]>("/divisions").catch(() => []),
-        api
-          .get<PositionList>("/positions?limit=500&is_active=true")
-          .then((r) => r.items.map((p) => ({ id: p.id, title: p.title })))
-          .catch(() => []),
-        api.get<DictionaryItem[]>("/dictionaries/specialization").catch(() => []),
-      ]).then(([divs, pos, specs]) => {
-        setDivisions(divs);
-        setPositions(pos);
-        setSpecializations(specs);
-      });
-    }
   }
-
-  // Monotonic sequence: filter changes can race, only the latest response
-  // may land — a stale list under fresh filters would feed select-all the
-  // wrong cohort.
-  const assignReqSeq = useRef(0);
-
-  const loadAssignEmployees = useCallback(async () => {
-    const seq = ++assignReqSeq.current;
-    setEmployeesLoading(true);
-    try {
-      const params = new URLSearchParams();
-      params.set("status", "active");
-      params.set("limit", "500");
-      if (filterDivision) params.set("division_id", filterDivision);
-      if (filterPosition) params.set("position_id", filterPosition);
-      if (filterSpecialization)
-        params.set("specialization_id", filterSpecialization);
-      const data = await api.get<EmployeeList>(`/employees?${params}`);
-      if (seq !== assignReqSeq.current) return;
-      setEmployees(data.items);
-    } catch (err) {
-      if (seq !== assignReqSeq.current) return;
-      toast.error(
-        err instanceof Error ? err.message : t("errorLoadEmployees"),
-      );
-    } finally {
-      if (seq === assignReqSeq.current) setEmployeesLoading(false);
-    }
-  }, [filterDivision, filterPosition, filterSpecialization, t]);
-
-  useEffect(() => {
-    if (assignOpen) void loadAssignEmployees();
-  }, [assignOpen, loadAssignEmployees]);
-
-  function toggleEmployee(empId: string) {
-    setSelectedEmployeeIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(empId)) next.delete(empId);
-      else next.add(empId);
-      return next;
-    });
-  }
-
-  const filteredEmployees = useMemo(() => {
-    const q = employeeFilter.trim().toLowerCase();
-    if (!q) return employees;
-    return employees.filter((e) =>
-      [e.user_name, e.user_email, e.division_name, e.position_title]
-        .filter(Boolean)
-        .some((v) => (v ?? "").toLowerCase().includes(q)),
-    );
-  }, [employees, employeeFilter]);
 
   const alreadyAssigned = useMemo(
     () => new Set(results.map((r) => r.employee_id)),
     [results],
   );
-
-  // HRP-225 REDO: select-all covers what the user currently sees (server
-  // filters + text search) minus rows that are already assigned.
-  const selectableEmployees = useMemo(
-    () => filteredEmployees.filter((e) => !alreadyAssigned.has(e.id)),
-    [filteredEmployees, alreadyAssigned],
-  );
-
-  const allSelectableSelected =
-    selectableEmployees.length > 0 &&
-    selectableEmployees.every((e) => selectedEmployeeIds.has(e.id));
-
-  function toggleAllSelectable() {
-    setSelectedEmployeeIds((prev) => {
-      const next = new Set(prev);
-      if (allSelectableSelected) {
-        selectableEmployees.forEach((e) => next.delete(e.id));
-      } else {
-        selectableEmployees.forEach((e) => next.add(e.id));
-      }
-      return next;
-    });
-  }
-
-  // Flatten division tree for the filter dropdown
-  const flatDivisions = useMemo(() => {
-    function flatten(
-      divs: Division[],
-      depth = 0,
-    ): { id: string; name: string; depth: number }[] {
-      const out: { id: string; name: string; depth: number }[] = [];
-      for (const d of divs) {
-        out.push({ id: d.id, name: d.name, depth });
-        if (d.children?.length) out.push(...flatten(d.children, depth + 1));
-      }
-      return out;
-    }
-    return flatten(divisions);
-  }, [divisions]);
 
   async function assignEmployees() {
     const ids = Array.from(selectedEmployeeIds);
@@ -517,7 +383,6 @@ function ExamDetailPage() {
       toast.success(t("toastEmployeesAssigned"));
       setAssignOpen(false);
       setSelectedEmployeeIds(new Set());
-      setEmployeeFilter("");
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errorFailed"));
@@ -1392,97 +1257,13 @@ function ExamDetailPage() {
           <DialogHeader>
             <DialogTitle>{t("selectEmployeesTitle")}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              placeholder={t("employeeSearchPlaceholder")}
-              value={employeeFilter}
-              onChange={(e) => setEmployeeFilter(e.target.value)}
-            />
-            {/* HRP-225 REDO: division / position / specialization filters */}
-            <div className="grid grid-cols-3 gap-2">
-              <Select value={filterDivision} onValueChange={setFilterDivision}>
-                <SelectTrigger className="w-full" data-testid="exam-assign-select-division">
-                  <SelectValue placeholder={t("filterDivision")}>
-                    {filterDivision
-                      ? flatDivisions.find((d) => d.id === filterDivision)?.name
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allDivisions")}</SelectItem>
-                  {flatDivisions.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {"  ".repeat(d.depth)}{d.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select value={filterPosition} onValueChange={setFilterPosition}>
-                <SelectTrigger className="w-full" data-testid="exam-assign-select-position">
-                  <SelectValue placeholder={t("filterPosition")}>
-                    {filterPosition
-                      ? positions.find((p) => p.id === filterPosition)?.title
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allPositions")}</SelectItem>
-                  {positions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={filterSpecialization}
-                onValueChange={setFilterSpecialization}
-              >
-                <SelectTrigger className="w-full" data-testid="exam-assign-select-specialization">
-                  <SelectValue placeholder={t("filterSpecialization")}>
-                    {selectedFilterSpec
-                      ? dictionaryItemLabel(tRef, selectedFilterSpec)
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allSpecializations")}</SelectItem>
-                  {specializations.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {dictionaryItemLabel(tRef, s)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <PeopleSelectList
-              rows={filteredEmployees.map((emp) => ({
-                id: emp.id,
-                name: emp.user_name ?? emp.user_email ?? emp.id.slice(0, 8),
-                subtitle: [emp.position_title, emp.division_name]
-                  .filter(Boolean)
-                  .join(" · "),
-                disabled: alreadyAssigned.has(emp.id),
-                disabledNote: t("alreadyAssigned"),
-              }))}
-              isSelected={(empId) => selectedEmployeeIds.has(empId)}
-              onToggle={toggleEmployee}
-              loading={employeesLoading}
-              loadingLabel={tc("loading")}
-              emptyLabel={t("noEmployeesMatch")}
-              selectAll={{
-                label: t("selectAll", { count: selectableEmployees.length }),
-                checked: allSelectableSelected,
-                disabled:
-                  employeesLoading || selectableEmployees.length === 0,
-                onToggle: toggleAllSelectable,
-                testId: "exam-assign-checkbox-select-all",
-              }}
-            />
-            <p className="text-xs text-muted-foreground">
-              {t("selectedCount", { count: selectedEmployeeIds.size })}
-            </p>
-          </div>
+          <EmployeeMultiPicker
+            value={selectedEmployeeIds}
+            onChange={setSelectedEmployeeIds}
+            disabledIds={alreadyAssigned}
+            disabledNote={t("alreadyAssigned")}
+            testIdPrefix="exam-assign"
+          />
           <DialogFooter>
             <Button variant="outline" onClick={() => setAssignOpen(false)} disabled={saving}>{tc("cancel")}</Button>
             <Button onClick={assignEmployees} disabled={saving || selectedEmployeeIds.size === 0}>

@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeAgent, makeStep } from "./coverage-step-factory";
 import type { Lane } from "@/components/coverage/process-lanes";
 import type { Coverage, CoverageFact, CoverageRuns, CoverageStep } from "@/lib/api/work";
 
@@ -32,13 +33,15 @@ const { useStepSecondLine } = await import("@/components/coverage/step-meta");
 const { ProcessMap } = await import("@/components/coverage/process-map");
 const { ProcessTable } = await import("@/components/coverage/process-table");
 const { ProcessHours } = await import("@/components/coverage/process-hours");
+const { hasUnsavedChanges } = await import("@/hooks/use-unsaved-changes-guard");
 const { RunReports } = await import("@/components/coverage/run-reports");
+const { InProcess } = await import("./coverage-process-harness");
 
 const DAY = 86_400_000;
 // Not secrets: what the backend would hand out once.
 const FAKE_KEY = ["hrpr", "fake"].join("_");
 const NEW_KEY = ["hrpr", "new"].join("_");
-const ANNA = { employee_id: "e-anna", name: "Anna", position: null };
+const ANNA = { employee_id: "e-anna", name: "Anna", position: null, status: "active" };
 
 function runs(over: Partial<CoverageRuns> = {}): CoverageRuns {
   return {
@@ -53,33 +56,17 @@ function runs(over: Partial<CoverageRuns> = {}): CoverageRuns {
 }
 
 function step(over: Partial<CoverageStep> = {}): CoverageStep {
-  return {
-    step_id: "s1",
-    position: 1,
+  return makeStep({
     title: "Draft the reply",
-    state: "accepted",
     codes: ["P1", "P5"],
     required_codes: ["P1", "P5"],
-    in_scope: true,
-    mode: "draft_then_review",
-    quality: "strong",
-    verdict: "agent",
-    agent: { pack_id: "p-drafting", pack_code: "drafting", agent_id: "a-claude", agent_name: "Claude", reporting: true },
-    human: null,
-    human_backup: false,
-    executors: [],
+    agent: makeAgent({ pack_id: "p-drafting", pack_code: "drafting", agent_id: "a-claude", agent_name: "Claude", reporting: true }),
     accountable: ANNA,
-    needs_accountable: false,
-    gap_label: null,
     hours_per_year: 365,
-    hire_need: null,
     skill_status: "ready",
-    tentative: false,
     review_human_share: 50,
-    todo: null,
     runs: runs(),
-    ...over,
-  };
+  }, over);
 }
 
 let container: HTMLDivElement;
@@ -135,7 +122,9 @@ describe("the card's second line", () => {
     expect(await secondLine(step({ runs: null }), "review")).toEqual(["Checks: Anna"]);
     expect(await secondLine(step({ runs: runs({ count_30d: 0 }) }), "review")).toEqual(["Checks: Anna"]);
     // A step people do is not its bot's to run: who answers, no runs.
-    expect(await secondLine(step({ mode: "blocked_judgment" }), "people")).toEqual(["Answers: Anna"]);
+    expect(await secondLine(step({ mode: "blocked_judgment", lane: "people", hours_lane: "people", ai_step: false }), "people")).toEqual([
+      "Answers: Anna",
+    ]);
   });
 
   it("says the bot went silent instead of its count", async () => {
@@ -151,19 +140,23 @@ describe("the card's second line", () => {
     mapping_pending: false,
     candidate_step_ids: [],
     shares: null,
-    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0 },
+    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0, fact_30d: null },
     quality: { no: 0, draft: 0, strong: 0, better_than_human: 0 },
     hourly_rate: null,
     hourly_rate_currency: null,
     money: null,
     review_human_share_default: 50,
+    bots: [],
     steps: [step(), step({ step_id: "s2", position: 2, runs: runs({ silent: true }) })],
   };
-  const CTX = { botsRequired: true };
   const second = (id: string) => byId(`coverage-step-second-${id}`)!;
 
   it("marks a silent bot on the map's card with an orange dot", async () => {
-    await render(<ProcessMap coverage={COVERAGE} ctx={CTX} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={COVERAGE} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
 
     expect(second("s1").textContent).toBe("Checks: Anna · 12 runs in 30 days");
     expect(second("s1").dataset.silent).toBeUndefined();
@@ -175,7 +168,9 @@ describe("the card's second line", () => {
 
   it("shows the runs in the table's row, which leaves the checker to its column", async () => {
     await render(
-      <ProcessTable coverage={COVERAGE} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />,
+      <InProcess>
+        <ProcessTable coverage={COVERAGE} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
     );
 
     expect(second("s1").textContent).toBe("12 runs in 30 days");
@@ -185,7 +180,7 @@ describe("the card's second line", () => {
 
 describe("the hours card", () => {
   const FACT: CoverageFact = { freed: 41.6, plan_freed: 60.2, steps_reporting: 2, ai_steps: 3 };
-  const coverage = (fact: CoverageFact | null | undefined): Coverage => ({
+  const coverage = (fact: CoverageFact | null): Coverage => ({
     container_id: "c-1",
     status: "active",
     mapping_pending: false,
@@ -207,6 +202,7 @@ describe("the hours card", () => {
     hourly_rate_currency: null,
     money: null,
     review_human_share_default: 50,
+    bots: [],
     steps: [],
   });
 
@@ -237,8 +233,6 @@ describe("the hours card", () => {
   it("has no fact line while no AI step reported", async () => {
     await render(<ProcessHours coverage={coverage(null)} />);
     expect(byId("coverage-hours-fact")).toBeNull();
-    await render(<ProcessHours coverage={coverage(undefined)} />);
-    expect(byId("coverage-hours-fact")).toBeNull();
   });
 });
 
@@ -248,7 +242,9 @@ describe("run reports in the step panel", () => {
 
   const renderReports = (row: CoverageStep, canRegisterAgent = true, canEdit = canRegisterAgent) =>
     render(
-      <RunReports row={row} lane="review" canEdit={canEdit} canRegisterAgent={canRegisterAgent} onChanged={onChanged} />,
+      <InProcess canEdit={canEdit} reload={onChanged}>
+        <RunReports row={row} lane="review" canRegisterAgent={canRegisterAgent} />
+      </InProcess>,
     );
   const status = () => byId("coverage-runs-status-s1")!.textContent;
   const notConnected = step({ runs: null, agent: { ...step().agent!, reporting: false } });
@@ -276,7 +272,12 @@ describe("run reports in the step panel", () => {
     // take the panel, and the key in it, away first.
     expect(onChanged).not.toHaveBeenCalled();
     const dialog = byId("coverage-runs-key-dialog")!;
+    expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.textContent).toBe(
+      enMessages.coverage.runsKeyOnce,
+    );
     expect(byId("coverage-runs-key")!.textContent).toBe(FAKE_KEY);
+    // The browser asks before a reload takes the key.
+    expect(hasUnsavedChanges()).toBe(true);
     expect(dialog.textContent).toContain(enMessages.coverage.runsKeyOnce);
     expect(dialog.textContent).toContain("HRPULSAR_RUN_KEY");
     // Long lines wrap: the step's id is read without scrolling sideways.
@@ -304,6 +305,7 @@ describe("run reports in the step panel", () => {
 
     await click(byId("coverage-runs-key-done"));
     expect(byId("coverage-runs-key-dialog")).toBeNull();
+    expect(hasUnsavedChanges()).toBe(false);
     expect(document.body.textContent).not.toContain(FAKE_KEY);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });

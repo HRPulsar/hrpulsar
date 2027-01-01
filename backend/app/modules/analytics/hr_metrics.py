@@ -99,6 +99,19 @@ def _promotions(
     return out
 
 
+def _gapped_before(facts: issues.IssueFacts, start: datetime) -> set[uuid.UUID]:
+    """Active people with a gap by the results that existed before ``start``.
+    An undated result cannot be placed there, so it is left out."""
+    latest = issues.latest_scored(
+        r for r in facts.scored if r.finished_at is not None and r.finished_at < start
+    )
+    return {
+        employee_id
+        for (employee_id, _), row in latest.items()
+        if issues.is_scored_gap(row)
+    }
+
+
 async def hr_metrics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -150,23 +163,12 @@ async def hr_metrics(
         for r in facts.pdp_rows
         if r.created_at <= start and (r.finished_at is None or r.finished_at > start)
     }
-    gapped_then: set[uuid.UUID] = set()
-    seen: set[uuid.UUID] = set()
-    for row in facts.done_rows:  # newest first
-        if row.employee_id in seen or row.employee_id not in active:
-            continue
-        if row.finished_at is None or row.finished_at >= start:
-            continue
-        seen.add(row.employee_id)
-        bar = issues.passing_bar(row.passing_score)
-        if any(
-            issues.is_gap(res.percent, bar)
-            for res in facts.results_by_assessment.get(row.id, [])
-        ):
-            gapped_then.add(row.employee_id)
     metrics.append(
         _metric(
-            "at_risk", APPROX, before=len(gapped_then - planned_then), now=at_risk_now
+            "at_risk",
+            APPROX,
+            before=len(_gapped_before(facts, start) - planned_then),
+            now=at_risk_now,
         )
     )
 

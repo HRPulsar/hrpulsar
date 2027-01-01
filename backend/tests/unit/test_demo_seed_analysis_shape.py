@@ -13,9 +13,11 @@ import re
 
 import pytest
 from app.modules.demo.seed_data import (
+    DEMO_FIRST_SCREEN_CANDIDATE_EMAIL,
     ELENA_INTERVIEW_ANALYSIS,
     TOMAS_INTERVIEW_ANALYSIS,
 )
+from app.modules.demo.seed_data_recruitment import candidate_specs
 from app.modules.recruitment.onboarding_service import DEMO_AI_ANALYSIS
 from app.modules.recruitment.prompts_interview import InterviewAnalysisResult
 
@@ -517,3 +519,32 @@ def test_every_demo_quote_is_a_fragment_of_its_transcript(locale: str, monkeypat
                 assert citation["segment_id"] is not None
                 assert citation["start_sec"] is not None
                 assert citation["quote"].strip() != (ca["reasoning"] or "").strip()
+
+
+def test_the_candidate_order_is_pinned():
+    assert [c["email"] for c in candidate_specs()] == [
+        DEMO_FIRST_SCREEN_CANDIDATE_EMAIL,
+        "priya.shah@example.com",
+        "tomas.becker@example.com",
+        "sofia.hartmann@example.com",
+        "james.obrien@example.com",
+        "aisha.patel@example.com",
+        "mateo.garcia@example.com",
+        "helena.brennan@example.com",
+        "pavel.novak@example.com",
+        "marcus.johnson@demo.example.com",
+        "isabella.ferraro@example.com",
+        "jonas.werner@example.com",
+        "aline.souza@example.com",
+        "mei.chen@example.com",
+        "oskar.lindgren@example.com",
+        "lina.petrelli@example.com",
+        "karim.haddad@example.com",
+        "saira.kapoor@example.com",
+    ], (
+        "The order of candidate_specs() is data: seed._seeded_candidacies ranks "
+        "the candidacies by it, and _seed_stage_history derives each one's Added "
+        "date and stage moves from its place (i % 5, (i + k) % 3). Moving a "
+        "fixture rewrites the story of every candidate after it - add new ones "
+        "at the end, or update this list on purpose."
+    )

@@ -27,7 +27,10 @@ from app.modules.ai_competence_generation._examples import (
     TREE_EXAMPLES,
 )
 
-PROMPT_VERSION = "hrp144.v1"
+# Written on every new session. Bump it with every edit of a prompt text here
+# or of the few-shot examples in ``_examples.py``. v2 is the first value set by
+# the code: "cr11.v1" is the column default, and it covers many wordings.
+PROMPT_VERSION = "cr11.v2"
 
 _BASE_DEFINITIONS = (
     "You are an HR expert who designs competency frameworks for software "

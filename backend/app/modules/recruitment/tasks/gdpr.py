@@ -30,33 +30,15 @@ def run_gdpr_export_task(self, request_id: str) -> dict:
     engine and flips the row to ``completed``/``failed``.
     """
 
-    import asyncio
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-    from app.config import settings
-    from app.database import make_async_engine
+    from app.core.task_runner import run_with_async_session
     from app.modules.recruitment.gdpr_service import _perform_gdpr_export
 
-    async def _inner() -> dict:
-        engine = make_async_engine(
-            settings.database_url,
-            pool_size=2,
-            max_overflow=2,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-        session_factory = async_sessionmaker(
-            engine, class_=AsyncSession, expire_on_commit=False
-        )
-        try:
-            async with session_factory() as db:
-                return await _perform_gdpr_export(db, _uuid.UUID(request_id))
-        finally:
-            await engine.dispose()
+    async def _run(session_factory) -> dict:
+        async with session_factory() as db:
+            return await _perform_gdpr_export(db, _uuid.UUID(request_id))
 
     try:
-        return asyncio.run(_inner()) or {}
+        return run_with_async_session(_run) or {}
     except Exception as exc:  # noqa: BLE001
         logger.exception("run_gdpr_export_task failed for %s", request_id)
         return {"status": "error", "error": str(exc)[:200]}

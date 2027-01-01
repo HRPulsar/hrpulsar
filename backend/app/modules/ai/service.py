@@ -82,17 +82,25 @@ async def generate_indicators(
 
 async def _collect_context_for_pdp(
     db: AsyncSession,
+    tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
 ) -> str:
     """Build the SUGGEST_PDP prompt from assessment results.
 
     Raises 404 if there are no results — same behaviour as the inline
     flow had before the refactor, so async/sync paths report identically.
+    Another tenant's assessment has none here: the route checks the caller,
+    this query keeps the tenant for whoever else calls it (HRP-1226).
     """
-    from app.modules.assessment.models import AssessmentResult
+    from app.modules.assessment.models import Assessment, AssessmentResult
 
     results = await db.execute(
-        select(AssessmentResult).where(AssessmentResult.assessment_id == assessment_id)
+        select(AssessmentResult)
+        .join(Assessment, Assessment.id == AssessmentResult.assessment_id)
+        .where(
+            AssessmentResult.assessment_id == assessment_id,
+            Assessment.tenant_id == tenant_id,
+        )
     )
     all_results = results.scalars().all()
 
@@ -123,7 +131,7 @@ async def suggest_pdp(
 ) -> list[dict]:
     """Suggest PDP items based on assessment results (sync legacy path)."""
     tenant_settings = await ai_settings_service.get_or_default(db, tenant_id)
-    prompt = await _collect_context_for_pdp(db, assessment_id)
+    prompt = await _collect_context_for_pdp(db, tenant_id, assessment_id)
 
     try:
         result = await llm_client.generate_json(

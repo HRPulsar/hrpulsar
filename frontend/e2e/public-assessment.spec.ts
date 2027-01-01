@@ -191,6 +191,22 @@ test.describe("Public assessment page (HRP-186)", () => {
     expect(headers["referrer-policy"]).toBe("no-referrer");
   });
 
+  test("a link of the old form opens the current consent screen (HRP-1431)", async ({
+    page,
+  }) => {
+    const admin = await registerUser(page);
+    const setup = await createInviteSetup(page, admin.accessToken);
+
+    await page.goto(`/recruitment/invite/${setup.rawToken}`);
+
+    await expect(
+      page.getByTestId("public-assessment-consent-modal"),
+    ).toBeVisible({ timeout: 15000 });
+    expect(new URL(page.url()).pathname).toBe(
+      `/public/assessments/${setup.rawToken}`,
+    );
+  });
+
   test("consent → autosave-persists → submit", async ({ page }) => {
     const admin = await registerUser(page);
     const setup = await createInviteSetup(page, admin.accessToken);

@@ -120,9 +120,15 @@ celery.conf.update(
             # R3b H-3: catches workers killed mid-task (OOM / kill -9) where
             # task_failure never fires; the signal handler in
             # app.modules.recruitment.tasks covers the regular exception
-            # path. Threshold inside the task is 15 minutes.
+            # path. Threshold inside the task is 30 minutes.
             "task": "app.modules.recruitment.tasks.cleanup_stuck_recruitment_tasks_task",
             "schedule": 600.0,  # every 10 minutes
+        },
+        "cleanup-orphan-upload-sessions": {
+            # HRP-202: interview uploads abandoned for 24 hours, a limited
+            # batch per run.
+            "task": "app.modules.recruitment.tasks.cleanup_orphan_upload_sessions_task",
+            "schedule": 3600.0,  # every hour
         },
         "purge-archived-interviews": {
             # HRP-418: archived interviews are restorable for 90 days; after

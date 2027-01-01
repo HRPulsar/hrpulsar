@@ -67,6 +67,18 @@ A comment about anything else changes nothing - the conventions' empty list
 included: every reclassification carries a comment. The rules ride in the
 request, next to the comment: a breakdown's own classification carries none,
 and its two prompts are byte for byte what v15 sent.
+
+Since ``v2work.v17`` (HRP-1383) the first call marks a step the description
+says code does - a script, a macro, a scheduled job, a software robot, an
+n8n scenario, whoever starts it - with ``by_code``, and gives the code's
+name in ``code_name`` where the source names it. Only what the source says
+outright: a person with a tool, a ready-made system, a chat bot or an AI
+assistant, a step that writes code and a plan to automate are not code. Such
+a step gets the code of its operation rather than an empty list, or it would
+be out of scope and the mark would do nothing. Its hours are those of the
+work done by hand: asked for person-hours alone, the model answered 0 and
+the step had none. The A/B test example carries one; the second call's
+schema does not ask for the two fields.
 """
 
 from __future__ import annotations
@@ -87,7 +99,8 @@ from app.modules.work.models import OUTPUT_TYPES, RESPONSIBILITIES
 # v14 (HRP-1281): a subject area per step, from the classify call.
 # v15 (HRP-1290): catalog v1.2 - P14, media generated from a brief.
 # v16 (HRP-1328): a reclassification's comment gives codes and an output type.
-PROMPT_VERSION = "v2work.v16"
+# v17 (HRP-1383): by_code and code_name of a step code does, from the first call.
+PROMPT_VERSION = "v2work.v17"
 
 # HRP-1239: follows the tenant's language directive on the first call - the
 # one that writes prose - so "the language named above" is the directive's.
@@ -109,16 +122,18 @@ _RULES = """You break a described process or initiative into the ordered list of
 Rules of decomposition:
 - Reproduce the steps the source describes; do not improve, merge, reorder or complete the process. One step per unit of work that has its own output. Ten steps is typical; twenty is a lot.
 - A sign-off, approval or hand-over that concludes a step stays inside that step. Split it into a step of its own only when the source names it as its own step.
-- Tag every step by the conventions that follow the catalog: every capability the step exercises, only codes from the catalog, an empty list where the conventions say so. Usually one to three codes.
+- Tag every step by the conventions that follow the catalog: every capability the step exercises, only codes from the catalog, an empty list where the conventions say so. Usually one to three codes. A step whose work is done by code - a script, a software robot or an automation scenario, whoever starts it - is an operation run by rules: unless it is a signature or an approval, it gets the code of that operation by the conventions, not an empty list.
 - Responsibility is a property of the step, not of the capability: `responsibility` names who answers for the outcome, whatever the capabilities are. `formal` when someone other than the doer signs the step off - a review, an acceptance, a mobilisation, a booking that the books depend on; `regulatory` for a step the law or a regulator can audit - a statutory deadline, a filing, a permit, a decision the regulator may review; `reputational` when the company's face is at stake with an outside party - a dispute, a negotiation, a public status; `none` for internal work nobody signs off, including analyses, postmortems and reviews of history.
 
 Step attributes:
 - `primitives`: every capability the step exercises; only codes from the catalog.
 - `output_type`: `draft` when the step produces something a person or the next step reviews; `external_change` when it changes the world outside the process - a system record, a shipment, a signed document, a decision communicated.
 - `reversibility` (`reversible`, `costly`, `irreversible`): only when the description states it, otherwise null. The company knows it; you do not.
-- `hours_per_run` and `runs_per_year`: always give both, as numbers - your estimate of the person-hours one execution of the step takes and of how many times a year the step runs, for a typical company of this kind. Take what the description states (a monthly close runs 12 times a year; a step that happens only on a discrepancy runs less often than the rest) and estimate the remainder from the kind of work. The company will correct the numbers. The estimate is separate from the tagging: list every capability the step exercises exactly as you would without it.
+- `hours_per_run` and `runs_per_year`: always give both, as numbers - your estimate of the person-hours one execution of the step takes and of how many times a year the step runs, for a typical company of this kind. Take what the description states (a monthly close runs 12 times a year; a step that happens only on a discrepancy runs less often than the rest) and estimate the remainder from the kind of work. For a step code does (`by_code`), `hours_per_run` is the time the same work would take a person by hand, not the time the code runs and not 0. The company will correct the numbers. The estimate is separate from the tagging: list every capability the step exercises exactly as you would without it.
 - `title`: a short phrase naming the work the source describes; `description`: one sentence only when the title is not enough.
 - `phase`: a short name, one to three words, of the stage of the process the step belongs to, in the language of the titles. Consecutive steps of one stage share the same phase; 2 to 6 phases per breakdown; a breakdown of three steps or fewer may use one phase.
+- `by_code`: true only when the source says outright that code carries the step out today - a script, a program written for it, a macro, a scheduled (cron) job, something in Python or another programming language, a software robot (RPA) that works in the systems, a scenario built in n8n, Make or Zapier; a person who starts it or checks the result afterwards does not change that - an accountant runs a script that reconciles the statement, an analyst presses a macro in Excel. Otherwise false, and in doubt false. These are not code: a person who does the work in Excel, with SQL or in a system - the person is the doer; a ready-made system or service that does the step by itself, such as a CRM that sends the letter; a bot that talks to people, an AI assistant or a model - that is AI; a step whose result is code, such as writing or reviewing a script - code is the output there, not the doer; a wish or a plan to automate the step later.
+- `code_name`: only with `by_code` true and only when the source names the code - its programming language, the tool it is built in or its own name ("Python", "n8n", "sync_orders.py"), exactly as the source writes it, never translated. Otherwise null: "script", "program", "robot" or "macro" alone is not a name.
 
 Catalog:"""
 
@@ -128,7 +143,7 @@ _CLASSIFY_TASK = """Task of this call:
 - For every step give its `primitives` (every capability the step exercises, by the rules and boundaries above), `responsibility`, `output_type` and `subject_area`. Use the whole description and the neighbouring steps as context: a capability exercised by a neighbouring step is not exercised by this one.
 - For every step give its `subject_area`: the business function whose department does the step, one key of: {areas}. Give null when any department could do the step - a manager's approval, a general meeting, a hand-over - or when the step needs several functions at once. Judge by the work itself, not by the company's industry: at a machine-tool maker, qualifying a lead is `sales` and designing an API is `software_development`. Training the company's own staff is `hr`; `consulting`, `education` and `healthcare` are the company's own service to its clients.
 - When the request names a single step to classify, classify only that one. A comment from the company on that step is authoritative about what the step really is: classify by the comment, not by the title alone.
-- The examples above show the answer of the first call. This call's answer has no `hours_per_run`, `runs_per_year` or `phase`, and it carries `evidence` on every step - an answer without `evidence` is rejected.
+- The examples above show the answer of the first call. This call's answer has no `hours_per_run`, `runs_per_year`, `phase`, `by_code` or `code_name`, and it carries `evidence` on every step - an answer without `evidence` is rejected.
 - For every code in `primitives` add one entry to `evidence`: the code, a verbatim fragment of the description (the `quote`) that shows the step exercises that capability, and your `confidence` from 0 to 1 that the code belongs on the step. A code you cannot tie to a fragment of the description gets confidence 0.5 or lower. `primitives` and `evidence` list the same codes.
 - A doubtful code stays in `primitives` with a low confidence; do not drop it. A missing capability costs more than a doubtful one: it lets a step look coverable by an agent that cannot do it.""".replace(
     "{areas}", ", ".join(f"`{key}`" for key in SUBJECT_AREAS)

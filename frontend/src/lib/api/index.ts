@@ -33,6 +33,12 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's reason, or `fallback`: a connection that failed carries the
+ * browser's own English text, and a proxy's bare 502 an empty one. */
+export function errorText(err: unknown, fallback: string): string {
+  return (err instanceof ApiError && err.message) || fallback;
+}
+
 /** Background-task failure with a stable code, mirroring UploadError
  * (HRP-512): the transport layer has no translator, so it carries a code
  * and keeps technical English in `message` for logs, and the toast

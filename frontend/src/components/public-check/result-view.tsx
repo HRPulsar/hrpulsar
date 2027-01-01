@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useFormatter, useTranslations } from "next-intl";
 
@@ -81,6 +81,8 @@ export function reasonKey(reason: StepReason): string {
       return "reasonNoCapability";
   }
 }
+
+const CLAMP = "line-clamp-3";
 
 function useFigures(result: CheckResult) {
   const t = useTranslations("publicCheck");
@@ -254,9 +256,7 @@ export function ResultView({
             {t("preliminary")}
           </p>
         ) : null}
-        <p className="line-clamp-3 whitespace-pre-line text-sm text-muted-foreground">
-          {check.description}
-        </p>
+        {check.description ? <Description text={check.description} /> : null}
       </header>
 
       <ResultBody result={result} />
@@ -286,6 +286,62 @@ export function ResultView({
         </Link>
       </footer>
     </article>
+  );
+}
+
+/** HRP-1379: the visitor's own text, three lines of it and the rest behind
+ * "Read more". Whether anything is cut is the layout's to say - line breaks
+ * and the width decide it - so it is measured, and again on a new width. */
+function Description({ text }: { text: string }) {
+  const t = useTranslations("publicCheck");
+  const id = useId();
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      // An open text is clamped for the reading, before anything is painted.
+      const clamped = el.classList.contains(CLAMP);
+      el.classList.add(CLAMP);
+      setCut(el.scrollHeight > el.clientHeight);
+      if (!clamped) el.classList.remove(CLAMP);
+    };
+    // Before the first paint: the button must not push the page down after it.
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [text]);
+
+  return (
+    <div>
+      <p
+        ref={ref}
+        id={id}
+        className={cn(
+          "break-words whitespace-pre-line text-sm text-muted-foreground",
+          !open && CLAMP,
+        )}
+        data-testid="check-description"
+      >
+        {text}
+      </p>
+      {cut ? (
+        <button
+          type="button"
+          className="mt-1 text-sm text-primary underline underline-offset-4"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+          data-testid="check-description-toggle"
+        >
+          {t(open ? "readLess" : "readMore")}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -370,6 +426,7 @@ function StepItem({ step, timed }: { step: ResultStep; timed: boolean }) {
   const t = useTranslations("publicCheck");
   const tRef = useTranslations("reference");
   const format = useFormatter();
+  const number = `${step.position}.`;
   const capability = (code: string) => {
     const key = `primitive.${code.toLowerCase()}.label`;
     return tRef.has(key) ? tRef(key) : code;
@@ -377,7 +434,17 @@ function StepItem({ step, timed }: { step: ResultStep; timed: boolean }) {
   return (
     <li className="rounded-lg border p-3 sm:p-4" data-testid={`check-step-${step.position}`}>
       <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-        <h3 className="font-medium">{step.title}</h3>
+        {/* HRP-1379: the step's place in the process - a list holds only some
+            of them. The `ol` has no marker of its own (Tailwind's reset). */}
+        <h3 className="font-medium">
+          <span
+            className="tabular-nums text-muted-foreground"
+            data-testid={`check-step-number-${step.position}`}
+          >
+            {number}
+          </span>{" "}
+          {step.title}
+        </h3>
         {timed ? (
           <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
             {step.hours_per_year != null

@@ -16,10 +16,17 @@ Two layers:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import gc
 import json
+import uuid
+import warnings
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import redis
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -113,6 +120,158 @@ async def test_publish_swallows_redis_errors():
 
     # Must not raise — best-effort.
     await mgr.publish_to_user("t1", "u1", {"type": "x"})
+
+
+def test_a_worker_delivers_every_event_and_reports_no_failure(caplog):
+    """HRP-1422: a Celery worker runs each task in its own ``asyncio.run``.
+    A client kept between them belonged to a closed loop: the event went out,
+    but every second publish logged "Event loop is closed". Real Redis on
+    purpose: a fake has no connection to go stale."""
+    from app.config import settings
+    from app.core.websocket import ConnectionManager, tenant_channel, user_channel
+
+    mgr = ConnectionManager()
+    tenant = uuid.uuid4().hex
+    gc.collect()  # what earlier tests left open must not count here
+    with (
+        redis.Redis.from_url(settings.redis_url, decode_responses=True) as server,
+        server.pubsub(ignore_subscribe_messages=True) as inbox,
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        inbox.subscribe(user_channel(tenant, "u"), tenant_channel(tenant))
+        inbox.get_message(timeout=5)
+        inbox.get_message(timeout=5)
+        for n in range(3):
+            asyncio.run(mgr.publish_to_user(tenant, "u", {"n": n}))
+            asyncio.run(mgr.publish_to_tenant(tenant, {"n": n}))
+        got = [inbox.get_message(timeout=5) for _ in range(6)]
+        gc.collect()
+
+    assert [json.loads(m["data"])["n"] for m in got if m] == [0, 0, 1, 1, 2, 2]
+    assert "failed" not in caplog.text
+    # Each task closed its connection instead of leaving it to the collector.
+    assert [str(w.message) for w in caught if "unclosed" in str(w.message)] == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_publish_silences_the_next_ones_for_a_while():
+    """HRP-1422: with Redis down every event would cost its own timeout."""
+    from app.core.websocket import ConnectionManager
+
+    mgr = ConnectionManager()
+    fake_redis = MagicMock(publish=AsyncMock(side_effect=ConnectionError("down")))
+    mgr.set_redis_client(fake_redis)
+    await mgr.publish_to_user("t", "u1", {})
+    await mgr.publish_to_user("t", "u2", {})
+    assert fake_redis.publish.await_count == 1
+
+    mgr._paused_until = 0.0  # the pause is over
+    await mgr.publish_to_user("t", "u3", {})
+    assert fake_redis.publish.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_the_events_a_screen_waits_for_are_never_paused(monkeypatch):
+    """HRP-1422: the last event of a generation or of a step breakdown goes
+    out even during the pause after a failed publish; the bell and the ticks of
+    the progress heed it."""
+    from app.core.websocket import manager
+    from app.modules.ai_competence_generation import tasks as generation
+    from app.modules.work import tasks as breakdown
+
+    redis_stub = MagicMock(publish=AsyncMock(side_effect=ConnectionError("down")))
+    monkeypatch.setattr(manager, "_redis", redis_stub)
+    await manager.publish_to_user("t", "u", {"type": "notification.new"})
+    redis_stub.publish = AsyncMock()
+
+    await manager.publish_to_user("t", "u", {"type": "notification.new"})
+    await generation._broadcast_session_update(
+        session_id="s", tenant_id="t", user_id="u", status="ready"
+    )
+    await generation._broadcast_progress("t", "u", "s", "indicators")
+    await breakdown._broadcast(
+        SimpleNamespace(
+            id="s",
+            container_id="c",
+            tenant_id="t",
+            user_id="u",
+            status="done",
+            phase=None,
+        )
+    )
+    sent = [json.loads(c.args[1])["type"] for c in redis_stub.publish.await_args_list]
+    assert sent[0] == "compgen.session.updated"
+    assert not {"notification.new", "compgen.progress"} & set(sent)
+    assert len(sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_indicator_ticks_share_one_connection(monkeypatch):
+    """HRP-1422: the generation sends one event per indicator."""
+    from app.core import websocket
+    from app.modules.ai_competence_generation import tasks
+
+    opened: list[object] = []
+    ticks: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def _client():
+        async def _publish(_channel, raw):
+            event = json.loads(raw)["payload"]
+            if event["phase"] == "indicators":
+                ticks.append(event["current"])
+
+        opened.append(client := MagicMock(publish=_publish))
+        yield client
+
+    monkeypatch.setattr(websocket, "manager", websocket.ConnectionManager())
+    monkeypatch.setattr(websocket, "redis_client", _client)
+    monkeypatch.setattr(tasks, "PROGRESS_INDICATOR_STEP_DELAY_S", 0)
+    await tasks._stream_progress_after_parse(
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        {"indicators": [{}] * 5},
+        "indicators",
+        None,
+    )
+    assert ticks == [1, 2, 3, 4, 5]
+    assert len(opened) == 2  # the "competences" event and the whole run of ticks
+    assert websocket.manager._redis is None
+
+
+@pytest.mark.asyncio
+async def test_a_web_process_publishes_through_the_client_of_its_listener(monkeypatch):
+    from app.core.websocket import ConnectionManager
+
+    def _no_second_client():
+        raise AssertionError("a web process opens one client")
+
+    monkeypatch.setattr("app.core.websocket.redis_client", _no_second_client)
+    mgr = ConnectionManager()
+    tenant = uuid.uuid4().hex
+    inbox: asyncio.Queue[str] = asyncio.Queue()
+    await mgr.connect(tenant, "u", MagicMock(send_text=inbox.put))
+    await mgr.start_listener()
+    try:
+        async with asyncio.timeout(5):
+            while inbox.empty():  # until the subscription is up
+                await asyncio.sleep(0.05)
+                if mgr._redis is not None:
+                    await mgr.publish_to_user(tenant, "u", {"n": "warm-up"})
+            client = mgr._redis
+            for n in range(3):
+                await mgr.publish_to_user(tenant, "u", {"n": n})
+            got: list[object] = []
+            while len(got) < 3:
+                n = json.loads(await inbox.get())["n"]
+                if n != "warm-up":
+                    got.append(n)
+        assert got == [0, 1, 2]
+        assert mgr._redis is client
+    finally:
+        await mgr.stop_listener()
 
 
 # ---------------------------------------------------------------------------

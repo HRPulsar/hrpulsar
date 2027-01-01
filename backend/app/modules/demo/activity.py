@@ -56,10 +56,8 @@ def _redis_client() -> aioredis.Redis | None:
 def _session_factory():
     """Resolve the async sessionmaker used for activity touches.
 
-    Indirected through a function so tests can monkeypatch it onto
-    their own test engine — the production ``async_session`` in
-    ``app.database`` is bound to ``settings.database_url`` which may
-    differ from the test database.
+    Indirected through a function so tests can monkeypatch it: watch the
+    writes, or hand the touch a session of their own.
     """
     from app.database import async_session
 

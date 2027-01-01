@@ -61,17 +61,23 @@ async def test_status_filter_narrows_rows_and_total(
     await db.commit()
 
     items, total = await service.list_assessments(
-        db, tenant.id, limit=1, status_codes=["sent"]
+        db, tenant.id, limit=1, status_codes=["sent"], visible_employee_ids=None
     )
     assert total == 3
     assert [i["status_code"] for i in items] == ["sent"]
 
     _, total = await service.list_assessments(
-        db, tenant.id, limit=1, status_codes=["draft", "sent", "in_progress"]
+        db,
+        tenant.id,
+        limit=1,
+        status_codes=["draft", "sent", "in_progress"],
+        visible_employee_ids=None,
     )
     assert total == 6
     # No filter keeps the old contract: every status.
-    _, total = await service.list_assessments(db, tenant.id, limit=1)
+    _, total = await service.list_assessments(
+        db, tenant.id, limit=1, visible_employee_ids=None
+    )
     assert total == 10
 
 
@@ -123,10 +129,14 @@ async def test_q_narrows_by_title_rows_and_total(
         )
     await db.commit()
 
-    items, total = await service.list_assessments(db, tenant.id, limit=1, q="q3 REVIEW")
+    items, total = await service.list_assessments(
+        db, tenant.id, limit=1, q="q3 REVIEW", visible_employee_ids=None
+    )
     assert total == 2
     assert len(items) == 1 and "review" in items[0]["title"].lower()
-    _, total = await service.list_assessments(db, tenant.id, q="  ")
+    _, total = await service.list_assessments(
+        db, tenant.id, q="  ", visible_employee_ids=None
+    )
     assert total == 3
 
 

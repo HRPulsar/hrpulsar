@@ -5,303 +5,52 @@ percentage gate. Pure arithmetic over the breakdown: no LLM anywhere."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from app.core.errors import AppError
-from app.core.security import hash_password
 from app.modules.ai_workforce import service as agents_service
-from app.modules.ai_workforce.models import AIAgentPack
-from app.modules.ai_workforce.schemas import AgentCreate, PrimitiveOverride
-from app.modules.assessment.models import (
-    Assessment,
-    AssessmentResult,
-    AssessmentStatus,
-    AssessmentType,
-)
-from app.modules.auth.models import User
-from app.modules.competence.models import Competence, CompetenceGroup, SkillLevel
-from app.modules.dictionary.models import DictionaryItem
-from app.modules.employee.models import Employee
-from app.modules.grade_system.models import GradeCompetenceLink, GradeSpecialization
-from app.modules.position.models import Position
-from app.modules.primitives import catalog_data
-from app.modules.primitives.mapping_service import source_fingerprint
-from app.modules.primitives.models import (
-    CompetenceMappingState,
-    CompetencePrimitive,
-    Primitive,
-)
+from app.modules.primitives.models import Primitive
 from app.modules.work import coverage, service
-from app.modules.work.schemas import ContainerCreate, StepCreate, StepUpdate
-from sqlalchemy import delete, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from app.modules.work.schemas import StepCreate, StepUpdate
+from sqlalchemy import text
 
+from tests.unit._work_factories import (
+    _agent,
+    _competence,
+    _container,
+    _done,
+    _employee,
+    _pack_id,
+    _position_expecting,
+    _primitive_ids,
+    _put,
+    _row,
+    _step,
+    no_mapping_enqueue,
+    origin_competence,
+    seeded,
+)
 
-@pytest.fixture
-async def seeded(db: AsyncSession):
-    await db.execute(catalog_data.seed_insert())
-    await db.commit()
-    await agents_service.seed_packs(db)
-
-
-@pytest.fixture(autouse=True)
-def no_mapping_enqueue():
-    """Coverage schedules a competence mapping when it finds unmapped
-    competences; the tests that care patch this themselves."""
-    with patch.object(coverage, "_schedule_mapping", new=AsyncMock(return_value=False)):
-        yield
-
-
-@pytest.fixture
-async def origin_competence(db: AsyncSession):
-    """Origin rows (tenant_id IS NULL) are global and this suite has no
-    per-test cleanup, so one left behind is mapped and matched in every later
-    tenant's run. The links, the state row and any result cascade off the
-    competence; the group has to go by hand."""
-    made: list[Competence] = []
-
-    async def make(codes, **kwargs) -> Competence:
-        comp = await _competence(db, None, codes, **kwargs)
-        made.append(comp)
-        return comp
-
-    yield make
-    for comp in made:
-        await db.execute(delete(Competence).where(Competence.id == comp.id))
-        await db.execute(
-            delete(CompetenceGroup).where(CompetenceGroup.id == comp.group_id)
-        )
-    await db.commit()
-
-
-async def _container(db, tenant, user, **overrides):
-    data = ContainerCreate(
-        **{
-            "type": "process",
-            "title": "Month-end close",
-            "description": "Finance closes the month",
-            **overrides,
-        }
-    )
-    return await service.create_container(db, tenant.id, data, user_id=user.id)
-
-
-async def _step(db, tenant, container, codes, **attrs):
-    return await service.create_step(
-        db,
-        tenant.id,
-        container.id,
-        StepCreate(
-            title=attrs.pop("title", " ".join(codes) or "sign"),
-            primitive_codes=codes,
-            **attrs,
-        ),
-    )
-
-
-async def _primitive_ids(db, codes) -> dict[str, uuid.UUID]:
-    rows = await db.execute(
-        select(Primitive.code, Primitive.id).where(Primitive.code.in_(codes))
-    )
-    return dict(rows.tuples().all())
-
-
-async def _employee(
-    db, tenant, *, last_name="Doe", status="active", position=None
-) -> Employee:
-    u = User(
-        email=f"e-{uuid.uuid4().hex[:8]}@test.com",
-        password_hash=hash_password("testpass123"),
-        first_name="Jane",
-        last_name=last_name,
-        tenant_id=tenant.id,
-        email_verified_at=datetime.now(UTC),
-    )
-    db.add(u)
-    await db.flush()
-    emp = Employee(
-        user_id=u.id,
-        tenant_id=tenant.id,
-        hire_date=date(2024, 1, 1),
-        status=status,
-        position_id=position.id if position else None,
-    )
-    db.add(emp)
-    await db.commit()
-    return emp
-
-
-async def _competence(
-    db, tenant_id, codes, *, applicable_to="both", mapped=True
-) -> Competence:
-    group = CompetenceGroup(title=f"G {uuid.uuid4().hex[:6]}", tenant_id=tenant_id)
-    db.add(group)
-    await db.flush()
-    comp = Competence(
-        title=f"C {uuid.uuid4().hex[:6]}",
-        description="d",
-        group_id=group.id,
-        tenant_id=tenant_id,
-        applicable_to=applicable_to,
-    )
-    db.add(comp)
-    await db.flush()
-    ids = await _primitive_ids(db, codes)
-    db.add_all(
-        CompetencePrimitive(
-            competence_id=comp.id, primitive_id=ids[c], tenant_id=tenant_id
-        )
-        for c in codes
-    )
-    if mapped:
-        db.add(
-            CompetenceMappingState(
-                competence_id=comp.id,
-                tenant_id=tenant_id,
-                status="manual",
-                source_fingerprint=source_fingerprint(comp.title, comp.description),
-            )
-        )
-    await db.commit()
-    return comp
-
-
-# The ``assessment_statuses`` fixture's sequences. Statuses are global rows:
-# one made here first with a wrong sequence outlives the test - an
-# ``on_review`` at 6 once made ``on_review -> done`` impossible for every
-# later test of the session (test_demo_seed, HRP-1278).
-_STATUS_SEQUENCE = {
-    "draft": 0,
-    "sent": 1,
-    "in_progress": 2,
-    "on_review": 3,
-    "done": 6,
-    "cancelled": 99,
-}
-
-
-async def _ref(db, model, **kw):
-    row = (await db.execute(select(model).filter_by(**kw))).scalars().first()
-    if row is None:
-        extra = (
-            {"sequence": _STATUS_SEQUENCE[kw["code"]]}
-            if model is AssessmentStatus
-            else {}
-        )
-        row = model(**kw, title=kw["code"].title(), **extra)
-        db.add(row)
-        await db.commit()
-    return row
-
-
-async def _done(
-    db, tenant, emp, competence, percent, *, days_ago=1, status="done"
-) -> Assessment:
-    status = await _ref(db, AssessmentStatus, code=status)
-    kind = await _ref(db, AssessmentType, code="self")
-    a = Assessment(
-        tenant_id=tenant.id,
-        employee_id=emp.id,
-        type_id=kind.id,
-        status_id=status.id,
-        initiator_id=emp.user_id,
-        finished_at=datetime.now(UTC) - timedelta(days=days_ago),
-    )
-    db.add(a)
-    await db.flush()
-    db.add(
-        AssessmentResult(
-            assessment_id=a.id,
-            competence_id=competence.id,
-            avg_score=1,
-            percent=percent,
-        )
-    )
-    await db.commit()
-    return a
-
-
-async def _position_expecting(
-    db, tenant, competence, *, passing_score=None
-) -> Position:
-    """A position whose grade matrix requires ``competence``."""
-    suffix = uuid.uuid4().hex[:6]
-    spec = DictionaryItem(
-        type="specialization", title=f"Spec {suffix}", tenant_id=tenant.id
-    )
-    grade = DictionaryItem(type="grade", title=f"Grade {suffix}", tenant_id=tenant.id)
-    level = SkillLevel(tenant_id=tenant.id, title=f"L {suffix}")
-    db.add_all([spec, grade, level])
-    await db.flush()
-    gs = GradeSpecialization(
-        tenant_id=tenant.id,
-        grade_id=grade.id,
-        specialization_id=spec.id,
-        salary_currency="EUR",
-        passing_score=passing_score,
-    )
-    db.add(gs)
-    await db.flush()
-    db.add(
-        GradeCompetenceLink(
-            grade_specialization_id=gs.id,
-            competence_id=competence.id,
-            skill_level_id=level.id,
-        )
-    )
-    pos = Position(
-        tenant_id=tenant.id,
-        title=f"Pos {suffix}",
-        source="manual",
-        specialization_id=spec.id,
-        grade_id=grade.id,
-    )
-    db.add(pos)
-    await db.commit()
-    return pos
-
-
-async def _pack_id(db, code) -> uuid.UUID:
-    return (
-        await db.execute(
-            select(AIAgentPack.id).where(
-                AIAgentPack.code == code, AIAgentPack.tenant_id.is_(None)
-            )
-        )
-    ).scalar_one()
-
-
-async def _agent(
-    db, tenant, user, pack_code, *, name="Cursor", add=(), category="other"
-):
-    # HRP-1324: a model's bot by default - code does a step with no bot
-    # instruction and no bot to wait for, which is not what most tests mean.
-    return await agents_service.create_agent(
-        db,
-        tenant.id,
-        AgentCreate(
-            name=name,
-            category=category,
-            pack_id=await _pack_id(db, pack_code),
-            primitives=[PrimitiveOverride(code=c, mode="add") for c in add],
-        ),
-        user_id=user.id,
-    )
-
-
-async def _put(db, tenant, step, agent, **more):
-    """HRP-1325: the company puts the bot on the step, as the panel does."""
-    return await service.update_step(
-        db, tenant.id, step["id"], StepUpdate(manual_agent_id=agent["id"], **more)
-    )
-
-
-async def _row(db, tenant, container, step_id):
-    result = await coverage.compute(db, tenant.id, container.id)
-    return next(s for s in result["steps"] if s["step_id"] == step_id), result
+# HRP-1391: the factories live in tests/unit/_work_factories.py. The modules
+# that import them from here keep working - these names are exported.
+__all__ = [
+    "_agent",
+    "_competence",
+    "_container",
+    "_done",
+    "_employee",
+    "_pack_id",
+    "_position_expecting",
+    "_primitive_ids",
+    "_put",
+    "_row",
+    "_step",
+    "no_mapping_enqueue",
+    "origin_competence",
+    "seeded",
+]
 
 
 # --- Modes and scope ---------------------------------------------------------
@@ -523,18 +272,53 @@ class TestAgentLayer:
         self, db, tenant, user, seeded
     ):
         """HRP-1325: P1 is in most roles, so every bot covers a P1 step. The
-        first by name used to take it; now each is offered, by name, and the
-        role stays the catalog's."""
+        first by name used to take it. HRP-1408: nor is a bot of another role
+        offered - the step's role is the catalog's, and no bot is of it."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1"])
-        zoe = await _agent(db, tenant, user, "drafting", name="Zoe")
-        ada = await _agent(db, tenant, user, "investigation", name="Ada")
+        await _agent(db, tenant, user, "drafting", name="Zoe")
+        await _agent(db, tenant, user, "investigation", name="Ada")
         row, _ = await _row(db, tenant, c, step["id"])
         assert (row["agent"]["pack_code"], row["agent"]["agent_id"]) == (
             "extraction",
             None,
         )
-        assert row["fitting_bot_ids"] == [ada["id"], zoe["id"]]
+        assert row["fitting_bot_ids"] == []
+
+    def test_the_bots_offered_are_of_the_steps_role_or_without_one_hold_its_codes(
+        self,
+    ):
+        """HRP-1408, the table of the ticket: a role by the codes or by hand -
+        its bots alone, one that lost a code included; no role - the bots
+        whose capabilities hold the codes; a bot with no role, or of one
+        switched off, never."""
+        first, second, off = (uuid.UUID(int=n) for n in (1, 2, 9))
+        packs = [
+            {"id": first, "code": "first", "codes": {"P1"}},
+            {"id": second, "code": "second", "codes": {"P1", "P2"}},
+        ]
+
+        def bot(n, pack_id, codes):
+            return {"id": uuid.UUID(int=n), "pack_id": pack_id, "codes": codes}
+
+        agents = [
+            bot(11, first, {"P1"}),
+            bot(12, first, set()),  # of the role, its capabilities cut
+            bot(13, second, {"P1", "P2", "P3"}),
+            bot(14, None, {"P1", "P2", "P3"}),
+            bot(15, off, {"P1", "P2", "P3"}),
+        ]
+
+        def offered(codes, manual_pack_id=None, bots=agents):
+            return [
+                b.int for b in coverage._fitting(codes, packs, bots, manual_pack_id)
+            ]
+
+        assert offered({"P1"}) == [11, 12]  # by the codes
+        assert offered({"P1"}, second) == [13]  # by hand
+        assert offered({"P1"}, bots=agents[2:]) == []  # the role has no bot
+        assert offered({"P1", "P3"}) == [13]  # no role takes the step
+        assert offered({"P4"}) == []
 
     async def test_a_bot_never_moves_the_steps_role(self, db, tenant, user, seeded):
         """The role is the step's own (``step_role``), read the same way by
@@ -557,8 +341,8 @@ class TestAgentLayer:
             "extraction",
             None,
         )
-        # Offered: it holds P1, and comes with its role.
-        assert row["fitting_bot_ids"] == [ada["id"]]
+        # Not offered either (HRP-1408): it holds P1, and is of another role.
+        assert row["fitting_bot_ids"] == []
         with pytest.raises(AppError) as exc:
             await _put(db, tenant, step, ada)
         assert exc.value.code == "work_step_agent_invalid"
@@ -649,13 +433,13 @@ class TestHumanLayer:
             "label": "assessed",
             "missing_codes": [],
             # HRP-871: what the match stands on (test_coverage_match_grounds).
-            "passing_score": 75,
             "grounds": [
                 {
                     "competence_id": comp.id,
                     "title": comp.title,
                     "state": "assessed",
                     "percent": 90,
+                    "passing_score": 75,
                     "assessment_id": assessment.id,
                     "codes": ["P1"],
                 }
@@ -817,25 +601,6 @@ class TestHumanLayer:
         assert row["verdict"] == "human"
         assert row["human"]["label"] == "assessed"
 
-    async def test_threshold_is_the_grade_specialization_passing_score(
-        self, db, tenant, user, seeded
-    ):
-        c = await _container(db, tenant, user)
-        step = await _step(db, tenant, c, ["P6"])
-        comp = await _competence(db, tenant.id, ["P6"])
-        strict = await _position_expecting(db, tenant, comp, passing_score=90)
-        emp = await _employee(db, tenant, position=strict)
-        await _done(db, tenant, emp, comp, 90, days_ago=30)
-        row, _ = await _row(db, tenant, c, step["id"])
-        assert row["human"]["label"] == "assessed"
-        assert row["human"]["passing_score"] == 90
-        await _done(db, tenant, emp, comp, 80, days_ago=1)
-        row, _ = await _row(db, tenant, c, step["id"])
-        # 80 < 90: the assessment does not confirm the competence, and a
-        # measured failure withdraws what the grade matrix expected.
-        assert row["verdict"] == "gap"
-        assert row["human"] is None
-
     async def test_a_failure_withdraws_only_its_own_competence(
         self, db, tenant, user, seeded
     ):
@@ -849,20 +614,6 @@ class TestHumanLayer:
         emp = await _employee(db, tenant, position=pos)
         await _done(db, tenant, emp, failed, 40)
         await _done(db, tenant, emp, held, 95)
-        row, _ = await _row(db, tenant, c, step["id"])
-        assert row["human"]["label"] == "assessed"
-
-    async def test_threshold_falls_back_to_75_without_a_grade(
-        self, db, tenant, user, seeded
-    ):
-        c = await _container(db, tenant, user)
-        step = await _step(db, tenant, c, ["P6"])
-        comp = await _competence(db, tenant.id, ["P6"])
-        emp = await _employee(db, tenant)
-        await _done(db, tenant, emp, comp, 74)
-        row, _ = await _row(db, tenant, c, step["id"])
-        assert row["verdict"] == "gap"
-        await _done(db, tenant, emp, comp, 75)
         row, _ = await _row(db, tenant, c, step["id"])
         assert row["human"]["label"] == "assessed"
 
@@ -1432,6 +1183,18 @@ class TestMappingTrigger:
             result = await coverage.compute(db, tenant.id, c.id, user_id=user.id)
         assert result["mapping_pending"] is True
         schedule.assert_awaited_once_with(tenant.id, [referenced.id], user.id)
+
+    async def test_a_competence_with_unscored_results_only_is_sent_too(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1419: such a result is no verdict on the person, but the tenant
+        does assess on the competence, so it is mapped like the others."""
+        c = await _container(db, tenant, user)
+        await _step(db, tenant, c, ["P1"])
+        comp = await _competence(db, tenant.id, [], mapped=False)
+        await _done(db, tenant, await _employee(db, tenant), comp, None)
+        _, referenced = await coverage._human_layer(db, tenant.id, {"P1"})
+        assert referenced == {comp.id}
 
     async def test_stale_mapping_is_sent_again(self, db, tenant, user, seeded):
         c = await _container(db, tenant, user)

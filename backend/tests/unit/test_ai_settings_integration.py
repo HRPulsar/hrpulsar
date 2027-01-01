@@ -304,7 +304,7 @@ class TestSyncHandlersForwardSettings:
 
         # Mock the context builder — it requires real Assessment rows which
         # are out of scope here. We're only checking settings forwarding.
-        async def fake_collect(_db, _aid):
+        async def fake_collect(_db, _tenant_id, _aid):
             return "PDP prompt body"
 
         assessment_id = uuid.uuid4()

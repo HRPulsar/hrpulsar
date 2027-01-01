@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // HRP-1281: the match drawer without the passing-score line; a competence
-// assessed below the bar shows in amber, and the person's development plan
+// assessed at or below the bar shows in amber, and the person's development plan
 // is a click away - created from that assessment, or opened when one is live.
 import { NextIntlClientProvider } from "next-intl";
 import { act } from "react";
@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enMessages from "../../messages/en.json";
 import { MatchGroundsDrawer } from "@/components/coverage/match-grounds-drawer";
 import type { CoverageHuman } from "@/lib/api/work";
+
+import { makeHuman } from "./coverage-step-factory";
 
 const apiGet = vi.fn();
 let canManageDevelopment = true;
@@ -41,21 +43,20 @@ afterEach(() => {
   container.remove();
 });
 
-const PERSON: CoverageHuman = {
+const PERSON: CoverageHuman = makeHuman({
   employee_id: "e-1",
   name: "Ann Lee",
   position: null,
   label: "developable",
   missing_codes: ["P6"],
-  passing_score: 75,
   score: 60,
   grounds: [
-    { competence_id: "c-ok", title: "Pricing", state: "assessed", percent: 80, assessment_id: "a-1", codes: ["P2"] },
-    { competence_id: "c-low", title: "Negotiation", state: "below", percent: 60, assessment_id: "a-1", codes: ["P6"] },
-    { competence_id: "c-old", title: "Closing", state: "below", percent: 50, assessment_id: "a-0", codes: ["P6"] },
-    { competence_id: "c-grade", title: "Contracts", state: "expected", percent: null, assessment_id: null, codes: ["P6"] },
+    { competence_id: "c-ok", title: "Pricing", state: "assessed", percent: 80, passing_score: 75, assessment_id: "a-1", codes: ["P2"] },
+    { competence_id: "c-low", title: "Negotiation", state: "below", percent: 60, passing_score: 75, assessment_id: "a-1", codes: ["P6"] },
+    { competence_id: "c-old", title: "Closing", state: "below", percent: 50, passing_score: 75, assessment_id: "a-0", codes: ["P6"] },
+    { competence_id: "c-grade", title: "Contracts", state: "expected", percent: null, passing_score: null, assessment_id: null, codes: ["P6"] },
   ],
-};
+});
 
 async function open(person: CoverageHuman = PERSON, more: CoverageHuman[] = [], count?: number) {
   await act(async () => {

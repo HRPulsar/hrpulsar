@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { generationErrorText } from "@/components/coverage/generation-errors";
+import { useProcess } from "@/components/coverage/process-context";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/context/auth-context";
 import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
@@ -36,19 +37,12 @@ export interface SkillTarget {
   skill_status: SkillStatus;
 }
 
-export function SkillDialog({
-  step,
-  canEdit,
-  onClose,
-  onChanged,
-}: {
-  step: SkillTarget;
-  canEdit: boolean;
-  onClose: () => void;
-  onChanged: () => void;
-}) {
+export function SkillDialog({ step, onClose }: { step: SkillTarget; onClose: () => void }) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
+  // `reload`: an instruction was queued or refused - the step's status is
+  // read again.
+  const { canEdit, reload } = useProcess();
   // HRP-1201: a demo visitor has no agent runner of their own: one line
   // says where the file goes instead of a skills folder they do not have.
   const isDemo = !!useAuth().user?.tenant_is_demo;
@@ -101,9 +95,9 @@ export function SkillDialog({
   // so the reader goes back to the process instead of a progress bar.
   const leaveRunning = useCallback(() => {
     toast.success(t("instructionQueuedToast", { position: step.position }));
-    onChanged();
+    reload();
     onClose();
-  }, [step.position, t, onChanged, onClose]);
+  }, [step.position, t, reload, onClose]);
 
   const generate = useCallback(async () => {
     setError(null);
@@ -113,11 +107,11 @@ export function SkillDialog({
       leaveRunning();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("instructionFailed"));
-      onChanged();
+      reload();
     } finally {
       setStarting(false);
     }
-  }, [step.step_id, t, onChanged, leaveRunning]);
+  }, [step.step_id, t, reload, leaveRunning]);
 
   useEffect(() => {
     if (!confirmed || started.current) return;
@@ -213,6 +207,11 @@ export function SkillDialog({
           >
             {skill.content}
           </pre>
+        )}
+        {canEdit && skill?.in_library && (
+          <p className="text-xs text-muted-foreground" data-testid="coverage-skill-regenerate-note">
+            {t("regenerateKeepsVersion")}
+          </p>
         )}
         <DialogFooter>
           {canEdit && (

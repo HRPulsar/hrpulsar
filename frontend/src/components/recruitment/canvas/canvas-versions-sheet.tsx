@@ -31,11 +31,9 @@ interface CanvasVersionsSheetProps {
   onOpenChange: (open: boolean) => void;
   /** Vacancy whose audit log feeds the timeline (HRP-266). */
   vacancyId: string;
-  /** Optional pre-filter — pin one candidate when the sheet is launched
-   * from a row-level button. The Candidate input inside the sheet stays
-   * disabled in that case so the user cannot widen scope by accident. */
-  candidateVacancyId?: string;
-  /** Optional pre-filter — same posture, pins one evaluator. */
+  /** Optional pre-filter — pins one evaluator. The Evaluator input inside
+   * the sheet stays disabled in that case so the user cannot widen scope
+   * by accident. */
   evaluatorId?: string;
   /** Triggered after every successful revert so the parent grid can
    * refetch matrix aggregates and clear local optimistic state. */
@@ -55,12 +53,9 @@ interface FilterState {
   onlyDivergence: boolean;
 }
 
-function emptyFilters(
-  candidateVacancyId?: string,
-  evaluatorId?: string,
-): FilterState {
+function emptyFilters(evaluatorId?: string): FilterState {
   return {
-    candidateVacancyId: candidateVacancyId ?? "",
+    candidateVacancyId: "",
     evaluatorId: evaluatorId ?? "",
     since: "",
     until: "",
@@ -85,7 +80,6 @@ export function CanvasVersionsSheet({
   open,
   onOpenChange,
   vacancyId,
-  candidateVacancyId,
   evaluatorId,
   onReverted,
   canRevert = true,
@@ -94,7 +88,7 @@ export function CanvasVersionsSheet({
   const t = useTranslations("recruitment");
   const locale = useLocale();
   const [filters, setFilters] = useState<FilterState>(() =>
-    emptyFilters(candidateVacancyId, evaluatorId),
+    emptyFilters(evaluatorId),
   );
   const [items, setItems] = useState<AssessmentHistoryEvent[]>([]);
   const [total, setTotal] = useState(0);
@@ -189,7 +183,6 @@ export function CanvasVersionsSheet({
                 }
                 placeholder={t("canvasVersionsFilterUuidPlaceholder")}
                 data-testid="canvas-versions-filter-candidate"
-                disabled={Boolean(candidateVacancyId)}
               />
             </label>
             <label className="space-y-1">
@@ -264,7 +257,7 @@ export function CanvasVersionsSheet({
               variant="ghost"
               size="sm"
               onClick={() =>
-                setFilters(emptyFilters(candidateVacancyId, evaluatorId))
+                setFilters(emptyFilters(evaluatorId))
               }
               data-testid="canvas-versions-filter-clear"
             >

@@ -1,4 +1,4 @@
-"""Assessment endpoints: questions, human scores, versions, invites, canvas, matrix, question sets."""
+"""Assessment endpoints: questions, human scores, versions, canvas, matrix, question sets."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ from app.modules.recruitment import (
 from app.modules.recruitment.common import ensure_vacancy_unlocked
 from app.modules.recruitment.routers.common import (
     evaluates,
-    recruitment_public_limiter,
     runs_hiring,
     runs_hiring_level,
 )
@@ -38,8 +37,6 @@ from app.modules.recruitment.schemas import (
     AssessmentScoreRead,
     AssessmentScoreUpdate,
     GenerateQuestionSetRequest,
-    InviteCreate,
-    InviteRead,
     QuestionCreate,
     QuestionCreate2,
     QuestionRead,
@@ -344,85 +341,6 @@ async def revert_assessment(
     )
     response.headers["ETag"] = service.assessment_etag(result["version"])
     return result
-
-
-# ── Assessment Invites ────────────────────────────────────────────
-
-
-@router.post(
-    "/recruitment/candidate-vacancies/{cv_id}/invites",
-    response_model=InviteRead,
-    status_code=201,
-)
-async def create_invite(
-    cv_id: uuid.UUID,
-    data: InviteCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(runs_hiring),
-):
-    return await service.create_assessment_invite(
-        db, current_user.tenant_id, cv_id, data
-    )
-
-
-@router.get("/recruitment/candidate-vacancies/{cv_id}/invites")
-async def list_invites(
-    cv_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _scope: None = Depends(cv_scope),
-):
-    return await service.list_invites(db, current_user.tenant_id, cv_id)
-
-
-@router.get("/recruitment/invite/{token}")
-@recruitment_public_limiter.limit("60/minute")
-async def get_invite(
-    request: Request,
-    token: str,
-    db: AsyncSession = Depends(get_db),
-):
-    """Public endpoint — no auth, token-based access."""
-    invite = await service.get_invite_by_token(db, token)
-    if not invite:
-        from fastapi import status
-
-        raise AppError("invite_not_found_or_expired", status.HTTP_404_NOT_FOUND)
-    return invite
-
-
-@router.get("/recruitment/invite/{token}/canvas")
-@recruitment_public_limiter.limit("60/minute")
-async def get_invite_canvas(
-    request: Request,
-    token: str,
-    db: AsyncSession = Depends(get_db),
-):
-    """Public canvas for an invited evaluator — scoped to the invite's CV."""
-    return await service.get_invite_canvas(db, token)
-
-
-@router.get("/recruitment/invite/{token}/context")
-@recruitment_public_limiter.limit("60/minute")
-async def get_invite_context(
-    request: Request,
-    token: str,
-    db: AsyncSession = Depends(get_db),
-):
-    """Public bundle for the invited-evaluator page (resume + questions + vacancy)."""
-    return await service.get_invite_context(db, token)
-
-
-@router.post("/recruitment/invite/{token}/assessments")
-@recruitment_public_limiter.limit("20/minute")
-async def record_invite_assessment(
-    request: Request,
-    token: str,
-    payload: dict,
-    db: AsyncSession = Depends(get_db),
-):
-    """Public mutation: record an evaluator score via invite token."""
-    return await service.record_invite_assessment(db, token, payload)
 
 
 # ── Canvas API ────────────────────────────────────────────────────
@@ -780,7 +698,9 @@ async def delete_question_v2(
     current_user: User = Depends(runs_hiring),
     _scope: None = Depends(question_scope),
 ):
-    await question_service.soft_delete_question(db, current_user.tenant_id, question_id)
+    await question_service.soft_delete_question(
+        db, current_user.tenant_id, question_id, current_user_id=current_user.id
+    )
 
 
 @router.post(

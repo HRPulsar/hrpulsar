@@ -44,6 +44,7 @@ const HOURS: CoverageHours = {
   to_review_after: 62,
   freed: 65,
   automated: 3,
+  fact_30d: null,
 };
 
 let container: HTMLDivElement;
@@ -106,6 +107,8 @@ describe("the list", () => {
     coverage_summary: summary,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
+    owner: null,
+    preset_breakdown: null,
   });
 
   it("shows the stored percent and a dash where there is none", async () => {

@@ -37,7 +37,7 @@ async def test_detailed_results_skill_level_percent_uses_calibrated_total(
     )
 
     details = await service.get_detailed_results(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     comp = details["competences"][0]
     level = comp["skill_levels"][0]
@@ -70,7 +70,7 @@ async def test_detailed_results_skill_level_percent_restored_after_cancel(
     await service.cancel_calibration(db, tenant.id, ctx["assessment_id"])
 
     details = await service.get_detailed_results(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     level = details["competences"][0]["skill_levels"][0]
     assert level["percent_for_skill_level"] == 40, (

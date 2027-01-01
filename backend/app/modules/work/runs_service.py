@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -27,11 +26,11 @@ from app.config import settings
 from app.core.email_templates import frontend_url
 from app.core.errors import AppError
 from app.core.i18n import translate
-from app.modules.ai_settings import service as ai_settings_service
 from app.modules.ai_workforce.models import AIAgent, AIAgentKey
 from app.modules.ai_workforce.service import RUN_KEY_PREFIX, run_key_hash
-from app.modules.public_api.service import LAST_USED_RESOLUTION
-from app.modules.work import coverage
+from app.modules.ai_workforce.skill_templates import construction_of
+from app.modules.bot_skills import service as bot_skills_service
+from app.modules.public_api.service import mark_key_used
 from app.modules.work.models import WorkStep, WorkStepRun, WorkStepSkill
 from app.modules.work.schemas import RunReport
 
@@ -44,23 +43,15 @@ RUNS_PATH = "/v1/runs"
 # Where the instruction tells the runner to keep the key: the file never
 # holds it - a zip is downloaded and forwarded.
 RUN_KEY_VARIABLE = "HRPULSAR_RUN_KEY"
-# What a run reports by the construction of its instruction: a pipeline's
-# result goes out, an acceptance draft goes to the person who accepts it.
+# What a run reports, by ``skill_templates.construction_of`` its step's role.
 _STATUSES = {
     "pipeline": ("done", "escalated", "failed"),
     "acceptance": ("handed_over", "escalated", "failed"),
 }
-# The frontmatter ``skills.render`` writes.
-_CONSTRUCTION = re.compile(r"^construction: (\w+)$", re.MULTILINE)
 
 
 def runs_url() -> str:
     return f"{frontend_url()}/api{RUNS_PATH}"
-
-
-def _statuses(content: str) -> tuple[str, ...]:
-    found = _CONSTRUCTION.search(content)
-    return _STATUSES["pipeline" if found and found[1] == "pipeline" else "acceptance"]
 
 
 def _example(step_id: uuid.UUID, status: str) -> str:
@@ -72,13 +63,14 @@ def _example(step_id: uuid.UUID, status: str) -> str:
     )
 
 
-def report_section(step_id: uuid.UUID, content: str, locale: str) -> str:
+def report_section(step_id: uuid.UUID, construction: str, locale: str) -> str:
     """ "Report each run" for the end of a step's ``SKILL.md`` - added as the
     file is handed out, never stored, so an instruction made before the key
     asks for reports without a regeneration. The texts are the content
     language's; the address, the field names and the JSON are not
-    translated. The key is named by its variable only."""
-    statuses = _statuses(content)
+    translated. The key is named by its variable only. ``construction`` is
+    the step's role's, not what the text says of itself: people edit it."""
+    statuses = _STATUSES[construction]
 
     def t(key: str, **params: str) -> str:
         return translate(f"work_runs.{key}", locale, **params)
@@ -109,7 +101,18 @@ def report_section(step_id: uuid.UUID, content: str, locale: str) -> str:
     )
 
 
-def readme_section(step_id: uuid.UUID, content: str, locale: str) -> str:
+def with_report_section(
+    text: str, step_id: uuid.UUID, pack_code: str, locale: str
+) -> str:
+    """``text`` of the step's ``SKILL.md`` plus "Report each run", for a bot of
+    this role with a run key; a text that already names the step has the
+    section and does not get a second one."""
+    if str(step_id) in text:
+        return text
+    return text + report_section(step_id, construction_of(pack_code), locale)
+
+
+def readme_section(step_id: uuid.UUID, construction: str, locale: str) -> str:
     """The bundle README's part on run reports: where the key goes, one
     report with ``curl``, an HTTP node of n8n or Make, a Custom GPT
     Action - with one step of the bundle as the example."""
@@ -130,7 +133,7 @@ def readme_section(step_id: uuid.UUID, content: str, locale: str) -> str:
             f"curl -X POST {runs_url()} \\",
             f'  -H "X-API-Key: ${RUN_KEY_VARIABLE}" \\',
             '  -H "Content-Type: application/json" \\',
-            f"  -d '{_example(step_id, _statuses(content)[0])}'",
+            f"  -d '{_example(step_id, _STATUSES[construction][0])}'",
             "```",
             "",
             translate("work_runs.batches", locale),
@@ -150,28 +153,22 @@ def readme_section(step_id: uuid.UUID, content: str, locale: str) -> str:
 
 async def delivered(
     db: AsyncSession, tenant_id: uuid.UUID, skill: WorkStepSkill
-) -> str | None:
-    """The step's ``SKILL.md`` as it is handed out: the stored file, plus
-    "Report each run" while a bot - a model or code - works on the step and
-    has a run key (``coverage.ai_step_bot``) - a step moved to people is not
-    the bot's to run. The row is only read - its ``content`` stays
-    as generated."""
-    if skill.content is None:
-        return None
-    step = (
-        await db.execute(
-            select(WorkStep).where(
-                WorkStep.id == skill.step_id, WorkStep.tenant_id == tenant_id
-            )
-        )
-    ).scalar_one()
-    agent = await coverage.ai_step_bot(db, tenant_id, step)
-    if agent is None or not agent["reporting"]:
-        return skill.content
-    language = (
-        await ai_settings_service.get_or_default(db, tenant_id)
-    ).content_language
-    return skill.content + report_section(step.id, skill.content, language)
+) -> tuple[str | None, str | None, bool]:
+    """``(name, text, in the library)`` of the step's ``SKILL.md`` as it is
+    handed out: the library's current version (HRP-1363), or the text on the step while the
+    library has no skill of it - none was generated since, or an admin
+    deleted it. "Report each run" is ``bot_skills.service.handed_out``'s to
+    add; nothing is written."""
+    current = (
+        await bot_skills_service.current_bodies(db, tenant_id, [skill.step_id])
+    ).get(skill.step_id)
+    name, body = (
+        (current.name, current.body) if current else (skill.skill_name, skill.content)
+    )
+    if body is None:
+        return name, None, current is not None
+    text = await bot_skills_service.handed_out(db, tenant_id, skill.step_id, body)
+    return name, text, current is not None
 
 
 def _ref_hash(ref: str | None) -> str | None:
@@ -215,9 +212,7 @@ async def authenticate_run_key(db: AsyncSession, raw: str) -> AIAgentKey | None:
     ).scalar_one_or_none()
     if key is None:
         return None
-    now = datetime.now(UTC)
-    if key.last_used_at is None or now - key.last_used_at >= LAST_USED_RESOLUTION:
-        key.last_used_at = now
+    if mark_key_used(key):
         await db.commit()
     return key
 

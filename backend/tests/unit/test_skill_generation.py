@@ -11,9 +11,11 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+import yaml
 from app.core import billing_hooks
 from app.core.errors import AppError
 from app.modules.ai import llm_client
+from app.modules.ai import runtime as ai_runtime
 from app.modules.ai_workforce import service as agents_service
 from app.modules.competence.models import Indicator, SkillLevel
 from app.modules.primitives.models import Primitive
@@ -111,7 +113,7 @@ class TestPackChoice:
             == "bank-reconciliation"
         )
         assert skills.slugify("Συμφωνία", "Συμφωνία") == "step-skill"
-        assert len(skills.slugify("x" * 200)) == skills.NAME_MAX
+        assert len(skills.slugify("x" * 200)) == 64
         # A body that opens on a thematic break is not a frontmatter: with
         # no closing fence nothing is stripped.
         _, text = skills.render("drafting", "x", "d", "---\n\n# Body\n")
@@ -122,6 +124,13 @@ class TestPackChoice:
         )
         assert text.count("---\n") == 2
         assert text.endswith("---\n\n# Body\n")
+
+    @pytest.mark.parametrize("title", ["2024", "On", "null", "Pull requests"])
+    def test_the_name_is_read_back_as_text(self, title):
+        """HRP-1363: a bare ``2024`` is a number to YAML, and the library
+        refuses an edit of a file whose name is not text."""
+        name, text = skills.render("drafting", title, "d", "# Body")
+        assert yaml.safe_load(text.split("---\n")[1])["name"] == name
 
 
 class TestGeneration:
@@ -284,16 +293,17 @@ class TestGeneration:
         result = await coverage.compute(db, tenant.id, c.id)
         assert result["steps"][0]["skill_status"] == "failed"
 
-    async def test_a_model_refusal_says_why(
-        self, db, tenant, user, seeded, session_factory
+    @pytest.mark.parametrize("code", ai_runtime.REFUSAL_CODES)
+    async def test_a_refusal_says_why(
+        self, db, tenant, user, seeded, session_factory, code
     ):
-        # HRP-987: a model gone with no replacement is refused before the
-        # call; the row carries the reason, not the class name "AppError".
+        # HRP-987: refused before the call; the row carries the reason, not
+        # the class name "AppError".
         from app.modules.ai_settings import service as ai_settings_service
 
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1"])
-        refusal = AppError("ai_model_unavailable", 409, model="gpt-gone")
+        refusal = AppError(code, 409, model="gpt-gone")
         fake = _Fake()
         with (
             patch.object(
@@ -306,8 +316,37 @@ class TestGeneration:
             )
         assert row.status == "failed"
         assert row.error_message == refusal.detail
-        assert row.error_code == "ai_model_unavailable"
+        assert row.error_code == code
         assert fake.calls == []
+
+    @pytest.mark.parametrize("code", ai_runtime.REFUSAL_CODES)
+    async def test_a_refusal_under_the_model_call_says_why_too(
+        self, db, tenant, user, seeded, session_factory, code
+    ):
+        # HRP-1424: it ended as "service_error", which asks to try again.
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        refusal = AppError(code, 409, model="gpt-gone")
+        fake = _Fake(refusal)
+        with patch.object(llm_client, "generate_json", new=fake):
+            row = await _generate(
+                db, tenant, step["id"], user_id=user.id, session_factory=session_factory
+            )
+        assert len(fake.calls) == 1
+        assert (row.status, row.error_code) == ("failed", code)
+        assert row.error_message == refusal.detail
+
+    async def test_another_error_of_the_application_keeps_the_generic_code(
+        self, db, tenant, user, seeded, session_factory
+    ):
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P1"])
+        other = AppError("llm_base_url_not_public", 400)
+        with patch.object(llm_client, "generate_json", new=_Fake(other)):
+            row = await _generate(
+                db, tenant, step["id"], user_id=user.id, session_factory=session_factory
+            )
+        assert (row.error_code, row.error_message) == ("service_error", "AppError")
 
     async def test_generation_in_progress_is_409_until_stale(
         self, db, tenant, user, seeded, session_factory

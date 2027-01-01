@@ -3,8 +3,10 @@ import ipaddress
 import logging
 import time
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.security.utils import get_authorization_scheme_param
 from limits import parse
 from pydantic import BaseModel, Field
 from slowapi.util import get_remote_address
@@ -20,12 +22,22 @@ from app.database import get_db
 from app.modules.ai_workforce.service import RUN_KEY_PREFIX
 from app.modules.auth.dependencies import require_role
 from app.modules.auth.models import User
+from app.modules.bot_skills import access as skills_access
+from app.modules.bot_skills import service as skills_service
+from app.modules.bot_skills.router import (
+    SearchText,
+    SkipRows,
+    VersionNumber,
+    skill_file,
+)
+from app.modules.bot_skills.schemas import SkillSource
 from app.modules.company.models import Division
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.dictionary.schemas import VALID_TYPES
 from app.modules.dictionary.service import effective_is_active_expr, validate_item_type
 from app.modules.employee.models import Employee
 from app.modules.public_api import service
+from app.modules.public_api.models import APIKey
 from app.modules.public_api.schemas import (
     AssessmentBatchCreate,
     DivisionBatchCreate,
@@ -33,6 +45,14 @@ from app.modules.public_api.schemas import (
     EmployeeBatchUpdate,
     ExamBatchAssign,
     GradeBatchCreate,
+    KeyCreate,
+    KeyCreated,
+    KeyList,
+    KeyRead,
+    LibrarySkill,
+    LibrarySkillList,
+    LibrarySkillVersion,
+    LibrarySkillVersionText,
     SpecializationBatchCreate,
 )
 from app.modules.work import runs_service
@@ -40,10 +60,20 @@ from app.modules.work.runs_service import RUNS_PATH
 from app.modules.work.schemas import RunReportBatch, RunReportResult
 
 
+def presented_key(request: Request) -> str | None:
+    """The key the request carries: ``X-API-Key``, or ``Authorization:
+    Bearer`` - the one header an MCP client may let its user set."""
+    raw = request.headers.get("X-API-Key")
+    if raw:
+        return raw
+    scheme, token = get_authorization_scheme_param(request.headers.get("Authorization"))
+    return token if scheme.lower() == "bearer" and token else None
+
+
 def _get_api_key_for_rate_limit(request: Request) -> str:
     """The limiter's bucket: a digest of the key, not the key - the counters
     live in Redis under this name (HRP-1295: a bot's run key included)."""
-    raw = request.headers.get("X-API-Key")
+    raw = presented_key(request)
     if not raw:
         return get_remote_address(request)
     return "key:" + hashlib.sha256(raw.encode()).hexdigest()[:32]
@@ -98,6 +128,64 @@ async def revoke_api_key(
     current_user: User = Depends(require_role("admin")),
 ):
     await service.revoke_api_key(db, current_user.tenant_id, key_id)
+
+
+# --- The keys page (HRP-1364) ---
+
+
+def mcp_url() -> str:
+    """Where an assistant connects to the skill library.
+
+    The short ``/mcp`` is a route of the proxy. Ours has it on SaaS; a
+    self-hosted installation may run its own, where only ``/api/mcp`` is sure.
+    """
+    path = "/mcp" if settings.deployment_mode == "saas" else "/api/mcp"
+    return f"{frontend_url()}{path}"
+
+
+@router.get("/settings/api-keys", response_model=KeyList)
+async def list_keys(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """Every key of the company, the full ones included."""
+    tenant_id = current_user.tenant_id
+    # The count of ``GET /v1/skills`` itself, without its rows.
+    _, visible_skills = await skills_service.list_skills(
+        db,
+        tenant_id,
+        visible_to=skills_access.visible_to_key(),
+        process_visible_to=skills_access.process_visible_to_key(),
+        limit=0,
+    )
+    return {
+        "items": await service.list_keys(db, tenant_id),
+        "api_url": f"{frontend_url()}/api/v1",
+        "mcp_url": mcp_url(),
+        "visible_skills": visible_skills,
+    }
+
+
+@router.post("/settings/api-keys", response_model=KeyCreated, status_code=201)
+async def create_library_key(
+    data: KeyCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """A key of the skill library, read only. The value is shown once."""
+    key, raw = await service.create_library_key(
+        db, current_user.tenant_id, current_user.id, data.name
+    )
+    return KeyCreated(**KeyRead.model_validate(key).model_dump(), key=raw)
+
+
+@router.post("/settings/api-keys/{key_id}/revoke", status_code=204)
+async def revoke_key(
+    key_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+) -> None:
+    await service.revoke_key(db, current_user.tenant_id, key_id)
 
 
 # --- Public API endpoints (API key auth) ---
@@ -472,11 +560,17 @@ def _failure_allowed(bucket: str) -> bool:
         return True
 
 
+def _count_failure(request: Request) -> None:
+    """A key failed: past the address's limit the answer is 429."""
+    if not _failure_allowed(_address_bucket(client_ip(request))):
+        raise AppError("too_many_failed_attempts", status.HTTP_429_TOO_MANY_REQUESTS)
+
+
 async def _authenticated_run_key(request: Request, raw: str, db: AsyncSession):
     """The run key, or None; a failure past the address's limit is 429."""
     key = await runs_service.authenticate_run_key(db, raw)
-    if key is None and not _failure_allowed(_address_bucket(client_ip(request))):
-        raise AppError("too_many_failed_attempts", status.HTTP_429_TOO_MANY_REQUESTS)
+    if key is None:
+        _count_failure(request)
     return key
 
 
@@ -534,22 +628,225 @@ async def public_report_runs(
     return await runs_service.record_runs(db, key, data.runs)
 
 
+# --- Skill library (HRP-1364) ---
+
+
+SKILLS_PATH = "/v1/skills"
+
+
+async def authenticated_library_key(
+    request: Request, raw: str, db: AsyncSession
+) -> APIKey:
+    """The library key with this value; 401 for any other, 429 past the
+    address's limit of failures."""
+    key = await service.authenticate_library_key(db, raw)
+    if key is None:
+        _count_failure(request)
+        raise AppError("invalid_api_key", status.HTTP_401_UNAUTHORIZED)
+    return key
+
+
+async def library_key(
+    request: Request,
+    # Optional in the schema: without it the answer is our 401, not a 422.
+    x_api_key: str | None = Header(None),
+    db: AsyncSession = Depends(get_db),
+) -> APIKey:
+    if not x_api_key:
+        raise AppError("invalid_api_key", status.HTTP_401_UNAUTHORIZED)
+    return await authenticated_library_key(request, x_api_key, db)
+
+
+# One count per key for all six and the MCP server: reading a library is many
+# short calls.
+library_limit = limiter.shared_limit(
+    settings.public_api_rate_limit, scope="skill-library"
+)
+
+
+def _library_skill(card: skills_service.SkillCard) -> dict:
+    return {
+        "id": card.skill.id,
+        "name": card.skill.name,
+        "title": card.skill.title,
+        "source": card.skill.source,
+        "process_id": card.process_id,
+        "process_title": card.process_title,
+        "step_id": card.step_id,
+        "step_title": card.step_title,
+        "step_position": card.step_position,
+        "current_version": card.skill.current_version,
+        "current_version_at": card.current_version_at,
+    }
+
+
+async def library_text(
+    db: AsyncSession, key: APIKey, skill_id: uuid.UUID, number: int | None = None
+) -> LibrarySkillVersionText:
+    """A version, the current one without a number, as it is handed out."""
+    visible_to = skills_access.visible_to_key()
+    skill = await skills_service.get_skill(
+        db, key.tenant_id, skill_id, visible_to=visible_to
+    )
+    version = await skills_service.get_version(
+        db,
+        key.tenant_id,
+        skill_id,
+        skill.current_version if number is None else number,
+        visible_to=visible_to,
+    )
+    body = await skills_service.handed_out(
+        db, key.tenant_id, skill.step_id, version.body
+    )
+    read = LibrarySkillVersion.model_validate(version)
+    return LibrarySkillVersionText(**read.model_dump(), body=body)
+
+
+@router.get(
+    SKILLS_PATH,
+    response_model=LibrarySkillList,
+    summary="List the skills of the library",
+    description=(
+        "The skills whose Access is the whole company, without their texts, "
+        "the latest changed first. `q` searches the title, the name, the "
+        "process and the step; a process that is not open to the whole "
+        "company is neither shown nor found."
+    ),
+)
+@library_limit
+async def public_list_skills(
+    request: Request,
+    q: SearchText = None,
+    source: SkillSource | None = None,
+    process_id: uuid.UUID | None = None,
+    skip: SkipRows = 0,
+    limit: int = Query(50, ge=1, le=100),
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    cards, total = await skills_service.list_skills(
+        db,
+        key.tenant_id,
+        visible_to=skills_access.visible_to_key(),
+        process_visible_to=skills_access.process_visible_to_key(),
+        q=q,
+        source=source,
+        process_id=process_id,
+        skip=skip,
+        limit=limit,
+    )
+    return {"items": [_library_skill(card) for card in cards], "total": total}
+
+
+@router.get(
+    SKILLS_PATH + "/{skill_id}",
+    response_model=LibrarySkill,
+    summary="One skill, without its text",
+)
+@library_limit
+async def public_get_skill(
+    request: Request,
+    skill_id: uuid.UUID,
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    return _library_skill(
+        await skills_service.get_card(
+            db,
+            key.tenant_id,
+            skill_id,
+            visible_to=skills_access.visible_to_key(),
+            process_visible_to=skills_access.process_visible_to_key(),
+        )
+    )
+
+
+@router.get(
+    SKILLS_PATH + "/{skill_id}/skill.md",
+    response_class=Response,
+    summary="The current SKILL.md",
+)
+@library_limit
+async def public_download_skill(
+    request: Request,
+    skill_id: uuid.UUID,
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    return skill_file((await library_text(db, key, skill_id)).body)
+
+
+@router.get(
+    SKILLS_PATH + "/{skill_id}/versions",
+    response_model=list[LibrarySkillVersion],
+    summary="The versions of a skill, the current one first, without their texts",
+)
+@library_limit
+async def public_list_skill_versions(
+    request: Request,
+    skill_id: uuid.UUID,
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    return await skills_service.list_versions(
+        db, key.tenant_id, skill_id, visible_to=skills_access.visible_to_key()
+    )
+
+
+@router.get(
+    SKILLS_PATH + "/{skill_id}/versions/{version}",
+    response_model=LibrarySkillVersionText,
+    summary="One version with its text",
+)
+@library_limit
+async def public_get_skill_version(
+    request: Request,
+    skill_id: uuid.UUID,
+    version: VersionNumber,
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    return await library_text(db, key, skill_id, version)
+
+
+@router.get(
+    SKILLS_PATH + "/{skill_id}/versions/{version}/skill.md",
+    response_class=Response,
+    summary="The SKILL.md of one version",
+)
+@library_limit
+async def public_download_skill_version(
+    request: Request,
+    skill_id: uuid.UUID,
+    version: VersionNumber,
+    key: APIKey = Depends(library_key),
+    db: AsyncSession = Depends(get_db),
+):
+    return skill_file((await library_text(db, key, skill_id, version)).body)
+
+
 # --- OpenAPI spec ---
+
+
+SpecReader = Literal["run", "library", "full"]
 
 
 async def _spec_reader(
     request: Request,
     x_api_key: str = Header(...),
     db: AsyncSession = Depends(get_db),
-) -> bool:
-    """Who reads the spec: True for a bot's run key, False for a public API
-    key. A bot imports it as a Custom GPT Action."""
+) -> SpecReader:
+    """Whose key reads the spec: a bot's run key - a bot imports it as a
+    Custom GPT Action -, a skill library key or a public API key."""
     if x_api_key.startswith(RUN_KEY_PREFIX):
         if await _authenticated_run_key(request, x_api_key, db) is None:
             raise AppError("invalid_api_key", status.HTTP_401_UNAUTHORIZED)
-        return True
+        return "run"
+    if x_api_key.startswith(service.LIBRARY_KEY_PREFIX):
+        await authenticated_library_key(request, x_api_key, db)
+        return "library"
     if await service.authenticate_api_key(db, x_api_key) is not None:
-        return False
+        return "full"
     raise AppError("invalid_api_key", status.HTTP_401_UNAUTHORIZED)
 
 
@@ -557,19 +854,25 @@ async def _spec_reader(
 @limiter.limit(settings.public_api_rate_limit)
 async def public_openapi_spec(
     request: Request,
-    run_key: bool = Depends(_spec_reader),
+    reader: SpecReader = Depends(_spec_reader),
 ):
-    """Return OpenAPI spec filtered to Public API v1 endpoints only - to the
-    run report alone for a bot's run key, the one endpoint it opens."""
+    """Return OpenAPI spec filtered to Public API v1 endpoints only - and of
+    those, to the ones the key opens: the run report for a bot's run key, the
+    skill library for its key, the rest for a public API key."""
     from fastapi.openapi.utils import get_openapi
 
     # Built from the kept routes alone, so ``components`` holds exactly the
     # schemas their paths use - a bot's spec carries nothing of the rest.
+    def opens(path: str) -> bool:
+        if reader == "run":
+            return path.endswith(RUNS_PATH)
+        in_library = f"{path}/".startswith(f"/api{SKILLS_PATH}/")
+        return in_library if reader == "library" else not in_library
+
     kept = [
         route
         for route in request.app.routes
-        if "/v1/" in (path := getattr(route, "path", ""))
-        and (not run_key or path.endswith(RUNS_PATH))
+        if "/v1/" in (path := getattr(route, "path", "")) and opens(path)
     ]
     full_schema = get_openapi(
         title=f"{settings.brand_name} Public API",
@@ -579,12 +882,44 @@ async def public_openapi_spec(
     )
     # The paths carry ``/api``; an Action importer needs the host too.
     full_schema["servers"] = [{"url": frontend_url()}]
+    if reader == "library":
+        full_schema["info"]["description"] = (
+            "Read-only access to the company's library of bot skills "
+            "(`SKILL.md` files).\n\n"
+            "## Authentication\n"
+            "Pass a library key (`hrps_...`) via the `X-API-Key` header. An "
+            "admin creates it on the API keys page. It reads the skills whose "
+            "Access is the whole company and opens nothing else of the API.\n\n"
+            "## Rate Limiting\n"
+            f"{settings.public_api_rate_limit} per key, the `/v1/skills` "
+            'endpoints together with the MCP server; past it, `429` with `{"error": "Rate limit exceeded: '
+            '..."}`.\n\n'
+            "## Errors\n"
+            "An error carries a stable top-level `code` and a human-readable "
+            "`detail`: `401 invalid_api_key` for a missing, unknown or revoked "
+            "key; `404 bot_skill_not_found` for a skill or a version that does "
+            "not exist, was deleted or is not open to the whole company; `429 "
+            "too_many_failed_attempts` for repeated failed keys from one "
+            "address. A parameter that fails validation answers `422` with no "
+            "`code`; its `detail` is a list of objects with `loc`, `msg` and "
+            "`type`."
+        )
+        # Optional in the route only, for a missing key to answer 401: a
+        # client generated from here must ask for it.
+        for path in full_schema["paths"].values():
+            for param in path["get"]["parameters"]:
+                if param["name"].lower() == "x-api-key":
+                    param["required"] = True
+                    param["schema"] = {"type": "string"}
+        return full_schema
     full_schema["info"]["title"] = f"{settings.brand_name} Public API"
     full_schema["info"]["description"] = (
         f"{settings.brand_name} Public API for external integrations.\n\n"
         "## Authentication\n"
         "All endpoints require an API key passed via the `X-API-Key` header.\n"
-        f"API keys can be created by tenant admins via the {settings.brand_name} dashboard.\n\n"
+        f"API keys can be created by tenant admins via the {settings.brand_name} dashboard.\n"
+        "The skill library (`/v1/skills`) opens with a key of its own, which "
+        "gets its own specification here.\n\n"
         "## Rate Limiting\n"
         f"All endpoints are rate-limited to {settings.public_api_rate_limit} per API key; "
         f"bot run reports (`/v1/runs`) to {settings.public_api_runs_rate_limit} "

@@ -1,7 +1,6 @@
 """Candidate assessments: question CRUD + PDF export, human assessment
-scores with optimistic locking (HRP-266 versions/revert), assessment
-invites (public token flow), canvas API and the compact assessment
-matrix (HRP-265).
+scores with optimistic locking (HRP-266 versions/revert), canvas API and
+the compact assessment matrix (HRP-265).
 
 Split out of ``service.py`` (project-review #7); see ``service.py`` for
 the delegating namespace.
@@ -10,7 +9,7 @@ the delegating namespace.
 import logging
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from fastapi import Request, status
@@ -24,7 +23,6 @@ from app.modules.recruitment import audit_service
 from app.modules.recruitment.common import (
     _get_candidate,
     _get_vacancy,
-    _publish_event,
     candidate_display_name,
     ensure_vacancy_unlocked,
     normalize_competence_id,
@@ -35,7 +33,6 @@ from app.modules.recruitment.models import (
     AIAssessment,
     AssessmentInvite,
     Candidate,
-    CandidateFile,
     CandidateQuestion,
     CandidateVacancy,
     HumanAssessment,
@@ -48,11 +45,9 @@ from app.modules.recruitment.models import (
 from app.modules.recruitment.schemas import (
     AssessmentScoreCreate,
     AssessmentScoreUpdate,
-    InviteCreate,
     QuestionCreate,
     QuestionUpdate,
 )
-from app.modules.recruitment.scope import refuse_fenced_assignees
 from app.modules.recruitment.score_normalization import (
     compute_normalized_ai_score,
     gap_reaches,
@@ -60,7 +55,6 @@ from app.modules.recruitment.score_normalization import (
     scale_percent,
     weighted_levels,
 )
-from app.modules.storage.models import File
 
 logger = logging.getLogger(__name__)
 
@@ -842,403 +836,6 @@ def _assessment_to_read(ha: HumanAssessment) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Assessment Invites
-# ---------------------------------------------------------------------------
-
-
-async def create_assessment_invite(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    cv_id: uuid.UUID,
-    data: InviteCreate,
-) -> dict:
-    """Create invite link for an external evaluator and email it (FR-20)."""
-    import logging
-    import secrets
-
-    logger = logging.getLogger(__name__)
-
-    result = await db.execute(
-        select(CandidateVacancy)
-        .options(
-            selectinload(CandidateVacancy.candidate).selectinload(Candidate.person),
-            selectinload(CandidateVacancy.vacancy),
-        )
-        .where(
-            CandidateVacancy.id == cv_id,
-            CandidateVacancy.tenant_id == tenant_id,
-        )
-    )
-    cv = result.scalar_one_or_none()
-    if not cv:
-        raise AppError("candidate_vacancy_link_not_found", status.HTTP_404_NOT_FOUND)
-    await refuse_fenced_assignees(db, tenant_id, cv.vacancy_id, emails={data.email})
-
-    token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(UTC) + timedelta(days=data.expires_in_days)
-
-    invite = AssessmentInvite(
-        tenant_id=tenant_id,
-        candidate_vacancy_id=cv_id,
-        token=token,
-        email=data.email,
-        evaluator_name=data.evaluator_name,
-        status="pending",
-        expires_at=expires_at,
-    )
-    db.add(invite)
-    await db.commit()
-    await db.refresh(invite)
-
-    try:
-        from app.core.email import enqueue_email
-        from app.core.email_templates import render_recruitment_invite_email
-        from app.core.i18n import resolve_locale, translate
-        from app.modules.company.models import Tenant
-
-        vacancy_title = cv.vacancy.title if cv.vacancy else None
-        # i18n F4: the external evaluator has no account, so the tenant
-        # default is the only locale signal for this recipient.
-        tenant = await db.get(Tenant, tenant_id)
-        locale = resolve_locale(
-            tenant_default=tenant.default_locale if tenant else None
-        )
-        candidate_name = candidate_display_name(
-            cv.candidate, fallback=translate("email.fallback.unnamed", locale)
-        )
-        subject, html_body = render_recruitment_invite_email(
-            token,
-            candidate_name,
-            vacancy_title,
-            expires_in_days=data.expires_in_days,
-            locale=locale,
-        )
-        enqueue_email(
-            data.email,
-            subject,
-            html_body,
-            tenant_id=str(tenant_id),
-            template_code="recruitment.assessment_invite",
-        )
-    except Exception:
-        logger.exception("Failed to enqueue recruitment invite email for cv=%s", cv_id)
-
-    return _invite_to_read(invite)
-
-
-async def list_invites(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    cv_id: uuid.UUID,
-) -> list[dict]:
-    """List all invite links for a candidate-vacancy."""
-    result = await db.execute(
-        select(AssessmentInvite).where(
-            AssessmentInvite.candidate_vacancy_id == cv_id,
-            AssessmentInvite.tenant_id == tenant_id,
-        )
-    )
-    return [_invite_to_read(inv) for inv in result.scalars().all()]
-
-
-async def _resolve_invite(db: AsyncSession, token: str) -> AssessmentInvite:
-    """Fetch a non-expired invite by token. Raise 401/410 otherwise."""
-    result = await db.execute(
-        select(AssessmentInvite).where(AssessmentInvite.token == token)
-    )
-    invite = result.scalar_one_or_none()
-    if not invite:
-        raise AppError("invite_not_found", status.HTTP_404_NOT_FOUND)
-    if invite.expires_at < datetime.now(UTC):
-        invite.status = "expired"
-        await db.commit()
-        raise AppError("invite_expired", status.HTTP_410_GONE)
-    return invite
-
-
-async def get_invite_context(db: AsyncSession, token: str) -> dict:
-    """Bundle invite + vacancy + candidate + latest resume + questions for the public page."""
-    from app.core.s3 import get_presigned_url
-
-    invite = await _resolve_invite(db, token)
-
-    cv_result = await db.execute(
-        select(CandidateVacancy)
-        .options(
-            selectinload(CandidateVacancy.candidate).selectinload(Candidate.person),
-            selectinload(CandidateVacancy.vacancy),
-        )
-        .where(CandidateVacancy.id == invite.candidate_vacancy_id)
-    )
-    cv = cv_result.scalar_one_or_none()
-    if not cv:
-        raise AppError("candidate_vacancy_not_found", status.HTTP_404_NOT_FOUND)
-
-    # i18n F7: no English "(unnamed)" on the wire — the public invite page
-    # localizes the empty-name fallback itself.
-    candidate_name = candidate_display_name(cv.candidate, fallback="")
-
-    resume_result = await db.execute(
-        select(CandidateFile)
-        .where(CandidateFile.candidate_id == cv.candidate_id)
-        .order_by(CandidateFile.created_at.desc())
-        .limit(1)
-    )
-    resume = resume_result.scalar_one_or_none()
-
-    resume_url = None
-    if resume and resume.file_id:
-        file_record = await db.get(File, resume.file_id)
-        if file_record:
-            resume_url = get_presigned_url(file_record.path)
-
-    q_result = await db.execute(
-        select(CandidateQuestion)
-        .where(
-            CandidateQuestion.candidate_id == cv.candidate_id,
-            CandidateQuestion.vacancy_id == cv.vacancy_id,
-            CandidateQuestion.tenant_id == invite.tenant_id,
-        )
-        .order_by(CandidateQuestion.sort_order)
-    )
-    questions = [_question_to_read(q) for q in q_result.scalars().all()]
-
-    return {
-        "invite": _invite_to_read(invite),
-        "vacancy_id": cv.vacancy_id,
-        "vacancy_title": cv.vacancy.title if cv.vacancy else None,
-        "candidate_id": cv.candidate_id,
-        "candidate_name": candidate_name,
-        "resume_url": resume_url,
-        "resume_filename": resume.original_filename if resume else None,
-        "resume_mime_type": resume.mime_type if resume else None,
-        "questions": questions,
-    }
-
-
-async def get_invite_canvas(db: AsyncSession, token: str) -> dict:
-    """Public canvas, scoped to the invited evaluator's candidate-vacancy."""
-    invite = await _resolve_invite(db, token)
-    result = await db.execute(
-        select(CandidateVacancy).where(
-            CandidateVacancy.id == invite.candidate_vacancy_id
-        )
-    )
-    cv = result.scalar_one_or_none()
-    if not cv:
-        raise AppError("candidate_vacancy_not_found", status.HTTP_404_NOT_FOUND)
-    canvas = await get_canvas(db, cv.tenant_id, cv.vacancy_id)
-    canvas["candidates"] = [
-        c
-        for c in canvas["candidates"]
-        if c.get("candidate_vacancy_id") == invite.candidate_vacancy_id
-    ]
-    canvas["evaluator_id"] = f"invite:{token}"
-    canvas["evaluator_name"] = invite.evaluator_name or invite.email
-    canvas["evaluators"] = [
-        {
-            "id": canvas["evaluator_id"],
-            "name": canvas["evaluator_name"],
-        }
-    ]
-    return canvas
-
-
-async def record_invite_assessment(db: AsyncSession, token: str, payload: dict) -> dict:
-    """Public mutation: record an evaluator's score via invite token.
-
-    Tenant pays for the assessment (their hire pipeline benefits) — we explicitly
-    call the billing hooks here because the wrapper-based path can't see
-    `tenant_id` through a public token signature.
-    """
-    from app.core import billing_hooks
-
-    invite = await _resolve_invite(db, token)
-
-    cv_id_raw = payload.get("candidate_vacancy_id")
-    competence_id = payload.get("competence_id")
-    score = payload.get("score")
-    comment = payload.get("comment")
-
-    if not competence_id:
-        raise AppError("competence_id_required", status.HTTP_400_BAD_REQUEST)
-
-    if cv_id_raw and str(cv_id_raw) != str(invite.candidate_vacancy_id):
-        raise AppError(
-            "invite_token_candidate_vacancy_mismatch", status.HTTP_403_FORBIDDEN
-        )
-
-    try:
-        competence_uuid = uuid.UUID(str(competence_id))
-    except (ValueError, TypeError):
-        raise AppError("competence_id_must_be_uuid", status.HTTP_400_BAD_REQUEST)
-
-    # Validate that competence belongs to the vacancy's profile so anonymous
-    # evaluators can't pollute human_assessments with arbitrary UUIDs.
-    cv_lookup = await db.execute(
-        select(CandidateVacancy).where(
-            CandidateVacancy.id == invite.candidate_vacancy_id
-        )
-    )
-    cv_obj = cv_lookup.scalar_one_or_none()
-    if cv_obj:
-        profile_lookup = await db.execute(
-            select(VacancyProfile).where(
-                VacancyProfile.vacancy_id == cv_obj.vacancy_id,
-                VacancyProfile.tenant_id == invite.tenant_id,
-            )
-        )
-        profile = profile_lookup.scalar_one_or_none()
-        allowed_ids: set[str] = set()
-        if profile and profile.profile_data:
-            for item in profile.profile_data.get("competences", []) or []:
-                if isinstance(item, dict):
-                    raw = item.get("id") or item.get("name")
-                    norm = normalize_competence_id(raw) if raw else None
-                    if norm is not None:
-                        allowed_ids.add(str(norm))
-        if allowed_ids and str(competence_uuid) not in allowed_ids:
-            raise AppError(
-                "competence_id_not_in_vacancy_profile",
-                status.HTTP_400_BAD_REQUEST,
-            )
-
-    score_value = float(score) if score is not None else None
-
-    # Bill the inviting tenant before mutating; precheck raises 402 on shortfall.
-    await billing_hooks.precheck_action(
-        db, invite.tenant_id, "recruitment.record_assessment"
-    )
-
-    result = await db.execute(
-        select(HumanAssessment).where(
-            HumanAssessment.candidate_vacancy_id == invite.candidate_vacancy_id,
-            HumanAssessment.competence_id == competence_uuid,
-            HumanAssessment.tenant_id == invite.tenant_id,
-            HumanAssessment.invite_id == invite.id,
-        )
-    )
-    existing = result.scalar_one_or_none()
-
-    if existing:
-        existing.score = score_value
-        existing.comment = comment
-        existing.version = existing.version + 1
-        await db.commit()
-        await db.refresh(existing)
-        flipped_completed = False
-        if invite.status == "opened":
-            invite.status = "completed"
-            await db.commit()
-            flipped_completed = True
-        await billing_hooks.consume_action(
-            db, invite.tenant_id, None, "recruitment.update_assessment"
-        )
-        if flipped_completed:
-            await _publish_event(
-                "recruitment.invite.completed",
-                {
-                    "tenant_id": str(invite.tenant_id),
-                    "invite_id": str(invite.id),
-                    "cv_id": str(invite.candidate_vacancy_id),
-                    "evaluator_name": invite.evaluator_name or invite.email,
-                    "candidate_name": None,
-                },
-            )
-        # FR-28: token flow — audit recorded in-body because the wrapper
-        # can't see the inviting tenant through a token signature.
-        await audit_service.record_event(
-            db,
-            tenant_id=invite.tenant_id,
-            user_id=None,
-            action="assessment.invite_submit",
-            entity_type="assessment",
-            entity_id=existing.id,
-            payload_diff={"invite_id": str(invite.id), "version": existing.version},
-        )
-        return _assessment_to_read(existing)
-
-    ha = HumanAssessment(
-        tenant_id=invite.tenant_id,
-        candidate_vacancy_id=invite.candidate_vacancy_id,
-        competence_id=competence_uuid,
-        evaluator_id=None,
-        evaluator_name=invite.evaluator_name or invite.email,
-        invite_id=invite.id,
-        score=score_value,
-        comment=comment,
-        version=1,
-    )
-    db.add(ha)
-    flipped_completed = False
-    if invite.status == "opened":
-        invite.status = "completed"
-        flipped_completed = True
-    await db.commit()
-    await db.refresh(ha)
-    await billing_hooks.consume_action(
-        db, invite.tenant_id, None, "recruitment.record_assessment"
-    )
-    if flipped_completed:
-        await _publish_event(
-            "recruitment.invite.completed",
-            {
-                "tenant_id": str(invite.tenant_id),
-                "invite_id": str(invite.id),
-                "cv_id": str(invite.candidate_vacancy_id),
-                "evaluator_name": invite.evaluator_name or invite.email,
-                "candidate_name": None,
-            },
-        )
-    # FR-28: token flow — see comment on the existing-row branch above.
-    await audit_service.record_event(
-        db,
-        tenant_id=invite.tenant_id,
-        user_id=None,
-        action="assessment.invite_submit",
-        entity_type="assessment",
-        entity_id=ha.id,
-        payload_diff={"invite_id": str(invite.id), "version": 1},
-    )
-    return _assessment_to_read(ha)
-
-
-async def get_invite_by_token(db: AsyncSession, token: str) -> dict | None:
-    """Get invite by token (public, no auth needed)."""
-    result = await db.execute(
-        select(AssessmentInvite).where(AssessmentInvite.token == token)
-    )
-    invite = result.scalar_one_or_none()
-    if not invite:
-        return None
-
-    # Check expiry
-    if invite.expires_at < datetime.now(UTC):
-        invite.status = "expired"
-        await db.commit()
-
-    # Update status to opened if pending
-    if invite.status == "pending":
-        invite.status = "opened"
-        await db.commit()
-
-    return _invite_to_read(invite)
-
-
-def _invite_to_read(invite: AssessmentInvite) -> dict:
-    return {
-        "id": invite.id,
-        "candidate_vacancy_id": invite.candidate_vacancy_id,
-        "token": invite.token,
-        "email": invite.email,
-        "evaluator_name": invite.evaluator_name,
-        "status": invite.status,
-        "expires_at": invite.expires_at,
-        "created_at": invite.created_at,
-    }
-
-
-# ---------------------------------------------------------------------------
 # Canvas API
 # ---------------------------------------------------------------------------
 
@@ -1645,7 +1242,7 @@ def _load_manager_cell_scores(
     silently mixed with a round-less one.
 
     HRP-507: manager scores live in two tables. ``HumanAssessment`` is the
-    legacy/Canvas surface (inline cell editing, the old invite flow), and
+    legacy/Canvas surface (inline cell editing, the retired invite form), and
     it is the only one the matrix used to read — which is why DIVERGENCE
     was always empty: the product flow (Manager assessments on the
     candidate page, HRP-186) writes ``AssessmentCompetenceScore`` rows

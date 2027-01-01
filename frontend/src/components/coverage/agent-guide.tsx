@@ -12,9 +12,11 @@ import { Bot, ChevronRight, FileText } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { RegisterAgentInline } from "@/components/coverage/register-agent-inline";
-import { codeDoes, hoursAfter } from "@/components/coverage/process-lanes";
+import { useProcess } from "@/components/coverage/process-context";
+import { hoursAfter, roleStep, wantsBot } from "@/components/coverage/process-lanes";
+import { BotSkillLink } from "@/components/coverage/row-links";
 import { instructionLabel } from "@/components/coverage/step-panel";
-import { CANDIDATE_MODES, type CoverageStep } from "@/lib/api/work";
+import type { CoverageStep } from "@/lib/api/work";
 
 interface AgentGroup {
   packCode: string;
@@ -33,20 +35,18 @@ function freedHours(step: CoverageStep): number {
   return (step.hours_per_year ?? 0) - (hoursAfter(step) ?? 0);
 }
 
-/** The steps AI takes, grouped by AI role. A step is in when its verdict is
- * `agent` - an AI role covers it and the company named no person to do it -
- * and its mode is one AI produces work in; HRP-1324: not one code does - it
- * needs no bot and no instruction. Largest yearly hours first; the
- * first step's position settles a tie.
+/** The steps AI takes, grouped by AI role. A step is in when AI does it -
+ * the backend's word (`ai_step`): an AI role covers it, the company named no
+ * person to do it and its mode is one AI produces work in; HRP-1324: not one
+ * code does - it needs no bot and no instruction. Largest yearly hours
+ * first; the first step's position settles a tie.
  * `backend/app/modules/work/bundle.py::agent_groups` is the same rule, so
  * the downloaded README lists what this section shows. */
 export function agentGroups(steps: CoverageStep[]): AgentGroup[] {
   const groups = new Map<string, AgentGroup>();
   for (const step of [...steps].sort((a, b) => a.position - b.position)) {
     const code = step.agent?.pack_code;
-    if (step.verdict !== "agent" || !code || !step.mode || !CANDIDATE_MODES.includes(step.mode) || codeDoes(step)) {
-      continue;
-    }
+    if (!code || !roleStep(step)) continue;
     // One group per pack, not per code: the tenant's own pack may share a
     // built-in one's code (HRP-911).
     const key = step.agent?.pack_id ?? code;
@@ -67,27 +67,16 @@ export function agentGroups(steps: CoverageStep[]): AgentGroup[] {
 
 interface AgentGuideProps {
   steps: CoverageStep[];
-  canEdit: boolean;
-  /** HRP-1286: the process is archived - an off button says so, not who may edit. */
-  archived?: boolean;
-  canRegisterAgent: boolean;
   packLabel: (code: string | null) => string;
   /** Opens the step's instruction dialog - the page owns it. */
   onSkill: (step: CoverageStep) => void;
-  onChanged: () => void;
 }
 
-export function AgentGuide({
-  steps,
-  canEdit,
-  archived = false,
-  canRegisterAgent,
-  packLabel,
-  onSkill,
-  onChanged,
-}: AgentGuideProps) {
+export function AgentGuide({ steps, packLabel, onSkill }: AgentGuideProps) {
   const t = useTranslations("coverage");
   const locale = useLocale();
+  // HRP-1286: on an archived process an off button says so, not who may edit.
+  const { canEdit, archived, canRegisterAgent, reload } = useProcess();
   // The process of the page: a bot named for a role is put on steps read
   // again at that moment, not on the ones this list was drawn from.
   const containerId = useParams<{ id?: string }>()?.id;
@@ -115,7 +104,8 @@ export function AgentGuide({
             const testId = `coverage-guide-group-${group.packCode}`;
             // HRP-1325: a bot stands on a step, named under it; the role's
             // line only says where none was put yet.
-            const noBot = group.steps.some((s) => !s.agent?.agent_id);
+            const free = group.steps.filter((s) => wantsBot(s, group.packId));
+            const noBot = free.length > 0;
             return (
               <li
                 key={group.packId ?? group.packCode}
@@ -142,12 +132,12 @@ export function AgentGuide({
                     packId={group.packId}
                     // HRP-1325: one bot for the role's steps that have none -
                     // named here, it is put on each of them.
-                    stepIds={group.steps.filter((s) => !s.agent?.agent_id).map((s) => s.step_id)}
+                    stepIds={free.map((s) => s.step_id)}
                     readyStepIds={group.steps.filter((s) => s.skill_status === "ready").map((s) => s.step_id)}
                     containerId={containerId}
                     packManual={group.steps.every((s) => s.agent?.pack_manual)}
                     testId={`${testId}-use-agent`}
-                    onRegistered={onChanged}
+                    onRegistered={reload}
                   />
                 )}
                 <ul className="space-y-1.5">
@@ -161,22 +151,25 @@ export function AgentGuide({
                           </span>
                         )}
                       </span>
-                      <Button
-                        size="sm"
-                        variant={step.skill_status === "ready" ? "outline" : "ghost"}
-                        disabled={step.skill_status === "generating" || (!canEdit && step.skill_status !== "ready")}
-                        title={
-                          !canEdit && step.skill_status !== "ready"
-                            ? t(archived ? "archivedReadOnly" : "instructionReadOnlyHint")
-                            : undefined
-                        }
-                        onClick={() => onSkill(step)}
-                        data-testid={`coverage-guide-skill-${step.step_id}`}
-                        data-status={step.skill_status}
-                      >
-                        <FileText className="size-3.5" />
-                        {instructionLabel(t, step.skill_status)}
-                      </Button>
+                      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <BotSkillLink step={step} testId={`coverage-guide-link-bot-skill-${step.step_id}`} />
+                        <Button
+                          size="sm"
+                          variant={step.skill_status === "ready" ? "outline" : "ghost"}
+                          disabled={step.skill_status === "generating" || (!canEdit && step.skill_status !== "ready")}
+                          title={
+                            !canEdit && step.skill_status !== "ready"
+                              ? t(archived ? "archivedReadOnly" : "instructionReadOnlyHint")
+                              : undefined
+                          }
+                          onClick={() => onSkill(step)}
+                          data-testid={`coverage-guide-skill-${step.step_id}`}
+                          data-status={step.skill_status}
+                        >
+                          <FileText className="size-3.5" />
+                          {instructionLabel(t, step.skill_status)}
+                        </Button>
+                      </span>
                     </li>
                   ))}
                 </ul>

@@ -9,12 +9,12 @@ import { useLocale, useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { LANE_LOOK, LaneIcon } from "@/components/coverage/lane-look";
+import { useProcess } from "@/components/coverage/process-context";
 import {
   LANES,
   LANE_LABEL,
   type Lane,
   NEXT_ACTION_LABEL,
-  type TodoContext,
   botNames,
   hoursAfter,
   hoursSummary,
@@ -37,21 +37,15 @@ function needsPerson(todos: TodoKey[]): boolean {
 
 export function ProcessTable({
   coverage,
-  ctx,
   focus,
   selected,
   openItems,
   onSelect,
   onOpen = onSelect,
-  archived = false,
 }: {
   coverage: Coverage;
-  ctx: TodoContext;
   focus: TodoKey | null;
   selected: string | null;
-  /** HRP-1286: an archived process is history - the next-action buttons are
-   * off and say why; a row still opens its step. */
-  archived?: boolean;
   /** All open items of the process, To finish's sum. */
   openItems: number;
   /** A row's click or Enter - a second one on the open step closes it. */
@@ -61,12 +55,15 @@ export function ProcessTable({
 }) {
   const t = useTranslations("coverage");
   const locale = useLocale();
+  // HRP-1286: an archived process is history - the next-action buttons are
+  // off and say why; a row still opens its step.
+  const { archived } = useProcess();
   const metaOf = useStepMeta();
   const secondOf = useStepSecondLine();
   const [filter, setFilter] = useState<Filter>("all");
   const round = (value: number) => Math.round(value).toLocaleString(locale);
   const h = hoursSummary(coverage.hours);
-  const rows = coverage.steps.map((row) => ({ row, lane: laneOf(row), todos: stepTodos(row, ctx) }));
+  const rows = coverage.steps.map((row) => ({ row, lane: laneOf(row), todos: stepTodos(row) }));
   const shown = (r: (typeof rows)[number]) =>
     filter === "all" ? true : filter === "needs_person" ? needsPerson(r.todos) : r.lane === filter;
   const people = rows.filter((r) => needsPerson(r.todos)).length;
@@ -186,7 +183,7 @@ export function ProcessTable({
                       second={secondOf({ ...row, accountable: null, needs_accountable: false }, r.lane)}
                       dim={focus !== null && !r.todos.includes(focus)}
                       selected={row.step_id === selected}
-                      action={nextAction(row, ctx)}
+                      action={nextAction(row)}
                       archived={archived}
                       round={round}
                       onSelect={() => onSelect(row.step_id)}
@@ -300,7 +297,7 @@ function StepRow({
       <td className="whitespace-nowrap px-3 py-2.5 text-xs tabular-nums">
         {row.hours_per_year === null
           ? <span className="text-muted-foreground">{t("noHours")}</span>
-          : lane === "people"
+          : (row.hours_lane ?? "people") === "people"
             ? t("hoursValue", { hours: round(row.hours_per_year) })
             : t("hoursBeforeAfter", { before: round(row.hours_per_year), after: round(after ?? 0) })}
       </td>

@@ -80,7 +80,7 @@ test.describe("Admin section access", () => {
       timeout: 15000,
     });
     await expect(page.getByTestId("sidebar-link-invitations")).toBeVisible();
-    for (const id of ["dictionaries", "import", "roles", "ai-settings"]) {
+    for (const id of ["dictionaries", "import", "roles", "ai-settings", "api-keys"]) {
       await expect(page.getByTestId(`sidebar-link-${id}`)).toHaveCount(0);
     }
   });
@@ -976,5 +976,50 @@ test.describe("Section access matrix (HRP-820)", () => {
       const read = await request.get(`${API_BASE}${path}`, { headers: hmAuth });
       expect(read.status(), path).toBe(403);
     }
+  });
+});
+
+/**
+ * HRP-1361: the skill library opens for the admin and for whoever sees at
+ * least one skill; a member who sees none has neither the entry nor the page.
+ */
+test.describe("Bot skills access", () => {
+  test("a member gets the entry with the first skill open to them", async ({ page }) => {
+    const admin = await registerUser(page);
+    const member = await provisionTenantMember(
+      { page, accessToken: admin.accessToken },
+      { roleCode: "employee", firstName: "Skill", lastName: "Reader" },
+    );
+    await setAuthTokens(page, member.accessToken, member.refreshToken);
+    await page.goto("/dashboard");
+    await expect(page.getByTestId("sidebar-nav")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId("sidebar-link-bot-skills")).toHaveCount(0);
+
+    await page.goto("/bot-skills");
+    await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15000 });
+    await expectPermissionToast(page);
+
+    const headers = { Authorization: `Bearer ${admin.accessToken}` };
+    const uploaded = await page.request.post(`${API_BASE}/bot-skills/upload`, {
+      headers,
+      multipart: {
+        file: {
+          name: "SKILL.md",
+          mimeType: "text/markdown",
+          buffer: Buffer.from("---\nname: shared-skill\n---\n# Shared skill\n"),
+        },
+      },
+    });
+    if (!uploaded.ok()) throw new Error(`upload failed: ${await uploaded.text()}`);
+    const { id } = await uploaded.json();
+    const opened = await page.request.put(`${API_BASE}/bot-skills/${id}/access`, {
+      headers,
+      data: { visibility: "company", rules: [] },
+    });
+    if (!opened.ok()) throw new Error(`access failed: ${await opened.text()}`);
+
+    await page.goto("/dashboard");
+    await page.getByTestId("sidebar-link-bot-skills").click();
+    await expect(page.getByTestId(`bot-skills-row-${id}`)).toBeVisible({ timeout: 15000 });
   });
 });

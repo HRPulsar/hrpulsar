@@ -5,6 +5,9 @@
 // each item does is the button's old job; who sees which is in the list
 // page's test. HRP-1286: an archived one is restored from the same kebab.
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { NextIntlClientProvider } from "next-intl";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -123,6 +126,16 @@ it("deletes only after the confirm", async () => {
 
   expect(deleteContainer).toHaveBeenCalledExactlyOnceWith("p-1");
   expect(onDeleted).toHaveBeenCalledOnce();
+});
+
+// The keys of `bot_skills` are SET NULL: a text a person counts as deleted
+// would still be read in the library, over the API and MCP.
+it("says before the delete that the instructions stay in Bot skills, in every language", () => {
+  const dir = join(__dirname, "../../messages");
+  for (const file of readdirSync(dir)) {
+    const { coverage, botSkills } = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    expect(coverage.deleteContainerConfirm, file).toContain(botSkills.title);
+  }
 });
 
 it("opens the access dialog", async () => {

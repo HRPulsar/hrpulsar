@@ -80,6 +80,10 @@ _DOC_MIME_TO_EXT: dict[str, str] = {
 
 _ALLOWED_MIME_TO_EXT: dict[str, str] = {**_IMAGE_MIME_TO_EXT, **_DOC_MIME_TO_EXT}
 
+# For a caller that names the type in a refusal of its own: a second list
+# would drift from what the storage takes.
+ALLOWED_UPLOAD_MIMES = frozenset(_ALLOWED_MIME_TO_EXT)
+
 # Magic-byte prefixes for image types. WEBP is ``RIFF....WEBP``; the RIFF
 # prefix plus the allowlisted MIME is enough to reject SVG/HTML smuggling.
 _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {

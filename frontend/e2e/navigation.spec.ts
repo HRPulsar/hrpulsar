@@ -32,6 +32,8 @@ test.describe("Sidebar navigation", () => {
     await expect(page.getByTestId("sidebar-link-competences")).toBeVisible();
     // HRP-756: the work-design surface, for admin / hr / manager.
     await expect(page.getByTestId("sidebar-link-coverage")).toBeVisible();
+    // HRP-1361: the admin has it before there is a single skill.
+    await expect(page.getByTestId("sidebar-link-bot-skills")).toBeVisible();
   });
 
   test("navigate via sidebar links", async ({ page }) => {
@@ -55,6 +57,10 @@ test.describe("Sidebar navigation", () => {
     await page.getByTestId("sidebar-link-coverage").click();
     await expect(page).toHaveURL(/\/coverage/, { timeout: 10000 });
     await expect(page.getByTestId("coverage-heading")).toBeVisible({ timeout: 10000 });
+
+    await page.getByTestId("sidebar-link-bot-skills").click();
+    await expect(page).toHaveURL(/\/bot-skills$/, { timeout: 10000 });
+    await expect(page.getByTestId("bot-skills-heading")).toBeVisible({ timeout: 10000 });
   });
 
   test("dashboard development loop renders", async ({ page }) => {

@@ -13,7 +13,6 @@ import type {
   Division,
   AssessmentGroupDetail,
   Employee,
-  EmployeeList,
   GroupedAssessmentList,
   GroupedAssessmentListItem,
 } from "@/lib/types";
@@ -40,6 +39,7 @@ import {
 import { Hint } from "@/components/ui/hint";
 import { LoadErrorState } from "@/components/load-error-state";
 import { MultiSelectFilter } from "@/components/multi-select-filter";
+import { EmployeeCombobox } from "@/components/employee-combobox";
 import { EmployeeSummaryLine } from "@/components/employee/employee-summary-line";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -47,7 +47,7 @@ import { Pagination } from "@/components/pagination";
 import { usePermissions } from "@/hooks/use-permissions";
 import { SectionTabs, useSectionTab, useTodoCount } from "@/components/section-tabs";
 import { useAuth } from "@/context/auth-context";
-import { readCreateDeepLink } from "@/lib/employee-actions";
+import { loadDeepLinkEmployee, readCreateDeepLink } from "@/lib/employee-actions";
 import {
   ChevronDown,
   ChevronRight,
@@ -170,7 +170,6 @@ function AssessmentsList({
   const [items, setItems] = useState<GroupedAssessmentListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
   // HRP-728: an API failure must render as an error with a retry, not as
   // the empty state the list used to fall back to.
@@ -188,6 +187,12 @@ function AssessmentsList({
   const [createMode, setCreateMode] = useState<"select" | "single" | null>("select");
   const [massOpen, setMassOpen] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  const [createEmployee, setCreateEmployee] = useState<Employee | null>(null);
+  // Grows with every pick and every plain Create: a prefill still on its way
+  // for an earlier one must not land.
+  const pickSeq = useRef(0);
+  // Nor on the page the user has left for.
+  useEffect(() => () => void pickSeq.current++, []);
 
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusTarget, setStatusTarget] = useState<Assessment | null>(null);
@@ -283,20 +288,9 @@ function AssessmentsList({
     [tab],
   );
 
-  async function loadEmployees() {
-    try {
-      const eData = await api.get<EmployeeList>("/employees?limit=100");
-      setEmployees(eData.items);
-    } catch {
-      // ignore
-    }
-  }
-
   useEffect(() => {
-    Promise.all([
-      loadData(1, { search: searchQuery, types: filterTypes, statuses: filterStatuses }),
-      loadEmployees(),
-    ]).finally(() => setLoading(false));
+    loadData(1, { search: searchQuery, types: filterTypes, statuses: filterStatuses })
+      .finally(() => setLoading(false));
     // First mount only — subsequent reloads driven by the page/filter
     // effects below. searchQuery / filterTypes / filterStatuses are read
     // once so we don't refetch from this effect on every keystroke.
@@ -387,46 +381,52 @@ function AssessmentsList({
     }
   }
 
-  function defaultTypeFor(employee: Employee | undefined, divisions: DivisionChain): string {
-    return employee && hasLineManager(employee.id, employee.division_id, divisions) ? "180" : "self";
+  function defaultTypeFor(employee: Employee, divisions: DivisionChain): string {
+    return hasLineManager(employee.id, employee.division_id, divisions) ? "180" : "self";
   }
 
-  async function onEmployeePicked(employeeId: string) {
-    const emp = employees.find((e) => e.id === employeeId);
+  async function onEmployeePicked(employee: Employee) {
+    const seq = ++pickSeq.current;
+    setCreateEmployee(employee);
+    // Create waits for the id, i.e. until the title and type are this
+    // employee's too.
+    setForm((prev) => ({ ...prev, employee_id: "" }));
     const managers = await loadDivisionManagers();
-    setForm((prev) => {
-      // A title the user typed is theirs and survives. One we generated is
-      // ours to replace — otherwise switching from A to B leaves the
-      // dialog saying "— A" over B's assessment.
-      const generated = defaultTitleFor(emp);
-      const ourOwn = !prev.title.trim() || prev.title === autoTitle.current;
-      autoTitle.current = generated;
-      return {
-        ...prev,
-        employee_id: employeeId,
-        title: ourOwn ? generated : prev.title,
-        type_code: defaultTypeFor(emp, managers),
-      };
-    });
+    if (seq !== pickSeq.current) return;
+    // A title the user typed is theirs and survives. One we generated is
+    // ours to replace — otherwise switching from A to B leaves the dialog
+    // saying "— A" over B's assessment.
+    const replaced = autoTitle.current;
+    const generated = defaultTitleFor(employee);
+    autoTitle.current = generated;
+    setForm((prev) => ({
+      ...prev,
+      employee_id: employee.id,
+      title: !prev.title.trim() || prev.title === replaced ? generated : prev.title,
+      type_code: defaultTypeFor(employee, managers),
+    }));
   }
 
-  function defaultTitleFor(employee: Employee | undefined): string {
-    const name = employee?.user_name?.trim() || employee?.user_email;
+  function defaultTitleFor(employee: Employee): string {
+    const name = employee.user_name?.trim() || employee.user_email;
     return name ? t("createTitleForEmployee", { name }) : "";
   }
 
-  const selectedCreateEmployee = employees.find((e) => e.id === form.employee_id);
+  // The picked employee's type is still on its way.
+  const createPending = !!createEmployee && !form.employee_id;
   // HRP-1149: Create waits for both a title and an employee, and says
   // which one is missing - the API's answer to a blank employee was the
   // UUID parser's internals.
-  const createSingleMissing = !form.title.trim()
-    ? form.employee_id ? "title" : "both"
-    : form.employee_id ? null : "employee";
+  const createSingleMissing = createPending ? null : !form.title.trim()
+    ? createEmployee ? "title" : "both"
+    : createEmployee ? null : "employee";
 
   // Create: single
   function openCreate() {
+    pickSeq.current++;
     setCreateMode("select");
     setForm(emptyForm);
+    setCreateEmployee(null);
     setCreateOpen(true);
   }
 
@@ -447,30 +447,23 @@ function AssessmentsList({
     if (!deepLinkEmployeeId || !canManage) return;
     deepLinkConsumed.current = true;
     void (async () => {
-      // `loadEmployees` reads one page; a card further down the roster
-      // must still arrive prefilled rather than on a blank select.
-      let emp = employees.find((e) => e.id === deepLinkEmployeeId);
-      if (!emp) {
-        try {
-          const fetched = await api.get<Employee>(
-            `/employees/${deepLinkEmployeeId}`,
-          );
-          emp = fetched;
-          setEmployees((prev) =>
-            prev.some((e) => e.id === fetched.id) ? prev : [...prev, fetched],
-          );
-        } catch {
-          toast.error(t("errorCreateFailed"));
-          return;
-        }
+      const seq = ++pickSeq.current;
+      let emp: Employee;
+      try {
+        emp = await loadDeepLinkEmployee(deepLinkEmployeeId, () => seq === pickSeq.current);
+      } catch {
+        if (seq === pickSeq.current) toast.error(t("errorCreateFailed"));
+        return;
       }
       // HRP-733: the card already knows who this is about — the dialog
       // opens named and typed instead of blank.
       const managers = await loadDivisionManagers();
+      if (seq !== pickSeq.current) return;
       autoTitle.current = defaultTitleFor(emp);
+      setCreateEmployee(emp);
       setForm({
         ...emptyForm,
-        employee_id: deepLinkEmployeeId,
+        employee_id: emp.id,
         title: autoTitle.current,
         type_code: defaultTypeFor(emp, managers),
       });
@@ -575,6 +568,7 @@ function AssessmentsList({
           no_completed_participant?: number;
           not_in_on_review?: number;
           manual_in_progress_not_allowed?: number;
+          own_assessment?: number;
         };
       }>(
         `/assessment-groups/${bulkStatusGroupId}/status`,
@@ -607,6 +601,7 @@ function AssessmentsList({
           parts.push(t("bulkSkipDeadlinePast", { count: reasons.deadline_in_past }));
         if (reasons.manual_in_progress_not_allowed)
           parts.push(t("bulkSkipManualInProgress"));
+        if (reasons.own_assessment) parts.push(t("bulkSkipOwn"));
         const tail = parts.length > 0 ? ` (${parts.join(", ")})` : "";
         // HRP-83: when no child advanced (e.g. every deadline is in the past)
         // this is a failed launch, not a partial success — surface it as an
@@ -824,7 +819,7 @@ function AssessmentsList({
                         })()}
                       </TableCell>
                       <TableCell>
-                        {canManage && !TERMINAL_STATUSES.has(a.status_code) && (
+                        {a.can_manage && !TERMINAL_STATUSES.has(a.status_code) && (
                           <DropdownMenu>
                             <DropdownMenuTrigger data-testid={`assessments-row-${a.id}-actions`} render={<Button variant="ghost" size="icon-xs" />}>
                               <MoreHorizontal className="h-4 w-4" />
@@ -953,7 +948,7 @@ function AssessmentsList({
                               })()}
                             </TableCell>
                             <TableCell>
-                              {canManage && !TERMINAL_STATUSES.has(a.status_code) && (
+                              {a.can_manage && !TERMINAL_STATUSES.has(a.status_code) && (
                                 <DropdownMenu>
                                   <DropdownMenuTrigger data-testid={`assessments-row-${a.id}-actions`} render={<Button variant="ghost" size="icon-xs" />}>
                                     <MoreHorizontal className="h-4 w-4" />
@@ -1029,22 +1024,16 @@ function AssessmentsList({
                 </div>
                 <div className="space-y-2">
                   <Label>{tc("employee")}</Label>
-                  <Select value={form.employee_id} onValueChange={(val) => { void onEmployeePicked(val ?? ""); }}>
-                    <SelectTrigger className="w-full" data-testid="assessments-modal-create-select-employee">
-                      <SelectValue placeholder={t("selectEmployee")}>
-                        {(() => { const emp = employees.find((e) => e.id === form.employee_id); return emp ? (emp.user_name?.trim() || emp.user_email || emp.position_title) : undefined; })()}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {employees.map((e) => (
-                        <SelectItem key={e.id} value={e.id}>{e.user_name?.trim() || e.user_email || e.position_title}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <EmployeeCombobox
+                    value={createEmployee}
+                    onValueChange={(employee) => { void onEmployeePicked(employee); }}
+                    placeholder={t("selectEmployee")}
+                    data-testid="assessments-modal-create-select-employee"
+                  />
                   {/* HRP-733: criteria are derived from the position the
                       employee holds. No position, nothing to derive — say
                       so here instead of letting Send fail later. */}
-                  {selectedCreateEmployee && !selectedCreateEmployee.position_title && (
+                  {createEmployee && !createEmployee.position_title && (
                     <p
                       className="text-xs text-amber-600"
                       data-testid="assessments-modal-create-no-position"
@@ -1108,7 +1097,7 @@ function AssessmentsList({
                     </TooltipContent>
                   </Tooltip>
                 ) : (
-                  <Button data-testid="assessments-modal-create-btn-submit" onClick={handleCreateSingle} disabled={saving}>{saving ? t("creating") : t("createShort")}</Button>
+                  <Button data-testid="assessments-modal-create-btn-submit" onClick={handleCreateSingle} disabled={saving || createPending}>{saving ? t("creating") : createPending ? tc("loading") : t("createShort")}</Button>
                 )}
               </DialogFooter>
             </>

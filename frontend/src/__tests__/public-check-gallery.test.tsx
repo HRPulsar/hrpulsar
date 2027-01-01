@@ -169,10 +169,13 @@ describe("a gallery process page", () => {
       ["stays", "check-list-stays"],
     ] as const) {
       for (const step of process.result.buckets[bucket]) {
-        expect(byId(testId)!.querySelector(`[data-testid="check-step-${step.position}"]`)).not.toBeNull();
+        const row = byId(testId)!.querySelector(`[data-testid="check-step-${step.position}"]`)!;
+        // HRP-1379: numbered as in the process, not within the list.
+        expect(row.querySelector("h3")!.textContent).toBe(`${step.position}. ${step.title}`);
       }
     }
     // No hours anywhere: no percent, no figures, no "no estimate" per step.
+    expect(byId("check-description")).toBeNull();
     expect(byId("check-result-headline")).toBeNull();
     expect(byId("check-result-no-shares")).toBeNull();
     expect(byId("check-result-figures")).toBeNull();

@@ -138,25 +138,12 @@ async def _record_assessment_result(
     """
     a_type = (
         await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
-    ).scalar_one_or_none()
-    if not a_type:
-        a_type = AssessmentType(code=f"t-{uuid.uuid4().hex[:6]}", title="Self")
-        db.add(a_type)
-        await db.flush()
-    type_id = a_type.id
-
+    ).scalar_one()
     a_status = (
         await db.execute(
             select(AssessmentStatus).where(AssessmentStatus.code == "done")
         )
-    ).scalar_one_or_none()
-    if not a_status:
-        # HRP-129: the matcher looks up the `done` status by code, so the
-        # bootstrap row must use that exact code rather than a uuid filler.
-        a_status = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(a_status)
-        await db.flush()
-    status_id = a_status.id
+    ).scalar_one()
 
     initiator = User(
         tenant_id=tenant_id,
@@ -173,8 +160,8 @@ async def _record_assessment_result(
     assessment = Assessment(
         tenant_id=tenant_id,
         employee_id=employee_id,
-        type_id=type_id,
-        status_id=status_id,
+        type_id=a_type.id,
+        status_id=a_status.id,
         initiator_id=initiator.id,
         finished_at=datetime.now(UTC),
     )

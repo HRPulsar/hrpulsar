@@ -44,7 +44,7 @@ def resolve_page_params(
 
 
 # Per-IP rate limiter for public token-based endpoints (R4d security audit).
-# Magic-link consent, invited-evaluator canvas, and shared-report views all
+# Magic-link consent, the invited evaluator's form, and shared-report views all
 # accept opaque 256-bit tokens — high entropy by themselves, but without a
 # rate limit an attacker could grind through tokens or replay a stale link
 # at high QPS. 60/minute is generous for a real recruiter clicking

@@ -46,7 +46,7 @@ export interface AccessLogEntry {
 export interface ContainerOwner {
   user_id: string;
   /** HRP-829 REDO: the card the name links to; null without a card. */
-  employee_id?: string | null;
+  employee_id: string | null;
   name: string;
   position_title: string | null;
   status: string;
@@ -72,7 +72,7 @@ export interface StepPerson {
   match_percent: number | null;
   /** HRP-913: the position's grade matrix expects a capability no
    * assessment confirmed - shown, not counted in the percent. */
-  expected?: boolean;
+  expected: boolean;
 }
 
 /** HRP-810: someone an editor of a process can name - owner, rule or
@@ -96,7 +96,7 @@ export interface WorkContainer {
   status: ContainerStatus;
   owner_id: string | null;
   /** HRP-810 REDO: the owner for the list's Owner column. */
-  owner?: ContainerOwner | null;
+  owner: ContainerOwner | null;
   created_by_id: string | null;
   source: "manual" | "ai";
   catalog_version: string;
@@ -109,7 +109,7 @@ export interface WorkContainer {
   /** HRP-1313: the demo's prepared steps answer a breakdown of this text,
    * so it costs nothing. Answered for one container; null in the list,
    * which does not ask - "not known", not "no". */
-  preset_breakdown?: boolean | null;
+  preset_breakdown: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -148,15 +148,13 @@ export interface WorkStep {
   manual_mode: AutomationMode | null;
   manual_pack_id: string | null;
   /** HRP-1291 / HRP-1325: the bot the company put on the step; null - none
-   * (no bot stands on a step unless one is put there). The backend always
-   * sends it; optional for the step fixtures typed before it. */
-  manual_agent_id?: string | null;
-  /** HRP-1324: code does the step (set by the company, or when a new role
-   * took its code bot off), and the code's name as shown ("Python") - a
-   * label only; null - none typed. The backend always sends both; optional
-   * for the step fixtures typed before them. */
-  by_code?: boolean;
-  code_name?: string | null;
+   * (no bot stands on a step unless one is put there). */
+  manual_agent_id: string | null;
+  /** HRP-1324: code does the step (set by the company, by a breakdown
+   * (HRP-1383), or when a new role took its code bot off), and the code's
+   * name as shown ("Python") - a label only; null - none typed. */
+  by_code: boolean;
+  code_name: string | null;
   /** HRP-868: the step's own hourly rate; null falls back to the tenant's. */
   hourly_rate: number | null;
   primitive_codes: string[];
@@ -229,6 +227,10 @@ export interface DecompositionStep {
   output_type: OutputType;
   hours_per_run?: number | null;
   runs_per_year?: number | null;
+  /** HRP-1383: the description says code does the step; absent from a
+   * breakdown made before. */
+  by_code?: boolean;
+  code_name?: string | null;
 }
 
 export interface DecompositionSession {
@@ -266,6 +268,8 @@ export type AutomationMode =
 export type GapLabel = "hire" | "agency";
 /** W6 (§5.3): how well an agent does the step - its weakest capability. */
 export type Quality = "no" | "draft" | "strong" | "better_than_human";
+/** The three lanes: AI does it, AI drafts and a person checks, people do it. */
+export type Lane = "ai" | "review" | "people";
 
 export interface CoveragePerson {
   employee_id: string;
@@ -273,20 +277,23 @@ export interface CoveragePerson {
   position: string | null;
   /** HRP-959: an assigned person stays on the step after going on leave or
    * leaving the company; the row shows the status. A match is active. */
-  status?: string;
+  status: string;
 }
 
 /** HRP-871: one competence of the matched person behind the step's
- * capabilities - confirmed by an assessment (`percent` reached the passing
- * score) or only expected by the grade matrix of their position. */
+ * capabilities - confirmed by an assessment (`percent` above
+ * `passing_score`) or only expected by the grade matrix of their position. */
 export interface CoverageGround {
   competence_id: string;
   title: string;
-  /** HRP-1281: `below` - assessed under the passing score; it confirms
+  /** HRP-1281: `below` - assessed at the passing score or under it; it confirms
    * nothing, and a development plan can start from `assessment_id`. */
   state: "assessed" | "below" | "expected";
   percent: number | null;
-  assessment_id?: string | null;
+  /** HRP-1419: the bar of the assessment the percent comes from; null where
+   * the competence is only expected. */
+  passing_score: number | null;
+  assessment_id: string | null;
   /** The step's capabilities this competence covers. */
   codes: string[];
 }
@@ -294,21 +301,20 @@ export interface CoverageGround {
 export type CoverageHuman = CoveragePerson & {
   /** `assigned` (HRP-809): named on the step by the company. A match is
    * always `assessed` (HRP-913): the grade alone names nobody. HRP-1281:
-   * `developable` - of the step's area, assessed below the bar. */
+   * `developable` - of the step's area, assessed at or below the bar. */
   label: "assessed" | "assigned" | "developable";
   /** The step's capabilities the person does not hold; only an assigned
    * executor can have any. */
   missing_codes: string[];
-  /** HRP-871: what the match stands on and the passing score it was held
-   * against; none for an assigned executor. */
-  passing_score?: number | null;
-  grounds?: CoverageGround[];
+  /** HRP-871: what the match stands on; empty for an assigned executor. */
+  grounds: CoverageGround[];
   /** HRP-913, a candidate of the match: the mean assessed percent behind
    * the step's capabilities; the steps assigned to the person in every
-   * process, and the steps of this one matched to them alone. */
-  score?: number | null;
-  load_assigned?: number | null;
-  load_matched?: number | null;
+   * process, and the steps of this one matched to them alone. Null for
+   * anyone else. */
+  score: number | null;
+  load_assigned: number | null;
+  load_matched: number | null;
 };
 
 /** The step's AI role and the bot that does it. */
@@ -316,19 +322,18 @@ export interface CoverageAgent {
   pack_id: string | null;
   pack_code: string | null;
   /** HRP-863: the company named this pack on the step. */
-  pack_manual?: boolean;
+  pack_manual: boolean;
   /** HRP-1325: the bot the company put on the step, and nobody else. */
   agent_id: string | null;
   agent_name: string | null;
   /** HRP-1291: the bot was put on this step by hand (`manual_agent_id`) -
-   * since HRP-1325 every bot of a step is; the backend always sends it. */
-  agent_manual?: boolean;
-  /** HRP-1324: the bot's category in the registry; null without a bot. The
-   * backend always sends it. */
-  agent_category?: "chat" | "code" | "data" | "customer_outreach" | "image" | "agent" | "other" | null;
+   * since HRP-1325 every bot of a step is. */
+  agent_manual: boolean;
+  /** HRP-1324: the bot's category in the registry; null without a bot. */
+  agent_category: "chat" | "code" | "data" | "customer_outreach" | "image" | "agent" | "other" | null;
   /** HRP-1295: the bot has an active run report key - for every reader,
-   * who sees no registry. The backend always sends it. */
-  reporting?: boolean;
+   * who sees no registry. */
+  reporting: boolean;
 }
 
 /** HRP-1295: how a reported run ended - the result went out, the draft went
@@ -376,50 +381,52 @@ export interface CoverageBot {
   agent_id: string;
   name: string;
   pack_id: string;
-  /** HRP-1325: the role's code, for its name next to a bot of another
-   * role. The backend always sends it. */
-  pack_code?: string | null;
+  /** HRP-1325: the role's code, for its name next to a bot offered to a
+   * step that has no role yet. */
+  pack_code: string | null;
 }
 
+/** HRP-1400: every field is required - the coverage answers each on every
+ * step, null or empty when there is nothing to say. */
 export interface CoverageStep {
   step_id: string;
   position: number;
   title: string;
   /** HRP-1196: the step's description, the one the Steps tab shows. */
-  description?: string | null;
+  description: string | null;
   /** HRP-1280: the step's phase; null before phases. */
-  phase?: string | null;
+  phase: string | null;
   /** HRP-1281: the business function its people come from. */
-  subject_area?: SubjectArea | null;
+  subject_area: SubjectArea | null;
   state: StepState;
   codes: string[];
   required_codes: string[];
   in_scope: boolean;
   mode: AutomationMode | null;
   /** HRP-863: `mode` is the company's override, not the computed one. */
-  mode_manual?: boolean;
+  mode_manual: boolean;
   /** Null for a step out of scope, which has no cognitive capability. */
   quality: Quality | null;
   verdict: Verdict;
   agent: CoverageAgent | null;
   /** HRP-1325: the company's bots that could be put on the step - ids of
-   * `Coverage.bots`, in its order - offered while none stands on it and no
-   * person is named to do it. The backend always sends it; optional for
-   * the step fixtures typed before it. */
-  fitting_bot_ids?: string[];
+   * `Coverage.bots`, in its order: the bots of its AI role (HRP-1408), on a
+   * step with no role the ones that hold its codes. Offered while none stands
+   * on it and no person is named to do it; empty otherwise. */
+  fitting_bot_ids: string[];
   /** The first of `executors`, or the person the match found when it found
    * exactly one. */
   human: CoverageHuman | null;
   human_backup: boolean;
   /** HRP-913: the first few the match found, in the executor picker's
    * order, and how many it found; several are listed instead of one name. */
-  candidates?: CoverageHuman[];
-  candidates_count?: number;
+  candidates: CoverageHuman[];
+  candidates_count: number;
   /** HRP-1281: on a gap only - people of the step's area assessed below the
    * bar or on part of it, highest score first - the first few, and how many.
    * They do not close the step. */
-  developable?: CoverageHuman[];
-  developable_count?: number;
+  developable: CoverageHuman[];
+  developable_count: number;
   /** HRP-1197: everyone the company named to do the step, by name. Read
    * through `stepExecutors` (coverage-outcome.tsx). */
   executors: CoverageHuman[];
@@ -435,33 +442,52 @@ export interface CoverageStep {
    * a talent card. */
   hire_need: GapHireNeed | null;
   skill_status: SkillStatus;
+  /** HRP-1363: the step's skill in the library, where this reader may open it. */
+  bot_skill_id: string | null;
   /** HRP-776: not accepted yet, or resting on an unconfirmed low-confidence code. */
   tentative: boolean;
   /** HRP-861: percent of the step's hours its checker keeps - the step's own
-   * or the default; null outside the review bucket. */
+   * or the default; null where its hours are not to review (`hours_lane`). */
   review_human_share: number | null;
   /** HRP-1206: the To do group the step is listed in; none when it is not. */
-  todo?: GapKind | null;
-  /** HRP-1295: null - no bot ever reported a run of the step. The backend
-   * always sends it; optional for the step fixtures typed before it. */
-  runs?: CoverageRuns | null;
+  todo: GapKind | null;
+  /** HRP-1295: null - no bot ever reported a run of the step. */
+  runs: CoverageRuns | null;
   /** HRP-1323: the step still asks for its bot instruction - an AI step
    * without a ready one, unless its own bot reported a run in 30 days. The
    * backend's rule (`coverage.needs_instruction`), not repeated here. */
-  needs_instruction?: boolean;
+  needs_instruction: boolean;
   /** HRP-1324: the step's flag and code name as stored, and whether code
    * does the step - the backend's rule (`coverage.compute`): an AI step with
-   * the flag or a bot of the category `code`. The backend always sends them;
-   * optional for the step fixtures typed before them. */
-  by_code?: boolean;
-  code_name?: string | null;
-  code_does?: boolean;
+   * the flag or a bot of the category `code`. */
+  by_code: boolean;
+  code_name: string | null;
+  code_does: boolean;
+  /** HRP-1396: the backend's words, read here and not worked out again
+   * (`coverage.lane_of`, `hours_lane_of`, `open_items`, `ai_step`,
+   * `awaits_role`). `lane` - the lane the step is drawn in; null for a step
+   * nobody classified. `hours_lane` (HRP-1416) - the lane its hours count
+   * in: the same one, but people's while no AI role takes a step of an AI
+   * lane; null for a step nobody classified, which counts in none.
+   * `open_items` - the To finish items still open on the step, in the order
+   * the next action is picked; not `todo`, the older one of three groups.
+   * `ai_step` - AI does the step: an AI role takes it, nobody is named to do
+   * it and its mode lets AI produce the work - a step code does included.
+   * `awaits_role` (HRP-1417) - put in an AI lane by hand, with nobody named
+   * to do it and no AI role or bot of the company's choice yet: the step
+   * makes no claim of AI quality. `agent` may still hold a role found by the
+   * step's codes; with none at all the step asks to choose one. */
+  lane: Lane | null;
+  hours_lane: Lane | null;
+  open_items: TodoKey[];
+  ai_step: boolean;
+  awaits_role: boolean;
 }
 
 export type SkillStatus = "none" | "generating" | "ready" | "failed";
 
-// The modes in which an agent produces the work (coverage.CANDIDATE_MODES):
-// the "moves to an agent" and the "moves to review" buckets.
+// The modes in which an agent produces the work (coverage.CANDIDATE_MODES).
+// Which lane a step's hours count in is its `hours_lane`, not the mode.
 export const CANDIDATE_MODES: AutomationMode[] = ["automatable", "draft_then_review", "review_required"];
 
 export interface StepSkill {
@@ -471,11 +497,21 @@ export interface StepSkill {
   status: "generating" | "ready" | "failed";
   skill_name: string | null;
   content: string | null;
+  /** HRP-1363: the text is a version of the step's skill in Bot skills,
+   * whoever may open that skill. */
+  in_library: boolean;
   /** HRP-854: the failure's code; the UI renders it in the reader's locale
    * and falls back to `error_message` (en) on rows written before codes. */
   error_code: string | null;
   error_message: string | null;
   generated_at: string | null;
+}
+
+/** Percentages of `CoverageHours.total` by bucket. */
+export interface CoverageShares {
+  moves: number;
+  to_review: number;
+  stays: number;
 }
 
 /** Yearly hours of the in-scope steps that carry an estimate, by bucket;
@@ -495,7 +531,7 @@ export interface CoverageHours {
   automated: number;
   /** HRP-1295: null while no AI step reported in 30 days; the list's summary
    * does not carry it. */
-  fact_30d?: CoverageFact | null;
+  fact_30d: CoverageFact | null;
 }
 
 /** HRP-862: what the list page shows of a coverage - hours and shares only,
@@ -503,8 +539,8 @@ export interface CoverageHours {
  * null whenever `shares` is - the list says no more than the process page.
  * Named apart from the `CoverageSummary` component, which renders neither. */
 export interface CoverageListSummary {
-  hours: CoverageHours;
-  shares: { moves: number; to_review: number; stays: number } | null;
+  hours: Omit<CoverageHours, "fact_30d">;
+  shares: CoverageShares | null;
   automated_share: number | null;
   /** HRP-1280: how many steps, and the open To finish items - absent on a
    * summary stored before 2.7.2, until the process is opened again. */
@@ -543,8 +579,9 @@ export interface Coverage {
   mapping_pending: boolean;
   candidate_step_ids: string[];
   /** Percentages of `hours` by bucket; null on a breakdown shorter than four
-   * steps in scope, or while no candidate step carries an estimate. */
-  shares: { moves: number; to_review: number; stays: number } | null;
+   * steps in a bucket, or while no estimated hours are AI's or to review
+   * (HRP-1416: a step no AI role takes has none there). */
+  shares: CoverageShares | null;
   hours: CoverageHours;
   quality: CoverageQuality;
   /** The tenant's own hourly rate for the ROI in money; null until set. */
@@ -556,14 +593,14 @@ export interface Coverage {
    * constant, never restated here. */
   review_human_share_default: number;
   steps: CoverageStep[];
-  /** HRP-1291: by name, for every reader of the process. The backend always
-   * sends it; optional for the coverage fixtures typed before it. */
-  bots?: CoverageBot[];
+  /** HRP-1291: by name, for every reader of the process. */
+  bots: CoverageBot[];
 }
 
 /** W6 (§5.10): the open kind of a step - nobody covers it, AI could take it
  * but is not set up yet, or people do it and nobody is assigned (HRP-1198).
- * HRP-1280: read into the To finish items (`process-lanes.ts`). */
+ * HRP-1280: read into the To finish items (`coverage.open_items`, the row's
+ * `open_items`). */
 export type GapKind = "no_owner" | "not_automated_yet" | "unassigned";
 
 /** HRP-863: an agent pack visible to the tenant, as `GET /ai-workforce/packs`
@@ -583,8 +620,8 @@ export interface RegisteredAgent {
   id: string;
   name: string;
   pack_id: string | null;
-  /** The role's code; the registry always sends it. */
-  pack_code?: string | null;
+  /** The role's code. */
+  pack_code: string | null;
   primitive_overrides: { code: string; mode: "add" | "remove" }[];
   effective_primitive_codes: string[];
 }
@@ -632,40 +669,101 @@ export function isSessionRunning(s: DecompositionSession | null): boolean {
   return s !== null && ACTIVE_SESSION_STATUSES.includes(s.status);
 }
 
+// The bodies `workApi` sends and the two answers only it names, by the names
+// of their schemas. A body holds the fields the client sends, which may be
+// fewer than the schema takes (`test_work_front_back_parity.py`).
+export interface ContainerList {
+  items: WorkContainer[];
+  total: number;
+}
+
+export interface ContainerCreate {
+  type: ContainerType;
+  title: string;
+  description: string;
+  goal?: string | null;
+}
+
+export interface ContainerUpdate {
+  title?: string;
+  /** Not null: the schema refuses it, unlike a null goal or owner. */
+  description?: string;
+  goal?: string | null;
+  /** HRP-1286: `draft` on an archived container restores it - read the
+   * status it came back to (`draft` or `active`) off the answer. */
+  status?: "draft" | "archived";
+  owner_id?: string | null;
+}
+
+export interface ContainerAccessUpdate {
+  visibility: Visibility;
+  rules: AccessRule[];
+}
+
+export interface StepCreate {
+  title: string;
+}
+
+export interface StepOrder {
+  step_ids: string[];
+}
+
+export interface StepPrimitivesUpdate {
+  codes: string[];
+}
+
+export interface ReclassifyRequest {
+  comment: string;
+}
+
+export interface HireNeedCreate {
+  step_ids: string[];
+  label: GapLabel;
+  /** Search inside the company before the vacancy goes out (§5.9). */
+  internal_search_allowed?: boolean;
+  title?: string;
+  division_id?: string;
+}
+
+export interface SessionCreate {
+  container_id: string;
+}
+
+export interface SessionApply {
+  idempotency_key: string;
+}
+
+/** Not the `ApplyResult` of competence-generation.ts: import it from here
+ * only for a breakdown's session. */
+export interface ApplyResult {
+  created_steps: string[];
+  idempotency_key: string;
+  /** HRP-1234: the process the steps went to; null on a replay of a session
+   * applied before it was stored. */
+  container_id: string | null;
+}
+
 export const workApi = {
   // ponytail: one page at the API ceiling; add paging when a workspace
   // approaches 200 breakdowns.
   listContainers: (type?: ContainerType) =>
-    api.get<{ items: WorkContainer[]; total: number }>(
+    api.get<ContainerList>(
       `/work/containers?limit=200${type ? `&type=${type}` : ""}`,
     ),
   getContainer: (id: string) => api.get<WorkContainer>(`/work/containers/${id}`),
-  createContainer: (body: {
-    type: ContainerType;
-    title: string;
-    description: string;
-    goal?: string | null;
-  }) => api.post<WorkContainer>("/work/containers", body),
-  updateContainer: (
-    id: string,
-    body: Partial<Pick<WorkContainer, "title" | "description" | "goal">> & {
-      /** HRP-1286: `draft` on an archived container restores it - read the
-       * status it came back to (`draft` or `active`) off the answer. */
-      status?: "draft" | "archived";
-      owner_id?: string | null;
-    },
-  ) => api.patch<WorkContainer>(`/work/containers/${id}`, body),
+  createContainer: (body: ContainerCreate) => api.post<WorkContainer>("/work/containers", body),
+  updateContainer: (id: string, body: ContainerUpdate) => api.patch<WorkContainer>(`/work/containers/${id}`, body),
   deleteContainer: (id: string) => api.delete<void>(`/work/containers/${id}`),
   accept: (id: string) => api.post<WorkContainer>(`/work/containers/${id}/accept`),
   getAccess: (id: string) => api.get<ContainerAccess>(`/work/containers/${id}/access`),
   listPeople: (id: string) => api.get<ProcessPerson[]>(`/work/containers/${id}/people`),
   stepPeople: (stepId: string) => api.get<StepPerson[]>(`/work/steps/${stepId}/people`),
-  setAccess: (id: string, body: { visibility: Visibility; rules: AccessRule[] }) =>
+  setAccess: (id: string, body: ContainerAccessUpdate) =>
     api.put<ContainerAccess>(`/work/containers/${id}/access`, body),
 
   listSteps: (containerId: string) =>
     api.get<WorkStep[]>(`/work/containers/${containerId}/steps`),
-  createStep: (containerId: string, body: { title: string }) =>
+  createStep: (containerId: string, body: StepCreate) =>
     api.post<WorkStep>(`/work/containers/${containerId}/steps`, body),
   updateStep: (id: string, body: StepPatch) =>
     api.patch<WorkStep>(`/work/steps/${id}`, body),
@@ -673,13 +771,13 @@ export const workApi = {
   reorderSteps: (containerId: string, stepIds: string[]) =>
     api.put<WorkStep[]>(`/work/containers/${containerId}/steps/order`, {
       step_ids: stepIds,
-    }),
+    } satisfies StepOrder),
   setStepPrimitives: (id: string, codes: string[]) =>
-    api.put<WorkStep>(`/work/steps/${id}/primitives`, { codes }),
+    api.put<WorkStep>(`/work/steps/${id}/primitives`, { codes } satisfies StepPrimitivesUpdate),
   // HRP-775: one classification call with the company's comment in
   // context; replaces the step's capabilities, responsibility and output.
   reclassifyStep: (id: string, comment: string) =>
-    api.post<WorkStep>(`/work/steps/${id}/reclassify`, { comment }),
+    api.post<WorkStep>(`/work/steps/${id}/reclassify`, { comment } satisfies ReclassifyRequest),
   // HRP-776: the company vouches for a code the model was unsure of, or
   // drops one code - the other chips are untouched either way.
   confirmCapability: (id: string, code: string) =>
@@ -691,17 +789,8 @@ export const workApi = {
 
   getCoverage: (containerId: string) =>
     api.get<Coverage>(`/work/containers/${containerId}/coverage`),
-  createHireNeed: (
-    containerId: string,
-    body: {
-      step_ids: string[];
-      label: GapLabel;
-      /** Search inside the company before the vacancy goes out (§5.9). */
-      internal_search_allowed?: boolean;
-      title?: string;
-      division_id?: string;
-    },
-  ) => api.post<HireNeed>(`/work/containers/${containerId}/gaps/hire-need`, body),
+  createHireNeed: (containerId: string, body: HireNeedCreate) =>
+    api.post<HireNeed>(`/work/containers/${containerId}/gaps/hire-need`, body),
   // HRP-801: "Based on {process}" on a vacancy and on its talent card.
   vacancyOrigin: (vacancyId: string) =>
     api.get<HireNeedOrigin | null>(`/work/origin/vacancies/${vacancyId}`),
@@ -732,7 +821,7 @@ export const workApi = {
   startDecomposition: (containerId: string) =>
     api.post<DecompositionSession>("/work/decomposition/sessions", {
       container_id: containerId,
-    }),
+    } satisfies SessionCreate),
   latestDecomposition: (containerId: string) =>
     api.get<DecompositionSession | null>(
       `/work/containers/${containerId}/decomposition/latest`,
@@ -740,9 +829,9 @@ export const workApi = {
   // `force` overrides the 409 the backend answers when the apply would
   // delete a step with a ready SKILL.md or one the company edited.
   applyDecomposition: (sessionId: string, idempotencyKey: string, force = false) =>
-    api.post<{ created_steps: string[]; container_id?: string | null }>(
+    api.post<ApplyResult>(
       `/work/decomposition/sessions/${sessionId}/apply${force ? "?force=true" : ""}`,
-      { idempotency_key: idempotencyKey },
+      { idempotency_key: idempotencyKey } satisfies SessionApply,
     ),
   cancelDecomposition: (sessionId: string) =>
     api.delete<DecompositionSession>(`/work/decomposition/sessions/${sessionId}`),

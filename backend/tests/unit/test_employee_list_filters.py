@@ -220,6 +220,7 @@ class TestListEmployeesMultiFilters:
             db,
             tenant.id,
             division_id=[ds["divisions"]["a"].id, ds["divisions"]["b"].id],
+            visible_employee_ids=None,
         )
         ids = {e["id"] for e in items}
         assert ds["employees"]["e1"].id in ids
@@ -230,7 +231,10 @@ class TestListEmployeesMultiFilters:
 
     async def test_multi_status_filter(self, db: AsyncSession, tenant, filter_dataset):
         items, total = await service.list_employees(
-            db, tenant.id, status_filter=["active", "terminated"]
+            db,
+            tenant.id,
+            status_filter=["active", "terminated"],
+            visible_employee_ids=None,
         )
         statuses = {e["status"] for e in items}
         assert statuses == {"active", "terminated"}
@@ -241,7 +245,7 @@ class TestListEmployeesMultiFilters:
     ):
         ds = filter_dataset
         items, total = await service.list_employees(
-            db, tenant.id, grade_id=[ds["grades"]["sr"].id]
+            db, tenant.id, grade_id=[ds["grades"]["sr"].id], visible_employee_ids=None
         )
         ids = {e["id"] for e in items}
         assert ids == {ds["employees"]["e2"].id, ds["employees"]["e3"].id}
@@ -252,7 +256,10 @@ class TestListEmployeesMultiFilters:
     ):
         ds = filter_dataset
         items, total = await service.list_employees(
-            db, tenant.id, specialization_id=[ds["specs"]["fe"].id]
+            db,
+            tenant.id,
+            specialization_id=[ds["specs"]["fe"].id],
+            visible_employee_ids=None,
         )
         ids = {e["id"] for e in items}
         assert ids == {ds["employees"]["e1"].id, ds["employees"]["e2"].id}
@@ -268,6 +275,7 @@ class TestListEmployeesMultiFilters:
             status_filter=["active"],
             grade_id=[ds["grades"]["sr"].id],
             division_id=[ds["divisions"]["a"].id],
+            visible_employee_ids=None,
         )
         ids = {e["id"] for e in items}
         assert ids == {ds["employees"]["e2"].id}
@@ -294,6 +302,7 @@ class TestListEmployeesMultiFilters:
             skip=0,
             limit=2,
             status_filter=["active", "terminated", "inactive"],
+            visible_employee_ids=None,
         )
         assert total == 4
         assert len(items_p1) == 2
@@ -303,6 +312,7 @@ class TestListEmployeesMultiFilters:
             skip=2,
             limit=2,
             status_filter=["active", "terminated", "inactive"],
+            visible_employee_ids=None,
         )
         assert len(items_p2) == 2
         ids = {e["id"] for e in items_p1} | {e["id"] for e in items_p2}
@@ -312,9 +322,11 @@ class TestListEmployeesMultiFilters:
         self, db: AsyncSession, tenant, filter_dataset
     ):
         items_empty, total_empty = await service.list_employees(
-            db, tenant.id, division_id=[], status_filter=[]
+            db, tenant.id, division_id=[], status_filter=[], visible_employee_ids=None
         )
-        items_none, total_none = await service.list_employees(db, tenant.id)
+        items_none, total_none = await service.list_employees(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total_empty == total_none == 4
         assert {e["id"] for e in items_empty} == {e["id"] for e in items_none}
 
@@ -328,6 +340,7 @@ class TestListEmployeesMultiFilters:
             tenant.id,
             division_id=ds["divisions"]["a"].id,
             status_filter="active",
+            visible_employee_ids=None,
         )
         ids = {e["id"] for e in items}
         assert ids == {ds["employees"]["e1"].id, ds["employees"]["e2"].id}
@@ -363,7 +376,9 @@ class TestListEmployeesRoleFilter:
         mgr = await _employee_for(db, tenant.id, mgr_user)
         emp = await _employee_for(db, tenant.id, emp_user)
 
-        items, total = await service.list_employees(db, tenant.id, role=["manager"])
+        items, total = await service.list_employees(
+            db, tenant.id, role=["manager"], visible_employee_ids=None
+        )
 
         ids = {e["id"] for e in items}
         assert mgr.id in ids
@@ -382,7 +397,9 @@ class TestListEmployeesRoleFilter:
         promoted_emp = await _employee_for(db, tenant.id, promoted)
         plain_emp = await _employee_for(db, tenant.id, plain)
 
-        items, _ = await service.list_employees(db, tenant.id, role=["employee"])
+        items, _ = await service.list_employees(
+            db, tenant.id, role=["employee"], visible_employee_ids=None
+        )
 
         ids = {e["id"] for e in items}
         assert plain_emp.id in ids
@@ -398,7 +415,9 @@ class TestListEmployeesSearch:
         # Refresh to load relationships consistently
         await db.refresh(target, ["user"])
         needle = target.user.first_name
-        items, total = await service.list_employees(db, tenant.id, q=needle)
+        items, total = await service.list_employees(
+            db, tenant.id, q=needle, visible_employee_ids=None
+        )
         ids = {e["id"] for e in items}
         assert target.id in ids
         assert total >= 1
@@ -410,7 +429,7 @@ class TestListEmployeesSearch:
         target = ds["employees"]["e2"]
         await db.refresh(target, ["user"])
         items, _ = await service.list_employees(
-            db, tenant.id, q=target.user.last_name.upper()
+            db, tenant.id, q=target.user.last_name.upper(), visible_employee_ids=None
         )
         assert target.id in {e["id"] for e in items}
 
@@ -419,7 +438,9 @@ class TestListEmployeesSearch:
         target = ds["employees"]["e3"]
         await db.refresh(target, ["user"])
         full = f"{target.user.first_name} {target.user.last_name}"
-        items, _ = await service.list_employees(db, tenant.id, q=full)
+        items, _ = await service.list_employees(
+            db, tenant.id, q=full, visible_employee_ids=None
+        )
         assert target.id in {e["id"] for e in items}
 
     async def test_q_matches_email_fragment(
@@ -430,7 +451,9 @@ class TestListEmployeesSearch:
         await db.refresh(target, ["user"])
         # Take a unique slice from the auto-generated email
         fragment = target.user.email.split("@")[0]
-        items, _ = await service.list_employees(db, tenant.id, q=fragment)
+        items, _ = await service.list_employees(
+            db, tenant.id, q=fragment, visible_employee_ids=None
+        )
         assert target.id in {e["id"] for e in items}
 
     async def test_q_matches_position_title(
@@ -439,7 +462,9 @@ class TestListEmployeesSearch:
         """HRP-1067: the global search finds a colleague by job title, and
         it now asks the server instead of filtering one loaded page."""
         ds = filter_dataset
-        items, total = await service.list_employees(db, tenant.id, q="be SENIOR")
+        items, total = await service.list_employees(
+            db, tenant.id, q="be SENIOR", visible_employee_ids=None
+        )
         assert {e["id"] for e in items} == {ds["employees"]["e3"].id}
         assert total == 1
 
@@ -447,7 +472,7 @@ class TestListEmployeesSearch:
         self, db: AsyncSession, tenant, filter_dataset
     ):
         items, total = await service.list_employees(
-            db, tenant.id, q="definitely-not-a-real-name-zzz"
+            db, tenant.id, q="definitely-not-a-real-name-zzz", visible_employee_ids=None
         )
         assert items == []
         assert total == 0
@@ -463,6 +488,7 @@ class TestListEmployeesSearch:
             skip=0,
             limit=1,
             q=target.user.last_name,
+            visible_employee_ids=None,
         )
         assert total == 1
         assert items[0]["id"] == target.id
@@ -479,6 +505,7 @@ class TestListEmployeesSearch:
             tenant.id,
             q=target.user.first_name,
             status_filter=["terminated"],
+            visible_employee_ids=None,
         )
         # e2 is active, so the terminated filter must exclude it.
         assert target.id not in {e["id"] for e in items}
@@ -486,9 +513,15 @@ class TestListEmployeesSearch:
     async def test_q_empty_string_returns_all(
         self, db: AsyncSession, tenant, filter_dataset
     ):
-        items_empty, total_empty = await service.list_employees(db, tenant.id, q="")
-        items_ws, _ = await service.list_employees(db, tenant.id, q="   ")
-        items_none, total_none = await service.list_employees(db, tenant.id)
+        items_empty, total_empty = await service.list_employees(
+            db, tenant.id, q="", visible_employee_ids=None
+        )
+        items_ws, _ = await service.list_employees(
+            db, tenant.id, q="   ", visible_employee_ids=None
+        )
+        items_none, total_none = await service.list_employees(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total_empty == total_none == 4
         assert {e["id"] for e in items_empty} == {e["id"] for e in items_none}
         assert {e["id"] for e in items_ws} == {e["id"] for e in items_none}
@@ -501,11 +534,15 @@ class TestListEmployeesSearch:
         target.position_title = "Lead_QA 50%"
         await db.commit()
         for q in ("%", "_", "50%", "d_q"):
-            items, total = await service.list_employees(db, tenant.id, q=q)
+            items, total = await service.list_employees(
+                db, tenant.id, q=q, visible_employee_ids=None
+            )
             assert {e["id"] for e in items} == {target.id}, q
             assert total == 1, q
         # A wildcard ``_`` would stand for the space in "FE Junior".
-        _, total = await service.list_employees(db, tenant.id, q="fe_junior")
+        _, total = await service.list_employees(
+            db, tenant.id, q="fe_junior", visible_employee_ids=None
+        )
         assert total == 0
 
 
@@ -535,7 +572,7 @@ class TestListEmployeesIssueFilter:
     ):
         ds = filter_dataset
         items, total = await service.list_employees(
-            db, tenant.id, issue=["assessment_stale"]
+            db, tenant.id, issue=["assessment_stale"], visible_employee_ids=None
         )
         ids = {e["id"] for e in items}
         # Nobody in the dataset has an assessment, so every active row is stale
@@ -549,7 +586,7 @@ class TestListEmployeesIssueFilter:
         self, db: AsyncSession, tenant, filter_dataset
     ):
         items, total = await service.list_employees(
-            db, tenant.id, issue=["not_a_real_code"]
+            db, tenant.id, issue=["not_a_real_code"], visible_employee_ids=None
         )
         assert (items, total) == ([], 0)
 
@@ -557,10 +594,13 @@ class TestListEmployeesIssueFilter:
         self, db: AsyncSession, tenant, filter_dataset
     ):
         _, only_stale = await service.list_employees(
-            db, tenant.id, issue=["assessment_stale"]
+            db, tenant.id, issue=["assessment_stale"], visible_employee_ids=None
         )
         _, with_gaps = await service.list_employees(
-            db, tenant.id, issue=["assessment_stale", "competence_gap"]
+            db,
+            tenant.id,
+            issue=["assessment_stale", "competence_gap"],
+            visible_employee_ids=None,
         )
         # No gaps exist in this dataset, so the union adds nobody — but it must
         # not drop anyone either (OR, not AND).
@@ -592,7 +632,9 @@ class TestListEmployeesIssueFilter:
         self, db: AsyncSession, tenant, filter_dataset
     ):
         ds = filter_dataset
-        items, _ = await service.list_employees(db, tenant.id, with_alerts=True)
+        items, _ = await service.list_employees(
+            db, tenant.id, with_alerts=True, visible_employee_ids=None
+        )
         row = next(e for e in items if e["id"] == ds["employees"]["e1"].id)
         codes = [i["code"] for i in row["issues"]]
         assert "assessment_stale" in codes
@@ -605,5 +647,7 @@ class TestListEmployeesIssueFilter:
     async def test_issues_are_absent_without_the_flag(
         self, db: AsyncSession, tenant, filter_dataset
     ):
-        items, _ = await service.list_employees(db, tenant.id)
+        items, _ = await service.list_employees(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert all(e["issues"] == [] for e in items)

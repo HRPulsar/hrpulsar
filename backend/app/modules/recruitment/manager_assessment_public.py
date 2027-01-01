@@ -40,6 +40,7 @@ from app.modules.recruitment.models import (
     Candidate,
     CandidateFile,
     CandidateVacancy,
+    RecruitmentAuditLog,
     Vacancy,
 )
 from app.modules.recruitment.scope import email_fenced_off, fenced_off_vacancy
@@ -50,6 +51,11 @@ log = logging.getLogger(__name__)
 PUBLIC_RATE_LIMIT_INVALID_THRESHOLD = 5
 PUBLIC_RATE_LIMIT_WINDOW_MINUTES = 5
 PUBLIC_RATE_LIMIT_BLOCK_HOURS = 1
+
+# HRP-1415: a known but dead link never trips the IP deny-list, so its holder
+# could fill the audit log by reloading the page. The same refusal of the same
+# invite is written once per window.
+ACCESS_DENIED_DEDUP_MINUTES = 10
 
 # HRP-359: share of *critical* competences that must be scored before a
 # frictionless submit; below it the UI shows a "Submit anyway?" warning.
@@ -90,6 +96,8 @@ async def is_ip_blocked(db: AsyncSession, ip: str) -> bool:
 
 async def register_invalid_attempt(db: AsyncSession, ip: str) -> None:
     """Track a failed lookup and trip the deny-list if threshold is hit."""
+    # Never the token or its hash (docs/guides/SECURITY.md).
+    log.warning("public assessment link refused: unknown token")
     if not ip:
         return
     cutoff = datetime.now(UTC) - timedelta(
@@ -129,6 +137,46 @@ async def register_invalid_attempt(db: AsyncSession, ip: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def _record_access_denied(
+    db: AsyncSession, invite: AssessmentInvite, reason: str, ip: str | None
+) -> None:
+    """Audit a refused visit to a known invite (HRP-1415).
+
+    Never raises: the caller is about to refuse the link, and that refusal
+    must not turn into a 500 because the log could not be read or written.
+    Two simultaneous visits may both be written; no lock is worth that.
+    """
+    tenant_id, invite_id = invite.tenant_id, invite.id
+    try:
+        since = datetime.now(UTC) - timedelta(minutes=ACCESS_DENIED_DEDUP_MINUTES)
+        seen = await db.scalar(
+            select(RecruitmentAuditLog.id)
+            .where(
+                RecruitmentAuditLog.tenant_id == tenant_id,
+                RecruitmentAuditLog.entity_type == "assessment_invite",
+                RecruitmentAuditLog.entity_id == invite_id,
+                RecruitmentAuditLog.action == "assessment_invite.access_denied",
+                RecruitmentAuditLog.payload_diff["reason"].astext == reason,
+                RecruitmentAuditLog.created_at > since,
+            )
+            .limit(1)
+        )
+        if seen is not None:
+            return
+        await audit_service.record_event(
+            db,
+            tenant_id=tenant_id,
+            user_id=None,
+            action="assessment_invite.access_denied",
+            entity_type="assessment_invite",
+            entity_id=invite_id,
+            payload_diff={"reason": reason},
+            ip=ip,
+        )
+    except Exception:  # noqa: BLE001 - the refusal itself must stand
+        log.exception("access_denied audit failed for invite=%s", invite_id)
+
+
 async def resolve_invite_by_token(
     db: AsyncSession,
     token: str,
@@ -161,12 +209,15 @@ async def resolve_invite_by_token(
         raise AppError("invalid_invite_link", status.HTTP_410_GONE)
 
     if invite.revoked_at is not None:
+        await _record_access_denied(db, invite, "revoked", ip)
         raise AppError("invitation_revoked", status.HTTP_410_GONE)
     if invite.purged_at is not None:
+        await _record_access_denied(db, invite, "purged", ip)
         raise AppError("invitation_expired", status.HTTP_410_GONE)
     if invite.status == "declined":
         # HRP-359 REDO: declining is terminal — the token dies with it.
         # Refreshing the stub page must not resurface the consent screen.
+        await _record_access_denied(db, invite, "declined", ip)
         raise AppError("invitation_declined", status.HTTP_410_GONE)
     if invite.expires_at < datetime.now(UTC):
         # Only live invites flip to ``expired`` — a terminal status
@@ -176,6 +227,7 @@ async def resolve_invite_by_token(
         if invite.status in INVITE_ACTIVE_STATUSES:
             invite.status = "expired"
             await db.commit()
+        await _record_access_denied(db, invite, "expired", ip)
         raise AppError("invitation_expired", status.HTTP_410_GONE)
     # HRP-971: the fence is asked when a link is sent, resent or extended;
     # one already out when its addressee applied to the vacancy dies with
@@ -189,6 +241,7 @@ async def resolve_invite_by_token(
     if vacancy_id is not None and await email_fenced_off(
         db, invite.tenant_id, vacancy_id, invite.email
     ):
+        await _record_access_denied(db, invite, "fenced_off", ip)
         raise AppError("invitation_revoked", status.HTTP_410_GONE)
     return invite
 
@@ -299,7 +352,7 @@ async def _notified_owner_id(
 
 
 async def _live_candidate_vacancy(
-    db: AsyncSession, invite: AssessmentInvite
+    db: AsyncSession, invite: AssessmentInvite, ip: str | None
 ) -> CandidateVacancy:
     """The invite's candidate-vacancy, or the reason the link is over.
 
@@ -315,14 +368,17 @@ async def _live_candidate_vacancy(
     """
     cv = await db.get(CandidateVacancy, invite.candidate_vacancy_id)
     if cv is None:
+        await _record_access_denied(db, invite, "candidate_gone", ip)
         raise AppError("candidate_no_longer_available", status.HTTP_410_GONE)
     if cv.tenant_id != invite.tenant_id:
         raise AppError("cross_tenant_invite_mismatch", status.HTTP_403_FORBIDDEN)
     candidate = await db.get(Candidate, cv.candidate_id)
     if candidate is None or candidate.archived_at is not None:
+        await _record_access_denied(db, invite, "candidate_gone", ip)
         raise AppError("candidate_no_longer_available", status.HTTP_410_GONE)
     vacancy = await db.get(Vacancy, cv.vacancy_id)
     if vacancy is None or vacancy.archived_at is not None:
+        await _record_access_denied(db, invite, "vacancy_gone", ip)
         raise AppError("vacancy_no_longer_available", status.HTTP_410_GONE)
     return cv
 
@@ -354,7 +410,7 @@ async def public_get_context(
     from app.modules.recruitment.models import CandidateQuestion
 
     invite = await resolve_invite_by_token(db, token, ip=ip)
-    cv = await _live_candidate_vacancy(db, invite)
+    cv = await _live_candidate_vacancy(db, invite, ip)
 
     await _mark_opened(db, invite)
 
@@ -661,7 +717,7 @@ async def public_resume_preview(
     invite = await resolve_invite_by_token(db, token, ip=ip)
     if invite.consent_accepted_at is None:
         raise AppError("assessment_consent_required", status.HTTP_403_FORBIDDEN)
-    cv = await _live_candidate_vacancy(db, invite)
+    cv = await _live_candidate_vacancy(db, invite, ip)
 
     empty: dict[str, Any] = {
         "kind": "none",
@@ -978,9 +1034,25 @@ async def public_save_final_notes(
         evaluator_invite_id=invite.id,
         evaluator_display_name=invite.evaluator_name or invite.email,
     )
+    # A sheet with no notes yet and an emptied one read the same.
+    changed = (a.final_notes or "") != final_notes
     a.final_notes = final_notes
     await db.commit()
-    return {"assessment_id": a.id, "final_notes": a.final_notes}
+    saved = {"assessment_id": a.id, "final_notes": a.final_notes}
+    if changed:
+        # The length only: the text is an opinion of the candidate and lives
+        # under its own retention window.
+        await audit_service.record_event(
+            db,
+            tenant_id=invite.tenant_id,
+            user_id=None,
+            action="assessment_invite.notes_saved",
+            entity_type="assessment_invite",
+            entity_id=invite.id,
+            payload_diff={"notes_length": len(final_notes)},
+            ip=ip,
+        )
+    return saved
 
 
 async def public_set_competence_score(

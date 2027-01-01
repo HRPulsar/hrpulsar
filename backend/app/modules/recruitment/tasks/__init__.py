@@ -4,7 +4,7 @@ Split from the former single-file ``tasks.py`` monolith (project-review #20)
 into concern modules:
 
 - ``parsing`` — resume parsing + text extraction
-- ``generation`` — candidate questions / vacancy profile generation
+- ``generation`` — candidate questions / question set generation
 - ``analysis`` — interview transcription + AI analysis (full / resume-only)
 - ``reporting`` — consolidated report generation
 - ``av_scan`` — interview media antivirus scan
@@ -33,7 +33,7 @@ from app.modules.recruitment.tasks.analysis import (
 from app.modules.recruitment.tasks.av_scan import scan_interview_media_task
 from app.modules.recruitment.tasks.gdpr import run_gdpr_export_task
 from app.modules.recruitment.tasks.generation import (
-    generate_profile_task,
+    generate_question_set_task,
     generate_questions_task,
 )
 from app.modules.recruitment.tasks.maintenance import (
@@ -53,7 +53,7 @@ __all__ = [
     "cleanup_detached_resume_files_task",
     "cleanup_orphan_upload_sessions_task",
     "cleanup_stuck_recruitment_tasks_task",
-    "generate_profile_task",
+    "generate_question_set_task",
     "generate_questions_task",
     "generate_report_task",
     "parse_resume_task",

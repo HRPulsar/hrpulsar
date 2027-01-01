@@ -1,5 +1,6 @@
 import secrets
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from fastapi import status
@@ -8,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.security import hash_password, verify_password
+from app.modules.ai_workforce.models import AIAgentKey
+from app.modules.ai_workforce.service import run_key_hash
 from app.modules.public_api.models import APIKey
 
 # ``last_used_at`` is a "when was this key last seen" indicator, not an
@@ -15,6 +18,24 @@ from app.modules.public_api.models import APIKey
 # hot path of an API that is meant to be hammered. Coarsened to the window
 # below, so a busy key writes once per window instead of once per request.
 LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def mark_key_used(key: APIKey | AIAgentKey) -> bool:
+    """Set ``last_used_at`` when its window has passed; True - commit it."""
+    now = datetime.now(UTC)
+    if key.last_used_at and now - key.last_used_at < LAST_USED_RESOLUTION:
+        return False
+    key.last_used_at = now
+    return True
+
+
+# HRP-1364: the key of the skill library, told apart at sight from a public
+# API key (``hrp_``) and a bot's run key (``hrpr_``).
+LIBRARY_KEY_PREFIX = "hrps_"
+LIBRARY_SCOPE = "skills:read"
+# Longer than the 8 characters ``authenticate_api_key`` looks a key up by, so
+# it never meets a hash that is not bcrypt.
+LIBRARY_KEY_SHOWN = 10
 
 # --- API Key Management ---
 
@@ -52,12 +73,18 @@ async def create_api_key(
     }
 
 
+async def list_keys(db: AsyncSession, tenant_id: uuid.UUID) -> Sequence[APIKey]:
+    """Every key of the tenant, of either scope, revoked ones included."""
+    return (
+        await db.scalars(
+            select(APIKey)
+            .where(APIKey.tenant_id == tenant_id)
+            .order_by(APIKey.created_at.desc())
+        )
+    ).all()
+
+
 async def list_api_keys(db: AsyncSession, tenant_id: uuid.UUID) -> list[dict]:
-    result = await db.execute(
-        select(APIKey)
-        .where(APIKey.tenant_id == tenant_id)
-        .order_by(APIKey.created_at.desc())
-    )
     return [
         {
             "id": k.id,
@@ -67,7 +94,9 @@ async def list_api_keys(db: AsyncSession, tenant_id: uuid.UUID) -> list[dict]:
             "last_used_at": k.last_used_at,
             "created_at": k.created_at,
         }
-        for k in result.scalars().all()
+        for k in await list_keys(db, tenant_id)
+        # A reader of this list does not know of the library's keys.
+        if k.scope == "full"
     ]
 
 
@@ -75,7 +104,9 @@ async def revoke_api_key(
     db: AsyncSession, tenant_id: uuid.UUID, key_id: uuid.UUID
 ) -> None:
     key = await db.get(APIKey, key_id)
-    if not key or key.tenant_id != tenant_id:
+    # A key of the library is not in ``list_api_keys`` either: ``revoke_key``
+    # revokes it, free of charge.
+    if not key or key.tenant_id != tenant_id or key.scope != "full":
         raise AppError("api_key_not_found", status.HTTP_404_NOT_FOUND)
     key.is_active = False
     await db.commit()
@@ -86,18 +117,68 @@ async def authenticate_api_key(db: AsyncSession, raw_key: str) -> APIKey | None:
     prefix = raw_key[:8]
     result = await db.execute(
         select(APIKey).where(
-            APIKey.prefix == prefix, APIKey.is_active == True  # noqa: E712
+            APIKey.prefix == prefix,
+            APIKey.is_active == True,  # noqa: E712
+            APIKey.scope == "full",
         )
     )
     for key in result.scalars().all():
         if verify_password(raw_key, key.key_hash):
-            now = datetime.now(UTC)
-            last = key.last_used_at
-            if last is None or now - last >= LAST_USED_RESOLUTION:
-                key.last_used_at = now
+            if mark_key_used(key):
                 await db.commit()
             return key
     return None
+
+
+# --- The key of the skill library (HRP-1364) ---
+
+
+async def create_library_key(
+    db: AsyncSession, tenant_id: uuid.UUID, user_id: uuid.UUID, name: str
+) -> tuple[APIKey, str]:
+    """A key that reads the skill library and nothing else: its row and its
+    value, which is kept nowhere."""
+    raw = LIBRARY_KEY_PREFIX + secrets.token_urlsafe(32)
+    key = APIKey(
+        tenant_id=tenant_id,
+        name=name,
+        # As a bot's run key, not bcrypt: 32 random bytes cannot be guessed
+        # from the hash, and the row is found by it.
+        key_hash=run_key_hash(raw),
+        prefix=raw[:LIBRARY_KEY_SHOWN],
+        created_by=user_id,
+        scope=LIBRARY_SCOPE,
+    )
+    db.add(key)
+    await db.commit()
+    return key, raw
+
+
+async def revoke_key(db: AsyncSession, tenant_id: uuid.UUID, key_id: uuid.UUID) -> None:
+    """Revoke a key of either scope; again is no error. Free, unlike
+    ``revoke_api_key``: a leaked key must not wait for the balance."""
+    key = await db.get(APIKey, key_id)
+    if key is None or key.tenant_id != tenant_id:
+        raise AppError("api_key_not_found", status.HTTP_404_NOT_FOUND)
+    key.is_active = False
+    await db.commit()
+
+
+async def authenticate_library_key(db: AsyncSession, raw: str) -> APIKey | None:
+    if not raw.startswith(LIBRARY_KEY_PREFIX):
+        return None
+    key = await db.scalar(
+        select(APIKey).where(
+            APIKey.key_hash == run_key_hash(raw),
+            APIKey.scope == LIBRARY_SCOPE,
+            APIKey.is_active.is_(True),
+        )
+    )
+    if key is None:
+        return None
+    if mark_key_used(key):
+        await db.commit()
+    return key
 
 
 # --- Batch Employees ---

@@ -6,10 +6,12 @@ them opened the unfiltered employee list. This module is the single
 source both sides read, so a filtered list can never disagree with the
 number that sent the user there.
 
-Five codes, all derived from an employee's LATEST done assessment and
-their open development plans:
+Five codes, derived from an employee's done assessments and their open
+development plans:
 
-* ``competence_gap``     — a result below the passing bar.
+* ``competence_gap``     — a competence whose latest result is a gap
+  (HRP-1419: the latest result of each competence, not the results of the
+  latest assessment, so a narrow re-assessment hides nothing).
 * ``gaps_without_plan``  — ``competence_gap`` and no open PDP.
 * ``pdp_overdue``        — an open PDP past its deadline.
 * ``pdp_stuck_review``   — a PDP sitting in review for 14 days without a move
@@ -41,9 +43,9 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
-from sqlalchemy import Row, select
+from sqlalchemy import ColumnElement, Row, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.assessment.models import (
@@ -86,7 +88,7 @@ ISSUE_CODES: tuple[IssueCode, ...] = (
 # Stable en labels; the UI localises by code, the API echoes these so a
 # raw API consumer gets something readable.
 ISSUE_LABELS: dict[IssueCode, str] = {
-    "competence_gap": "Competence below the required bar",
+    "competence_gap": "Competence at or below the passing bar",
     "gaps_without_plan": "Competence gap with no development plan",
     "pdp_overdue": "Development plan is overdue",
     "pdp_stuck_review": "Development plan stuck in review",
@@ -124,6 +126,81 @@ def is_gap(percent: int | float, bar: int) -> bool:
     return percent <= bar
 
 
+def gap_clause(percent: Any, passing_score: Any) -> ColumnElement[bool]:
+    """``is_gap`` against ``passing_bar``, for a query: the same rule over two
+    columns. A result without a percent matches nothing."""
+    return percent <= func.coalesce(passing_score, DEFAULT_PASSING)
+
+
+# HRP-1419: which of a person's done assessments is the newest, for every place
+# that asks. One without a finish date is the oldest; a tie goes to the higher id.
+NEWEST_FIRST = (Assessment.finished_at.desc().nulls_last(), Assessment.id.desc())
+
+_UNDATED = datetime.min.replace(tzinfo=UTC)
+
+
+def newest_first_key(
+    finished_at: datetime | None, assessment_id: uuid.UUID
+) -> tuple[datetime, str]:
+    """``NEWEST_FIRST`` for rows already in memory: sort with ``reverse=True``."""
+    return finished_at or _UNDATED, str(assessment_id)
+
+
+class ScoredResult(NamedTuple):
+    """One competence scored by one done assessment, with that assessment's bar."""
+
+    employee_id: uuid.UUID
+    competence_id: uuid.UUID
+    percent: int
+    passing_score: int | None
+    finished_at: datetime | None
+
+
+def latest_scored(rows: Iterable[Any]) -> dict[tuple[uuid.UUID, uuid.UUID], Any]:
+    """HRP-1419: the result that speaks for each (employee, competence).
+
+    ``rows`` come in ``NEWEST_FIRST`` order and carry ``employee_id``,
+    ``competence_id`` and ``percent``; whatever else a row holds is returned
+    with it. A result without a percent says nothing about the person, so the
+    one before it still stands.
+    """
+    latest: dict[tuple[uuid.UUID, uuid.UUID], Any] = {}
+    for row in rows:
+        if row.percent is not None:
+            latest.setdefault((row.employee_id, row.competence_id), row)
+    return latest
+
+
+def is_scored_gap(row: Any) -> bool:
+    """``is_gap`` against the bar of the assessment that gave the result."""
+    return is_gap(row.percent, passing_bar(row.passing_score))
+
+
+def confirmed_closures(
+    rows: Sequence[Any], since: datetime
+) -> set[tuple[uuid.UUID, uuid.UUID]]:
+    """(employee, competence) pairs whose gap was closed on or after ``since``.
+
+    ``rows`` are the ones ``latest_scored`` takes. The latest result of the
+    competence is not a gap, the one right before it is, each by its own bar.
+    Only that adjacent result counts: a gap closed years ago would otherwise be
+    counted again on every re-assessment. An undated result closes nothing.
+    """
+    latest = latest_scored(rows)
+    previous = latest_scored(
+        r for r in rows if latest.get((r.employee_id, r.competence_id)) is not r
+    )
+    return {
+        key
+        for key, row in latest.items()
+        if row.finished_at is not None
+        and row.finished_at >= since
+        and not is_scored_gap(row)
+        and key in previous
+        and is_scored_gap(previous[key])
+    }
+
+
 @dataclass(frozen=True)
 class IssueFacts:
     """Everything the loop derives from one pass over the cohort's data."""
@@ -131,6 +208,10 @@ class IssueFacts:
     active_by_id: dict[uuid.UUID, Employee] = field(default_factory=dict)
     done_rows: Sequence[Row] = ()
     results_by_assessment: dict[uuid.UUID, list[Row]] = field(default_factory=dict)
+    # HRP-1419: both of the above in one list, active people only, newest
+    # first - what ``latest_scored`` and ``confirmed_closures`` read.
+    scored: Sequence[ScoredResult] = ()
+    # The latest assessment as an event (how long ago), never the source of gaps.
     latest_done: dict[uuid.UUID, Row] = field(default_factory=dict)
     assessed_recent: set[uuid.UUID] = field(default_factory=set)
     gap_employees: set[uuid.UUID] = field(default_factory=set)
@@ -195,28 +276,24 @@ def latest_done_by_employee(
     return latest
 
 
-def closed_against_previous(
-    passed_now: set[uuid.UUID],
-    earlier: Sequence[Row],
-    results_by_assessment: dict[uuid.UUID, list[Row]],
-) -> set[uuid.UUID]:
-    """Competences confirmed closed by the latest assessment.
+def _gap_facts(
+    scored: Iterable[ScoredResult],
+) -> tuple[dict[uuid.UUID, int], dict[uuid.UUID, int]]:
+    """Gaps per employee and the depth of the worst one, by each competence's
+    latest result.
 
-    ``earlier`` is newest-first; per competence only its most recent
-    earlier result is compared — a below-the-bar score further back that
-    was already re-confirmed does not count again.
+    HRP-729: one pass decides whether there is a gap and how bad it is, so the
+    severity follows whatever the comparison becomes.
     """
-    closed: set[uuid.UUID] = set()
-    seen: set[uuid.UUID] = set()
-    for prev in earlier:
-        prev_bar = passing_bar(prev.passing_score)
-        for res in results_by_assessment.get(prev.id, []):
-            if res.competence_id in seen:
-                continue
-            seen.add(res.competence_id)
-            if is_gap(res.percent, prev_bar) and res.competence_id in passed_now:
-                closed.add(res.competence_id)
-    return closed
+    count: dict[uuid.UUID, int] = {}
+    worst_depth: dict[uuid.UUID, int] = {}
+    for (emp_id, _), row in latest_scored(scored).items():
+        if is_scored_gap(row):
+            count[emp_id] = count.get(emp_id, 0) + 1
+            depth = passing_bar(row.passing_score) - row.percent
+            if depth > worst_depth.get(emp_id, 0):
+                worst_depth[emp_id] = depth
+    return count, worst_depth
 
 
 def improved_against_previous(
@@ -226,7 +303,7 @@ def improved_against_previous(
 ) -> set[uuid.UUID]:
     """HRP-724: competences that scored higher inside the window than before it.
 
-    Sibling of :func:`closed_against_previous`, and deliberately not the same
+    Sibling of :func:`confirmed_closures`, and deliberately not the same
     question: that one counts crossing the passing bar, this one counts any
     strict improvement — 40 to 55 is movement worth reporting even though the
     gap is still open.
@@ -286,7 +363,7 @@ async def collect_issue_facts(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     employee_ids: set[uuid.UUID] | None = None,
     now: datetime | None = None,
     with_plan_competences: bool = False,
@@ -359,7 +436,7 @@ async def collect_issue_facts(
         )
         .join(AssessmentStatus, AssessmentStatus.id == Assessment.status_id)
         .where(Assessment.tenant_id == tenant_id, AssessmentStatus.code == "done")
-        .order_by(Assessment.finished_at.desc().nulls_last(), Assessment.id.desc())
+        .order_by(*NEWEST_FIRST)
     )
     # Join instead of expanding done ids into an IN list: tenant-wide the id
     # set is the whole assessment history, and one bind param per id caps
@@ -415,48 +492,19 @@ async def collect_issue_facts(
         if row.finished_at is not None and row.finished_at >= stale_cutoff
     }
 
-    # Gaps: results below the bar in the employee's latest done assessment.
-    gap_employees: set[uuid.UUID] = set()
-    gap_competences = 0
-    gap_count: dict[uuid.UUID, int] = {}
-    gap_worst_depth: dict[uuid.UUID, int] = {}
-    for emp_id, row in latest_done.items():
-        bar = passing_bar(row.passing_score)
-        for res in results_by_assessment.get(row.id, []):
-            if is_gap(res.percent, bar):
-                gap_employees.add(emp_id)
-                gap_competences += 1
-                # HRP-729: inside the branch on purpose — whatever the bar
-                # comparison becomes, the severity follows it for free.
-                gap_count[emp_id] = gap_count.get(emp_id, 0) + 1
-                depth = bar - res.percent
-                if depth > gap_worst_depth.get(emp_id, 0):
-                    gap_worst_depth[emp_id] = depth
-
-    # Confirmed closures: competence below the bar in the IMMEDIATELY
-    # preceding result and at/above the bar in the latest assessment,
-    # counted when the closing (latest) assessment finished inside the
-    # 90-day window. Only the adjacent-previous result counts — otherwise
-    # a gap closed years ago would be re-counted on every re-assessment
-    # and the Closed tile would grow monotonically (review finding).
-    done_by_employee: dict[uuid.UUID, list[Row]] = {}
-    for row in done_rows:
-        if row.employee_id in active_by_id:
-            done_by_employee.setdefault(row.employee_id, []).append(row)
-    gaps_closed = 0
-    for emp_id, latest in latest_done.items():
-        if latest.finished_at is None or latest.finished_at < closed_cutoff:
-            continue
-        latest_bar = passing_bar(latest.passing_score)
-        passed_now = {
-            res.competence_id
-            for res in results_by_assessment.get(latest.id, [])
-            if not is_gap(res.percent, latest_bar)
-        }
-        earlier = [r for r in done_by_employee[emp_id] if r.id != latest.id]
-        gaps_closed += len(
-            closed_against_previous(passed_now, earlier, results_by_assessment)
+    scored = [
+        ScoredResult(
+            row.employee_id,
+            res.competence_id,
+            res.percent,
+            row.passing_score,
+            row.finished_at,
         )
+        for row in done_rows
+        if row.employee_id in active_by_id
+        for res in results_by_assessment.get(row.id, [])
+    ]
+    gap_count, gap_worst_depth = _gap_facts(scored)
 
     pdp_rows = (await db.execute(pdp_q)).all()
     plan_competences: dict[uuid.UUID, set[uuid.UUID]] = {}
@@ -578,16 +626,17 @@ async def collect_issue_facts(
         active_by_id=active_by_id,
         done_rows=done_rows,
         results_by_assessment=results_by_assessment,
+        scored=scored,
         latest_done=latest_done,
         assessed_recent=assessed_recent,
-        gap_employees=gap_employees,
-        gap_competences=gap_competences,
+        gap_employees=set(gap_count),
+        gap_competences=sum(gap_count.values()),
         open_pdp_employees=open_pdp_employees,
         overdue_employees=overdue_employees,
         stuck_employees=stuck_employees,
         stuck_plan_count=len(stuck_plans),
         plans_done_on_time=plans_done_on_time,
-        gaps_closed=gaps_closed,
+        gaps_closed=len(confirmed_closures(scored, closed_cutoff)),
         pdp_overdue_deadline=pdp_overdue_deadline,
         pdp_stuck_deadline=pdp_stuck_deadline,
         pdp_pending_deadline=pdp_pending_deadline,
@@ -723,30 +772,10 @@ def closed_in_window(
     """
     cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
 
-    done_by_employee: dict[uuid.UUID, list[Row]] = {}
-    for row in facts.done_rows:
-        if row.employee_id in facts.active_by_id:
-            done_by_employee.setdefault(row.employee_id, []).append(row)
-
-    gaps_closed = 0
-    for emp_id, latest in facts.latest_done.items():
-        if latest.finished_at is None or latest.finished_at < cutoff:
-            continue
-        latest_bar = passing_bar(latest.passing_score)
-        passed_now = {
-            res.competence_id
-            for res in facts.results_by_assessment.get(latest.id, [])
-            if not is_gap(res.percent, latest_bar)
-        }
-        earlier = [r for r in done_by_employee.get(emp_id, []) if r.id != latest.id]
-        gaps_closed += len(
-            closed_against_previous(passed_now, earlier, facts.results_by_assessment)
-        )
-
     finished = plans_finished_in_window(facts, cutoff)
     return {
         "window_days": days,
-        "gaps_closed": gaps_closed,
+        "gaps_closed": len(confirmed_closures(facts.scored, cutoff)),
         "plans_completed": len(finished),
         "plans_done_on_time": plans_on_time(finished),
     }

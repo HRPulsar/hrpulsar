@@ -7,7 +7,7 @@
  * drift; the detail-page zone keeps its own pause/resume UX on top.
  */
 
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type {
   InitUploadResponse,
   Interview,
@@ -113,7 +113,11 @@ export function effectiveMime(file: File): string {
  * message keeps the technical English for logs and debugging. */
 export class UploadError extends Error {
   constructor(
-    public readonly code: "s3PutFailed" | "s3NoEtag" | "s3Unreachable",
+    public readonly code:
+      | "s3PutFailed"
+      | "s3NoEtag"
+      | "s3Unreachable"
+      | "sessionExpired",
     message: string,
     public readonly status?: number,
   ) {
@@ -159,6 +163,34 @@ export async function putChunk(
     }
     throw err;
   }
+}
+
+/**
+ * Abort a failed upload and return the error to show. An upload left for
+ * over 24 hours is dropped by the server's cleanup, and the storage only
+ * answers it with a 404 (complete, with a 503): the abort says "expired"
+ * then, and the user is told to start again. Other refusals keep their text.
+ */
+export async function abortFailedUpload(
+  interviewId: string,
+  uploadId: string,
+  err: unknown,
+): Promise<unknown> {
+  try {
+    const res = await api.post<{ status?: string } | undefined>(
+      `/recruitment/interviews/${interviewId}/upload/abort`,
+      { upload_id: uploadId },
+    );
+    const storageFailed =
+      err instanceof UploadError ||
+      (err instanceof ApiError && err.status === 503);
+    if (storageFailed && res?.status === "expired") {
+      return new UploadError("sessionExpired", "Upload session expired");
+    }
+  } catch {
+    /* orphan cleanup job covers the rest */
+  }
+  return err;
 }
 
 export interface UploadMediaOptions {
@@ -226,14 +258,7 @@ export async function uploadInterviewMedia(
       },
     );
   } catch (err) {
-    try {
-      await api.post(`/recruitment/interviews/${interviewId}/upload/abort`, {
-        upload_id: init.upload_id,
-      });
-    } catch {
-      /* orphan cleanup job covers the rest */
-    }
-    throw err;
+    throw await abortFailedUpload(interviewId, init.upload_id, err);
   }
 }
 

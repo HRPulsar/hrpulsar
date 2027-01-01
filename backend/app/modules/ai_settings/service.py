@@ -27,8 +27,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Effort presets
 #
-# Each preset bundles temperature, retry budget, a per-provider model, and
-# `few_shot_count` (a CR11-only constant — promptbuilders read it directly).
+# Each preset bundles temperature, retry budget and a per-provider model.
 # Stored temperature and max_retries override the preset only when
 # `effort_level == "custom"`. A stored llm_model wins on any tier, so picking
 # a preset clears it (`apply_preset`, HRP-1240).
@@ -39,21 +38,18 @@ EFFORT_PRESETS: dict[str, dict[str, Any]] = {
         "description": "Fastest and cheapest, suitable for prototyping",
         "temperature": 0.5,
         "max_retries": 3,
-        "few_shot_count": 3,
         "models": dict(model_registry.FAST_MODELS),
     },
     "balanced": {
         "description": "Balanced quality and cost (default)",
         "temperature": 0.3,
         "max_retries": 5,
-        "few_shot_count": 6,
         "models": dict(model_registry.BALANCED_MODELS),
     },
     "thorough": {
         "description": "Highest quality, slower and more expensive",
         "temperature": 0.2,
         "max_retries": 7,
-        "few_shot_count": 9,
         "models": dict(model_registry.THOROUGH_MODELS),
     },
 }
@@ -551,12 +547,6 @@ def get_effective_max_retries(row: TenantAISettings) -> int:
         return row.max_retries
     preset = EFFORT_PRESETS.get(row.effort_level) or EFFORT_PRESETS[DEFAULT_EFFORT]
     return preset["max_retries"]
-
-
-def get_effective_few_shot_count(row: TenantAISettings) -> int:
-    """CR11 promptbuilders read this directly from the preset."""
-    preset = EFFORT_PRESETS.get(row.effort_level) or EFFORT_PRESETS[DEFAULT_EFFORT]
-    return preset["few_shot_count"]
 
 
 def get_effective_credit_multiplier(row: TenantAISettings) -> float:

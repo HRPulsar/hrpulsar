@@ -27,36 +27,17 @@ from app.modules.competence.models import Competence, CompetenceGroup
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.employee.models import Compensation, Employee
 from openpyxl import load_workbook
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest_asyncio.fixture
-async def status_done(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "done")
-    )
-    s = result.scalars().first()
-    if not s:
-        s = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(s)
-        await db.commit()
-        await db.refresh(s)
-    return s
+async def status_done(assessment_statuses):
+    return assessment_statuses["done"]
 
 
 @pytest_asyncio.fixture
-async def type_self(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentType).where(AssessmentType.code == "self")
-    )
-    t = result.scalars().first()
-    if not t:
-        t = AssessmentType(code="self", title="Self assessment")
-        db.add(t)
-        await db.commit()
-        await db.refresh(t)
-    return t
+async def type_self(assessment_types):
+    return assessment_types["self"]
 
 
 async def _make_employee(db: AsyncSession, tenant, *, name: str) -> Employee:
@@ -177,24 +158,25 @@ class TestAssessmentAndPdpStats:
         assert stats["avg_progress"] == 70.0
 
     async def test_avg_score_counts_completed_assessments_only(
-        self, db: AsyncSession, tenant, user, status_done, type_self
+        self, db: AsyncSession, tenant, user, assessment_statuses, type_self
     ):
         """HRP-1121 (a): results of an assessment still on review stay out."""
-        on_review = (
-            await db.execute(
-                select(AssessmentStatus).where(AssessmentStatus.code == "on_review")
-            )
-        ).scalar_one_or_none() or AssessmentStatus(
-            code="on_review", title="On review", sequence=5
-        )
-        db.add(on_review)
-        await db.flush()
         emp = await _make_employee(db, tenant, name="Done")
         done = await _make_assessment(
-            db, tenant, emp, status_done, type_self, initiator_id=user.id
+            db,
+            tenant,
+            emp,
+            assessment_statuses["done"],
+            type_self,
+            initiator_id=user.id,
         )
         open_ = await _make_assessment(
-            db, tenant, emp, on_review, type_self, initiator_id=user.id
+            db,
+            tenant,
+            emp,
+            assessment_statuses["on_review"],
+            type_self,
+            initiator_id=user.id,
         )
         comp = await _make_competence(db, tenant)
         db.add(
@@ -398,7 +380,7 @@ class TestCompareCpaRounds:
         await db.commit()
 
         result = await analytics_service.compare_cpa_rounds(
-            db, tenant.id, cpa1.id, cpa2.id, None
+            db, tenant.id, cpa1.id, cpa2.id, visible_employee_ids=None
         )
         assert result["round_1"] == {"id": str(cpa1.id), "title": "Q1"}
         assert result["round_2"] == {"id": str(cpa2.id), "title": "Q2"}
@@ -438,7 +420,7 @@ class TestCompareCpaRounds:
         await db.commit()
 
         result = await analytics_service.compare_cpa_rounds(
-            db, tenant.id, cpa1.id, cpa2.id, None
+            db, tenant.id, cpa1.id, cpa2.id, visible_employee_ids=None
         )
         row = result["comparisons"][0]
         assert row["round_1_score"] == 2.0

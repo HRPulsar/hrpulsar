@@ -162,6 +162,14 @@ describe("buildManualPayload", () => {
     );
   });
 
+  it("sends a fraction or an exponent as the number it is (HRP-1381)", () => {
+    const years = (value: string) =>
+      buildManualPayload({ ...form, years_of_experience: value })
+        .years_of_experience;
+    expect(years("1.5")).toBe(1.5);
+    expect(years("1e1")).toBe(10);
+  });
+
   it("returns null years for non-numeric input", () => {
     expect(
       buildManualPayload({ ...form, years_of_experience: "abc" })

@@ -35,12 +35,16 @@ class TestEmployeeCRUD:
         assert exc.value.status_code == 400
 
     async def test_list_employees(self, db: AsyncSession, employee, tenant):
-        items, total = await service.list_employees(db, tenant.id)
+        items, total = await service.list_employees(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total >= 1
         assert any(e["id"] == employee.id for e in items)
 
     async def test_list_employees_pagination(self, db: AsyncSession, employee, tenant):
-        items, total = await service.list_employees(db, tenant.id, skip=0, limit=1)
+        items, total = await service.list_employees(
+            db, tenant.id, skip=0, limit=1, visible_employee_ids=None
+        )
         assert len(items) <= 1
         assert total >= 1
 

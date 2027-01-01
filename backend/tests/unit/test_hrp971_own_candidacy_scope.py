@@ -480,12 +480,10 @@ async def test_nobody_fenced_off_the_vacancy_interviews_or_evaluates_on_it(auth_
 
     # A token link opens the sheet past the matrix: no candidate on the
     # vacancy - fenced or not - is invited to evaluate on it.
-    invites = f"/api/recruitment/candidate-vacancies/{rival_cv}/invites"
-    assert refused(await auth_client.post(invites, json={"email": seat["deputy"].email}))
-    assert refused(await auth_client.post(invites, json={"email": seat["rival"].email.upper()}))
     batch = f"/api/v1/candidate-vacancies/{rival_cv}/manager-assessment-invites"
-    r = await auth_client.post(batch, json={"invitees": [{"email": seat["rival"].email, "name": "Rival"}]})
-    assert refused(r), r.text
+    for email in (seat["deputy"].email, seat["rival"].email, seat["rival"].email.upper()):
+        r = await auth_client.post(batch, json={"invitees": [{"email": email, "name": "Rival"}]})
+        assert refused(r), r.text
     # Nor sent again to one who applied after the link went out.
     sent = AssessmentInvite(
         tenant_id=tenant.id,

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+import { MESSAGE_KEYS } from "@/components/competence-generation/ErrorScreen";
 import {
   competenceGenerationApi,
   type SessionHistoryItem,
@@ -60,6 +61,7 @@ function summaryLine(
 
 export function AiHistoryTab({ specializationId }: Props) {
   const t = useTranslations("company");
+  const tGen = useTranslations("competences");
   const router = useRouter();
   const [items, setItems] = useState<SessionHistoryItem[] | null>(null);
   // Initialise as true so the "Loading…" state shows on first render without
@@ -197,7 +199,7 @@ export function AiHistoryTab({ specializationId }: Props) {
                   </span>
                   {item.error_code && (
                     <div className="text-[11px] text-red-700">
-                      {item.error_code}
+                      {tGen(MESSAGE_KEYS[item.error_code]?.titleKey ?? "genErrorFallbackTitle")}
                     </div>
                   )}
                 </td>

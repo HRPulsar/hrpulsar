@@ -43,6 +43,8 @@ export default function ProfilePage() {
     last_name: user?.last_name || "",
     language: user?.language || DEFAULT_LANGUAGE,
   });
+  // What the server has: the account may fail to be read again after a save.
+  const [savedProfile, setSavedProfile] = useState(profileForm);
   const [profileSaving, setProfileSaving] = useState(false);
 
   const availableLocales = getAvailableLocales();
@@ -99,9 +101,9 @@ export default function ProfilePage() {
   // is left out: password managers autofill it without the user typing.
   useUnsavedChangesGuard(
     Boolean(passwordForm.new_password || passwordForm.confirm_password) ||
-      profileForm.first_name !== (user?.first_name || "") ||
-      profileForm.last_name !== (user?.last_name || "") ||
-      profileForm.language !== (user?.language || DEFAULT_LANGUAGE),
+      profileForm.first_name !== savedProfile.first_name ||
+      profileForm.last_name !== savedProfile.last_name ||
+      profileForm.language !== savedProfile.language,
   );
 
   async function handleProfileUpdate() {
@@ -113,6 +115,7 @@ export default function ProfilePage() {
         language:
           profileForm.language === DEFAULT_LANGUAGE ? null : profileForm.language,
       });
+      setSavedProfile(profileForm);
       toast.success(t("profileUpdated"));
       await refresh();
     } catch (err) {

@@ -766,22 +766,6 @@ class VacancyStagesReplace(BaseModel):
     stages: list[VacancyStageReplaceItem] = Field(default_factory=list)
 
 
-# --- Resume ---
-
-
-class ResumeRead(BaseModel):
-    id: uuid.UUID
-    candidate_id: uuid.UUID
-    original_filename: str
-    mime_type: str
-    file_size: int
-    parsed_data: dict | None = None
-    parse_status: str
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
 # --- VacancyProfile ---
 
 
@@ -796,19 +780,6 @@ class CompetenceItem(BaseModel):
     good_answer: str
     acceptable_answer: str
     poor_answer: str
-
-
-class VacancyProfileRead(BaseModel):
-    id: uuid.UUID
-    vacancy_id: uuid.UUID
-    profile_data: dict | None = None
-    version: int
-    language: str
-    coverage_note: str | None = None
-    generated_by: str | None = None
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
 
 
 class VacancyProfileUpdate(BaseModel):
@@ -936,28 +907,6 @@ class AssessmentScoreRead(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
-# --- AssessmentInvite ---
-
-
-class InviteCreate(BaseModel):
-    email: str = Field(max_length=255)
-    evaluator_name: str | None = Field(default=None, max_length=255)
-    expires_in_days: int = Field(default=7, ge=1, le=30)
-
-
-class InviteRead(BaseModel):
-    id: uuid.UUID
-    candidate_vacancy_id: uuid.UUID
-    token: str
-    email: str
-    evaluator_name: str | None = None
-    status: str
-    expires_at: datetime
-    created_at: datetime
 
     model_config = {"from_attributes": True}
 
@@ -1161,25 +1110,6 @@ class AbortUploadRequest(BaseModel):
 
 
 # --- HRP-202 upload sessions (TUS-style resume) ---
-
-
-class UploadSessionRead(BaseModel):
-    """Snapshot of an in-flight upload session for the resume flow."""
-
-    id: uuid.UUID
-    interview_id: uuid.UUID
-    filename: str
-    mime_type: str
-    kind: str
-    total_size: int
-    uploaded_bytes: int
-    part_size: int
-    s3_upload_id: str
-    s3_parts: list = Field(default_factory=list)
-    status: str
-    expires_at: datetime
-
-    model_config = {"from_attributes": True}
 
 
 class UploadChunkAck(BaseModel):

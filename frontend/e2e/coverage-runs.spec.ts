@@ -64,6 +64,13 @@ test.describe("Coverage — the step's own bot", () => {
     await expect(page.getByTestId(`coverage-btn-change-bot-${step.id}-option-${alpha}`)).toBeVisible();
     await page.getByTestId(`coverage-btn-change-bot-${step.id}-option-add`).click();
     const add = `coverage-btn-add-bot-${step.id}`;
+    await expect(page.getByTestId(`${add}-input`)).toBeFocused();
+    // Closed, it gives the keyboard back to the menu it was opened from.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(`${add}-dialog`)).toHaveCount(0);
+    await expect(change).toBeFocused();
+    await change.click();
+    await page.getByTestId(`coverage-btn-change-bot-${step.id}-option-add`).click();
     await expect(page.getByTestId(`${add}-dialog`)).toBeVisible();
     await page.getByTestId(`${add}-input`).fill("Beta writer");
     await page.getByTestId(`${add}-save`).click();
@@ -83,6 +90,80 @@ test.describe("Coverage — the step's own bot", () => {
     // Off the step: no bot again, both of the role offered.
     await expect(bot).toHaveCount(0, { timeout: 10000 });
     await expect(fitting).toContainText("Fits: Beta writer");
+  });
+
+  // HRP-1407: the process has more steps of the bot's role without a bot.
+  test("put a bot on this step only, then name a new one for the rest of the role", async ({ page }) => {
+    const admin = await registerUser(page);
+    await setAuthTokens(page, admin.accessToken, admin.refreshToken);
+    const headers = { Authorization: `Bearer ${admin.accessToken}` };
+    const { container, step: first } = await draftingStep(page.request, headers, "Letters to customers");
+    const [second, third] = await Promise.all(
+      ["Draft the reminder", "Draft the farewell"].map(async (title) =>
+        (
+          await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
+            headers,
+            data: { title, primitive_codes: ["P1", "P5"], hours_per_run: 1, runs_per_year: 12 },
+          })
+        ).json(),
+      ),
+    );
+    const alpha = await draftingBot(page.request, headers, "Alpha writer");
+    const stored = async () => {
+      const url = `${API_BASE}/work/containers/${container.id}/steps`;
+      const steps: { id: string; manual_agent_id: string | null }[] = await (
+        await page.request.get(url, { headers })
+      ).json();
+      return [first, second, third].map(({ id }) => steps.find((s) => s.id === id)!.manual_agent_id);
+    };
+
+    await page.goto(`/coverage/${container.id}`);
+    await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
+    await openCoverageStep(page, first.id);
+    const ask = page.getByTestId("coverage-bot-series-ask");
+    await page.getByTestId(`coverage-btn-put-bot-${first.id}-${alpha}`).click();
+    await expect(ask).toContainText("2 more steps without a bot");
+    // The keyboard is on the question, not on the page under it.
+    await expect(ask.getByRole("heading")).toBeFocused();
+    // Closed: nothing done.
+    await page.keyboard.press("Escape");
+    await expect(ask).toHaveCount(0);
+    // The keyboard is back on the button that opened it.
+    await expect(page.getByTestId(`coverage-btn-put-bot-${first.id}-${alpha}`)).toBeFocused();
+    expect(await stored()).toEqual([null, null, null]);
+
+    await page.getByTestId(`coverage-btn-put-bot-${first.id}-${alpha}`).click();
+    await page.getByTestId("coverage-bot-series-one").click();
+    await expect(page.getByTestId(`coverage-step-bot-${first.id}`)).toContainText("Alpha writer", { timeout: 10000 });
+    await expect(ask).toHaveCount(0);
+    expect(await stored()).toEqual([alpha, null, null]);
+
+    // A new bot for the second: asked before it is registered, and Alpha's
+    // step is not among the others.
+    await openCoverageStep(page, second.id);
+    const use = `coverage-btn-use-agent-${second.id}`;
+    await page.getByTestId(use).click();
+    await expect(page.getByTestId(`${use}-input`)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(use)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.getByTestId(`${use}-input`).fill("Beta writer");
+    await page.getByTestId(`${use}-save`).click();
+    await expect(ask).toContainText("1 more step without a bot");
+    // The form it was named in went away with its button; closed, the question
+    // gives it back.
+    await expect(ask.getByRole("heading")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(`${use}-input`)).toBeFocused();
+    await page.getByTestId(`${use}-save`).click();
+    await page.getByTestId("coverage-bot-series-all").click();
+    await expect(page.getByTestId(`coverage-step-bot-${second.id}`)).toContainText("Beta writer", { timeout: 10000 });
+    await expect(page.getByTestId(`${use}-dialog`)).toHaveCount(0);
+    const [one, two, three] = await stored();
+    expect(one).toBe(alpha);
+    expect(two).toBeTruthy();
+    expect(two).not.toBe(alpha);
+    expect(three).toBe(two);
   });
 });
 

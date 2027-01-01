@@ -804,8 +804,8 @@ async def list_pdps(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     employee_id: uuid.UUID | None = None,
-    visible_employee_ids: set[uuid.UUID] | None = None,
     *,
+    visible_employee_ids: set[uuid.UUID] | None,
     hide_drafts: bool = False,
     statuses: Sequence[str] | None = None,
 ) -> list[dict]:

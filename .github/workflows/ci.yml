@@ -82,10 +82,11 @@ jobs:
       # from its migrations. This step replays `alembic upgrade heads` into a
       # scratch database and diffs it against the models. It is marked
       # `migrations` and excluded from the default run to keep the unit
-      # suite fast.
+      # suite fast. Picked by the mark, not by a list of files: a file left
+      # out of the list was never run.
       - name: Schema drift guard (models vs migrations)
         if: strategy.job-index == 0
-        run: cd backend && pytest tests/unit/test_schema_drift.py tests/unit/test_cl_step_bot.py tests/unit/test_cl_media_role.py tests/unit/test_cl_run_keys.py tests/unit/test_hrp1325_bot_migrations.py -m migrations -v --tb=short
+        run: cd backend && pytest tests/unit -m migrations -v --tb=short
         env:
           DATABASE_URL: postgresql+asyncpg://hrpulsar:hrpulsar@localhost:5432/hrpulsar_test
           REDIS_URL: redis://localhost:6379

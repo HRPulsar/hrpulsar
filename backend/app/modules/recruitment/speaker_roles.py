@@ -260,9 +260,8 @@ def _llm_interviewer_turns(
     language: str | None,
 ) -> set[int] | None:
     """Interviewer turns by the LLM pass (HRP-646); None on failure."""
+    from app.modules.ai import runtime as ai_runtime
     from app.modules.ai.llm_client import generate_json
-    from app.modules.ai.model_catalog_service import resolve_dispatch_model_sync
-    from app.modules.ai.providers import resolve_generation_target_sync
     from app.modules.recruitment.ai_service import RECRUITMENT_MAX_TOKENS
 
     # Redacted before it travels: the stored transcript is redacted too, so
@@ -279,7 +278,7 @@ def _llm_interviewer_turns(
     )
 
     try:
-        creds = resolve_generation_target_sync(db, tenant_id, None)
+        creds, model = ai_runtime.resolve_dispatch_sync(db, tenant_id)
         answer = asyncio.run(
             generate_json(
                 prompt=prompt,
@@ -293,7 +292,7 @@ def _llm_interviewer_turns(
                 # it per model.
                 max_tokens=RECRUITMENT_MAX_TOKENS,
                 credentials=creds,
-                model=resolve_dispatch_model_sync(db, creds.model),
+                model=model,
             )
         )
     except Exception:  # noqa: BLE001 - a failed role pass must not fail the transcript

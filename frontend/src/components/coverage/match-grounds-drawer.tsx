@@ -2,7 +2,7 @@
 
 // HRP-871: what a human match stands on - the person's competences behind
 // the step's capabilities, each with the score of the latest completed
-// assessment against the passing score of their grade specialization. A
+// assessment against the passing score stored on that assessment. A
 // match is always confirmed by an assessment (HRP-913); a competence the
 // grade matrix only expects is listed after, without a score. Several equal
 // candidates (HRP-913) open one drawer, a block per person.
@@ -14,8 +14,8 @@
 // may not see the person has no candidate to open this from.
 //
 // HRP-1281: no passing score - the drawer lists what can confirm each
-// capability. A competence assessed below the bar shows its score in amber,
-// and someone allowed to plan development gets the person's plan from that
+// capability. A competence assessed at or below the bar shows its score in
+// amber, and someone allowed to plan development gets the person's plan from that
 // assessment, as the growth zones of a finished assessment offer it.
 
 import { useEffect, useState } from "react";
@@ -40,13 +40,13 @@ const BADGE_OF_STATE = {
 } as const;
 
 /** HRP-1281: the person's development plan from the assessment behind their
- *  first score below the bar - opened when a live one exists, else created
+ *  first score at or below the bar - opened when a live one exists, else created
  *  with every competence that assessment put below it. */
 function PlanLink({ human }: { human: CoverageHuman }) {
   const t = useTranslations("coverage");
   const { canManageSection } = usePermissions();
   const allowed = canManageSection("development");
-  const below = (human.grounds ?? []).filter((g) => g.state === "below" && g.assessment_id);
+  const below = human.grounds.filter((g) => g.state === "below" && g.assessment_id);
   const assessmentId = below[0]?.assessment_id ?? null;
   const [livePlan, setLivePlan] = useState<string | null>(null);
   useEffect(() => {
@@ -129,7 +129,7 @@ export function MatchGroundsDrawer({
             >
               {many && <p className="font-medium">{human.name}</p>}
               <ul className="space-y-2">
-                {(human.grounds ?? []).map((ground) => {
+                {human.grounds.map((ground) => {
                   // A label, not a literal in the markup (as the Talent Market drawer does).
                   const percent =
                     ground.state !== "expected" && ground.percent !== null ? `${ground.percent}%` : null;

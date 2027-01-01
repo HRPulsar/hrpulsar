@@ -249,17 +249,14 @@ class TestPublicLinkLocale:
         from app.core.email_templates import (
             render_manager_assessment_invite_email,
             render_recruitment_consent_email,
-            render_recruitment_invite_email,
         )
 
         rendered = [
-            render_recruitment_invite_email("tok", "Ada", locale=locale)[1],
             render_manager_assessment_invite_email("tok", "Ada", locale=locale)[1],
             render_recruitment_consent_email("tok", "Ada", "body", locale=locale)[1],
         ]
         for path, html in zip(
             [
-                "/recruitment/invite/tok",
                 "/public/assessments/tok",
                 "/recruitment/consent/tok",
             ],
@@ -279,17 +276,12 @@ class TestPublicLinkLocale:
         self, locales_de_en, locale, body_end
     ):
         """HRP-1061: any tenant user can be invited as an external
-        evaluator, so neither invite letter says no account is needed."""
-        from app.core.email_templates import (
-            render_manager_assessment_invite_email,
-            render_recruitment_invite_email,
-        )
+        evaluator, so the invite letter does not say no account is needed."""
+        from app.core.email_templates import render_manager_assessment_invite_email
 
-        for render in (
-            render_manager_assessment_invite_email,
-            render_recruitment_invite_email,
-        ):
-            html = render("tok", "Ada", "QA Engineer", locale=locale)[1]
-            assert body_end in html
-            assert "no account is required" not in html
-            assert "ein Konto ist nicht erforderlich" not in html
+        html = render_manager_assessment_invite_email(
+            "tok", "Ada", "QA Engineer", locale=locale
+        )[1]
+        assert body_end in html
+        assert "no account is required" not in html
+        assert "ein Konto ist nicht erforderlich" not in html

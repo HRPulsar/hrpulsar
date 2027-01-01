@@ -14,7 +14,8 @@ describe("sectionForPath", () => {
       // HRP-823: the exams entry points at one's own exams, which the
       // matrix never closes - the section behind it starts one segment
       // deeper and is checked below.
-      if (item.id === "dashboard" || item.id === "exams") continue;
+      // HRP-1364: the API keys are the admin's alone, outside the matrix.
+      if (["dashboard", "exams", "api-keys"].includes(item.id)) continue;
       expect(sectionForPath(item.href), item.href).toBe(item.id);
       expect(SECTION_CODES, item.id).toContain(item.id);
     }
@@ -55,10 +56,15 @@ describe("sectionForPath", () => {
     expect(form).not.toContain("RequireRole");
   });
 
+  it("puts the skill library and one skill's page in one section (HRP-1361)", () => {
+    expect(sectionForPath("/bot-skills")).toBe("bot-skills");
+    expect(sectionForPath("/bot-skills/8f1c")).toBe("bot-skills");
+  });
+
   it("leaves the surfaces outside the matrix alone", () => {
     // /employees/me mirrors the backend's PERSONAL_PATHS list: the route
     // itself is not gated. The /employees/{id} it redirects to still is.
-    for (const path of ["/dashboard", "/onboarding", "/employees/me", "/settings/profile", "/settings/notifications", "/settings/billing"]) {
+    for (const path of ["/dashboard", "/onboarding", "/employees/me", "/settings/profile", "/settings/notifications", "/settings/api-keys", "/settings/billing"]) {
       expect(sectionForPath(path), path).toBeNull();
     }
   });

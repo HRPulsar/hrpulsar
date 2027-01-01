@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from app.config import settings
@@ -23,10 +24,11 @@ from app.modules.primitives import catalog_data
 from app.modules.primitives.models import Primitive
 from app.modules.public_check import move, service
 from app.modules.public_check.models import PublicCheck, PublicCheckEmail
-from app.modules.public_check.schemas import CheckResult
+from app.modules.public_check.schemas import CheckResult, ResultStep, StepReason
 from app.modules.signup.models import SignupRequest
 from app.modules.signup.service import approve_signup
 from app.modules.work import coverage
+from app.modules.work import service as work_service
 from app.modules.work.models import WorkContainer, WorkStep, WorkStepPrimitive
 from sqlalchemy import select, update
 
@@ -371,6 +373,108 @@ class TestOnApproval:
         collect = (await _steps(db, container.id))[0]
         assert collect[0].title == "Collect invoices"
         assert await _codes(db, collect[1]) == {"P4"}
+
+
+class TestStepFields:
+    """HRP-1418: the move takes the fields of a step from the one list,
+    ``service.STEP_FIELDS``, not from names of its own."""
+
+    async def _moved(self, db, user, tenant, monkeypatch, **over):
+        """The step a one-step check becomes: the row read back and what the
+        move built it with, before the column rounded anything."""
+        built: list[dict] = []
+
+        def _spy(**kwargs):
+            built.append(kwargs)
+            return WorkStep(**kwargs)
+
+        monkeypatch.setattr(move, "WorkStep", _spy)
+        frozen = {**_step(1, "Pay the invoices", ["P1"]), **over}
+        address, _ = await _address(db, user.email)
+        await _check(
+            db,
+            address,
+            result={
+                **RESULT,
+                "buckets": {"moves": [frozen], "to_review": [], "stays": []},
+                "out_of_scope": [],
+            },
+        )
+        assert await move.move_checks(
+            db, tenant_id=tenant.id, user_id=user.id, email=user.email
+        ) == (1, 0)
+        await db.commit()
+        [container] = await _containers(db, tenant.id)
+        row = await db.scalar(
+            select(WorkStep)
+            .where(WorkStep.container_id == container.id)
+            .execution_options(populate_existing=True)
+        )
+        return row, built[0]
+
+    async def test_every_field_the_result_has_is_moved(
+        self, db, user, tenant, monkeypatch
+    ):
+        values = {
+            "title": "Release the payment run",
+            "description": "Two signatures, then the bank file",
+            "phase": "Payment",
+            "subject_area": "finance",
+            "hours_per_run": 1.1,
+            "runs_per_year": 52,
+        }
+        reason = {"responsibility": "formal", "output_type": "external_change"}
+        fields = set(work_service.STEP_FIELDS)
+        # A field added to the list and to the result needs a value here, and
+        # then has to arrive below.
+        assert set(values) == fields & set(ResultStep.model_fields)
+        assert set(reason) == fields & set(StepReason.model_fields)
+
+        row, built = await self._moved(
+            db,
+            user,
+            tenant,
+            monkeypatch,
+            **values,
+            reason={"mode": "review_required", "codes": [], **reason},
+        )
+
+        expected = {**values, **reason, "hours_per_run": Decimal("1.1")}
+        assert {name: getattr(row, name) for name in expected} == expected
+        # The number as printed, not its binary tail (Decimal(1.1)).
+        assert built["hours_per_run"] == Decimal("1.1")
+
+    async def test_a_field_the_result_lacks_takes_its_default(
+        self, db, user, tenant, monkeypatch
+    ):
+        row, built = await self._moved(db, user, tenant, monkeypatch)
+
+        lacking = set(work_service.STEP_FIELDS) - set(ResultStep.model_fields)
+        lacking -= set(StepReason.model_fields)
+        assert {"by_code", "code_name"} <= lacking
+        assert not lacking & set(built)
+        assert row.by_code is False
+        assert row.code_name is None
+
+    async def test_an_old_result_without_phase_area_or_hours_moves_as_null(
+        self, db, user, tenant, monkeypatch
+    ):
+        # ``_step`` leaves the keys out, as a result frozen before them does.
+        assert not {"phase", "subject_area"} & set(_step(1, "Old", ["P1"]))
+        row, _ = await self._moved(
+            db,
+            user,
+            tenant,
+            monkeypatch,
+            hours_per_run=None,
+            runs_per_year=None,
+            hours_per_year=None,
+        )
+
+        assert row.phase is None
+        assert row.subject_area is None
+        assert row.hours_per_run is None
+        assert row.runs_per_year is None
 
 
 class TestRepeat:

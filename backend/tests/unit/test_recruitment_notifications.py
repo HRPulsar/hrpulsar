@@ -10,6 +10,7 @@ with the right ``recipient_id`` / ``template_code`` / ``context``.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -35,7 +36,6 @@ _TEMPLATES = (
     ("recruitment.interview_analysis_ready", "Analysis ready", "x"),
     ("recruitment.report_generated", "Report ready", "x"),
     ("recruitment.consent_signed", "Consent signed", "x"),
-    ("recruitment.invite_completed", "Evaluation submitted", "x"),
     ("recruitment.ai_task_failed", "AI task failed", "x"),
     ("recruitment.question_set_ready", "Questions ready", "x"),
 )
@@ -76,10 +76,10 @@ async def _seed_templates(db: AsyncSession):
 async def _register_handlers(db: AsyncSession, monkeypatch):
     """Re-subscribe handlers and force them to use the test session.
 
-    The real handlers open their own ``async_session()`` — that points
-    at the dev DB, not the test DB. We monkeypatch
-    :func:`app.database.async_session` to return a context manager that
-    yields the test session.
+    The real handlers open their own ``async_session()``, a second
+    connection that does not see what the test has not committed. We
+    monkeypatch :func:`app.database.async_session` to return a context
+    manager that yields the test session.
     """
 
     class _SessionWrapper:
@@ -152,7 +152,7 @@ class TestRecruitmentNotifications:
                 "vacancy_title": "Vacancy",
                 "candidate_name": "Alice",
                 "owner_id": str(user.id),
-                "actor_id": str(user.id),
+                "actor_id": str(uuid.uuid4()),
             },
         )
         rows = await _list_notifications_for(db, user.id)
@@ -279,22 +279,6 @@ class TestRecruitmentNotifications:
                 "consent_request_id": str(uuid.uuid4()),
                 "candidate_name": "Carla",
                 "requested_by": None,
-            },
-        )
-        rows = await _list_notifications_for(db, user.id)
-        assert len(rows) == 1
-
-    async def test_invite_completed_fallback_admins(
-        self, db: AsyncSession, tenant, user
-    ):
-        await _publish(
-            "recruitment.invite.completed",
-            {
-                "tenant_id": str(tenant.id),
-                "invite_id": str(uuid.uuid4()),
-                "cv_id": str(uuid.uuid4()),
-                "evaluator_name": "External evaluator",
-                "candidate_name": "Diana",
             },
         )
         rows = await _list_notifications_for(db, user.id)
@@ -466,6 +450,267 @@ class TestServicePublishesEvents:
 
         names = {e for e, _ in captured}
         assert "recruitment.candidate.attached" in names
+
+
+class TestCandidateWithoutPerson:
+    """HRP-1422: a candidate from a resume has no Person row - the name in the
+    row, and so in the title and the letter, is ``Candidate.full_name``."""
+
+    NAME = "Grace Hopper"
+
+    async def _candidate(self, db: AsyncSession, tenant, user):
+        from app.modules.recruitment import service
+        from app.modules.recruitment.models import Candidate, Vacancy
+
+        await service.seed_default_recruitment_stages(db, tenant.id)
+        vacancy = Vacancy(tenant_id=tenant.id, title="V", owner_id=user.id)
+        candidate = Candidate(
+            tenant_id=tenant.id,
+            person_id=None,
+            full_name=self.NAME,
+            email=f"{uuid.uuid4().hex[:8]}@x.com",
+            source="resume",
+        )
+        db.add_all([vacancy, candidate])
+        await db.commit()
+        return vacancy, candidate
+
+    async def _attach(self, db: AsyncSession, tenant, user, actor=None):
+        from app.modules.recruitment import service
+        from app.modules.recruitment.schemas import CandidateVacancyCreate
+
+        vacancy, candidate = await self._candidate(db, tenant, user)
+        cv = await service.attach_candidate(
+            db,
+            tenant.id,
+            (actor or user).id,
+            CandidateVacancyCreate(candidate_id=candidate.id, vacancy_id=vacancy.id),
+        )
+        return vacancy, candidate, uuid.UUID(str(cv["id"]))
+
+    async def _named(self, db: AsyncSession, tenant, user, code: str) -> None:
+        template_id = await db.scalar(
+            select(NotificationTemplate.id).where(
+                NotificationTemplate.code == code, NotificationTemplate.locale == "en"
+            )
+        )
+        rows = [
+            n
+            for n in await _list_notifications_for(db, user.id)
+            if n.template_id == template_id
+        ]
+        assert [n.context["candidate_name"] for n in rows] == [self.NAME]
+
+    async def test_attached_and_moved(self, db: AsyncSession, tenant, user):
+        from app.modules.recruitment import service
+        from app.modules.recruitment.schemas import CandidateVacancyStatusUpdate
+
+        colleague = await self._colleague(db, tenant)
+        vacancy, _, cv_id = await self._attach(db, tenant, user, colleague)
+        await self._named(db, tenant, user, "recruitment.candidate_attached")
+
+        stages = await service.get_effective_vacancy_stages(db, tenant.id, vacancy.id)
+        await service.change_candidate_status(
+            db,
+            tenant.id,
+            cv_id,
+            CandidateVacancyStatusUpdate(stage_id=uuid.UUID(str(stages[1]["id"]))),
+            user_id=colleague.id,
+        )
+        await self._named(db, tenant, user, "recruitment.candidate_stage_changed")
+
+    async def _colleague(self, db: AsyncSession, tenant):
+        from app.modules.auth.models import User
+
+        colleague = User(
+            email=f"{uuid.uuid4().hex[:8]}@x.com",
+            password_hash="x",
+            first_name="Cole",
+            last_name="League",
+            tenant_id=tenant.id,
+        )
+        db.add(colleague)
+        await db.commit()
+        return colleague
+
+    async def _add_and_move(
+        self, db: AsyncSession, tenant, user, adder, mover
+    ) -> None:
+        """As the vacancy page does it: add by hand, move, repeat the move,
+        then a save that moves nobody."""
+        from app.modules.recruitment import service
+        from app.modules.recruitment.schemas import (
+            CandidateManualCreate,
+            CandidateVacancyPatch,
+        )
+
+        vacancy, candidate = await self._candidate(db, tenant, user)
+        added = await service.add_candidate_to_vacancy_manual(
+            db,
+            tenant.id,
+            adder.id,
+            vacancy.id,
+            CandidateManualCreate(
+                full_name=self.NAME,
+                email=candidate.email,
+                link_candidate_id=candidate.id,
+            ),
+        )
+        stages = await service.get_effective_vacancy_stages(db, tenant.id, vacancy.id)
+        moved = CandidateVacancyPatch(stage_id=uuid.UUID(str(stages[1]["id"])))
+        for patch_ in (moved, moved, CandidateVacancyPatch(status="in_progress")):
+            row = await service.patch_candidate_vacancy(
+                db, tenant.id, added["candidate_vacancy_id"], patch_, user_id=mover.id
+            )
+        assert str(row["stage_id"]) == str(stages[1]["id"])
+
+    @pytest.mark.parametrize(
+        ("adder", "mover", "owner_hears", "colleague_hears"),
+        [
+            ("owner", "owner", [], []),
+            ("colleague", "colleague", ["attached", "moved"], []),
+            ("colleague", "owner", ["attached"], ["moved"]),
+            ("owner", "colleague", ["moved"], []),
+        ],
+    )
+    async def test_added_and_moved_on_the_vacancy_page(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        adder: str,
+        mover: str,
+        owner_hears: list[str],
+        colleague_hears: list[str],
+    ):
+        """One row per event for the owner and whoever added the candidate;
+        nobody hears about what they did themselves."""
+        colleague = await self._colleague(db, tenant)
+        people = {"owner": user, "colleague": colleague}
+        await self._add_and_move(db, tenant, user, people[adder], people[mover])
+        codes = {
+            "recruitment.candidate_attached": "attached",
+            "recruitment.candidate_stage_changed": "moved",
+        }
+        for person, hears in ((user, owner_hears), (colleague, colleague_hears)):
+            rows = (
+                await db.execute(
+                    select(NotificationTemplate.code, Notification.context)
+                    .join(Notification, Notification.template_id == NotificationTemplate.id)
+                    .where(Notification.recipient_id == person.id)
+                )
+            ).all()
+            assert sorted(codes[code] for code, _ in rows) == hears
+            assert {ctx["candidate_name"] for _, ctx in rows} <= {self.NAME}
+
+    async def test_a_failed_handler_does_not_fail_the_page(
+        self, db: AsyncSession, tenant, user, monkeypatch
+    ):
+        async def boom(*_a, **_kw):
+            raise RuntimeError("bus is down")
+
+        monkeypatch.setattr(events, "publish", boom)
+        colleague = await self._colleague(db, tenant)
+        await self._add_and_move(db, tenant, user, colleague, colleague)
+        assert await _list_notifications_for(db, user.id) == []
+
+    @pytest.mark.parametrize("own_vacancy", [True, False])
+    async def test_import_tells_the_owner_not_the_importer(
+        self, db: AsyncSession, tenant, user, own_vacancy: bool
+    ):
+        from app.modules.recruitment import service
+        from app.modules.recruitment.models import CandidateFile
+        from app.modules.recruitment.schemas import BatchFinalizeRequest
+
+        vacancy, _ = await self._candidate(db, tenant, user)
+        importer = user if own_vacancy else await self._colleague(db, tenant)
+        files = [
+            CandidateFile(
+                tenant_id=tenant.id,
+                original_filename=f"{name}.pdf",
+                mime_type="application/pdf",
+                file_size=1,
+                parse_status="completed",
+                parsed_data={"first_name": name, "last_name": "K"},
+            )
+            for name in ("Zoe", "Ada")
+        ]
+        db.add_all(files)
+        await db.commit()
+
+        async def run(items: list[dict]) -> dict:
+            return await service.finalize_candidates_from_parsed(
+                db, tenant.id, importer.id, vacancy.id, BatchFinalizeRequest(files=items)
+            )
+
+        result = await run([{"file_id": f.id} for f in files])
+        assert len(result["created"]) == 2
+        # Again, onto the same candidates: they are on the vacancy already.
+        again = await run(
+            [
+                {"file_id": c["file_id"], "link_candidate_id": c["candidate_id"]}
+                for c in result["created"]
+            ]
+        )
+        assert len(again["linked"]) == 2
+
+        # In the order of the files.
+        told = [
+            n.context["candidate_name"]
+            for n in sorted(
+                await _list_notifications_for(db, user.id), key=lambda n: n.created_at
+            )
+        ]
+        assert told == ([] if own_vacancy else ["Zoe K", "Ada K"])
+        if not own_vacancy:
+            assert await _list_notifications_for(db, importer.id) == []
+
+    async def test_consent_signed(self, db: AsyncSession, tenant, user):
+        from app.modules.recruitment import consent_service
+        from app.modules.recruitment.models import ConsentRequest
+
+        _, candidate = await self._candidate(db, tenant, user)
+        await consent_service._record_signed_consent(db, tenant.id, candidate)
+        request = await db.scalar(
+            select(ConsentRequest).where(ConsentRequest.candidate_id == candidate.id)
+        )
+        request.status = "pending"
+        request.requested_by = user.id
+        request.expires_at = datetime.now(UTC) + timedelta(days=1)
+        await db.commit()
+
+        await consent_service.sign_consent(db, request.token)
+        await self._named(db, tenant, user, "recruitment.consent_signed")
+
+    async def test_interview_scheduled(self, db: AsyncSession, tenant, user):
+        """The other interview events are built by the same function."""
+        from app.modules.recruitment import service
+        from app.modules.recruitment.schemas import InterviewCreate
+
+        _, _, cv_id = await self._attach(db, tenant, user)
+        await service.create_interview(
+            db,
+            tenant.id,
+            user.id,
+            cv_id,
+            InterviewCreate(title="Screen", interviewers=[user.id]),
+        )
+        await self._named(db, tenant, user, "recruitment.interview_scheduled")
+
+    async def test_question_set(self, db: AsyncSession, tenant, user):
+        from app.modules.recruitment import question_service
+        from app.modules.recruitment.models import CandidateVacancy
+        from app.modules.recruitment.schemas import GenerateQuestionSetRequest
+
+        vacancy, candidate, cv_id = await self._attach(db, tenant, user)
+        context = question_service._notify_ctx(
+            await db.get(CandidateVacancy, cv_id),
+            candidate,
+            vacancy,
+            GenerateQuestionSetRequest(),
+            user.id,
+        )
+        assert context["candidate_name"] == self.NAME
 
 
 class TestTaskFailureNAI:

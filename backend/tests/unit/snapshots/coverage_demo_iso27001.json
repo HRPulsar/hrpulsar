@@ -1,0 +1,967 @@
+{
+  "compute": {
+    "agent_required": false,
+    "bots": [
+      {
+        "agent_id": "agent:Customer chatbot",
+        "name": "Customer chatbot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Scheduler",
+        "name": "Scheduler",
+        "pack_code": "coordinator",
+        "pack_id": "pack:coordinator"
+      },
+      {
+        "agent_id": "agent:Voice bot",
+        "name": "Voice bot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:5",
+      "step:6",
+      "step:7",
+      "step:10",
+      "step:13"
+    ],
+    "container_id": "container:iso27001",
+    "hourly_rate": null,
+    "hourly_rate_currency": null,
+    "hours": {
+      "automated": 70.0,
+      "fact_30d": null,
+      "freed": 267.0,
+      "moves": 156.0,
+      "stays": 120.0,
+      "to_review": 222.0,
+      "to_review_after": 111.0,
+      "total": 498.0,
+      "unestimated": 0
+    },
+    "mapping_pending": false,
+    "money": null,
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 1,
+      "draft": 2,
+      "no": 5,
+      "strong": 5
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 31.325301204819276,
+      "stays": 24.096385542168676,
+      "to_review": 44.57831325301205
+    },
+    "status": "draft",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Customer chatbot",
+          "agent_manual": true,
+          "agent_name": "Customer chatbot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": true,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": "Which systems, data, offices and suppliers are in scope, out of the architecture docs, the contracts and the vendor list.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 40.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Preparation",
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:1",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Define the boundaries of the security system",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2"
+        ],
+        "description": "Every requirement of the standard against what the company actually does today, with the gaps written down.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Preparation",
+        "position": 2,
+        "quality": "better_than_human",
+        "required_codes": [
+          "P2"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:2",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Analyse the current state and find the weak spots",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P5"
+        ],
+        "description": "The policy set and the method of scoring risks, in the wording an auditor expects.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 80.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Documentation",
+        "position": 3,
+        "quality": "draft",
+        "required_codes": [
+          "P5"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:3",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Write the security rules and the risk assessment method",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Kate Highmore",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:Roadmap Prioritization",
+                "passing_score": 75,
+                "percent": 88,
+                "state": "assessed",
+                "title": "Roadmap Prioritization"
+              },
+              {
+                "assessment_id": null,
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:OKRs",
+                "passing_score": null,
+                "percent": null,
+                "state": "expected",
+                "title": "OKRs"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 2,
+            "missing_codes": [],
+            "name": "Kate Highmore",
+            "position": "Senior Product Manager",
+            "score": 88
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": "Which risks we accept, which we reduce and which we transfer: a business call, signed by the owner.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 32.0,
+        "human": {
+          "employee_id": "employee:Kate Highmore",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:Roadmap Prioritization",
+              "passing_score": 75,
+              "percent": 88,
+              "state": "assessed",
+              "title": "Roadmap Prioritization"
+            },
+            {
+              "assessment_id": null,
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:OKRs",
+              "passing_score": null,
+              "percent": null,
+              "state": "expected",
+              "title": "OKRs"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 2,
+          "missing_codes": [],
+          "name": "Kate Highmore",
+          "position": "Senior Product Manager",
+          "score": 88
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Documentation",
+        "position": 4,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:4",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Assess the risks and approve the protection plan",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "artifact_builder",
+          "pack_id": "pack:artifact_builder",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P9"
+        ],
+        "description": "Access settings, encryption, logging, backup and restore \u2014 the ones the analysis found missing.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Implementation",
+        "position": 5,
+        "quality": "draft",
+        "required_codes": [
+          "P9"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:5",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Set up the technical controls",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "code",
+          "agent_id": "agent:Scheduler",
+          "agent_manual": true,
+          "agent_name": "Scheduler",
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": null,
+        "codes": [
+          "P11"
+        ],
+        "description": "Everyone gets the rules and the course, reminders go out, and the completion record is chased until it is whole.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 16.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "checkers"
+        ],
+        "phase": "Implementation",
+        "position": 6,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:6",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Introduce the rules for employees and train the staff",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P2"
+        ],
+        "description": "Screenshots, exports, tickets and logs, filed against the requirement they prove.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 48.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Implementation",
+        "position": 7,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P2"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:7",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Collect the evidence that the processes work",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2",
+          "P6"
+        ],
+        "description": "An independent pass over the evidence, and a verdict on whether each control really works.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 40.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Internal audit",
+        "position": 8,
+        "quality": "no",
+        "required_codes": [
+          "P2",
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:8",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Run the internal audit",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Kate Highmore",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+                "codes": [
+                  "P8"
+                ],
+                "competence_id": "competence:Cross-functional Partnership",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Cross-functional Partnership"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 2,
+            "missing_codes": [],
+            "name": "Kate Highmore",
+            "position": "Senior Product Manager",
+            "score": 83
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P8"
+        ],
+        "description": "The audit findings, the open issues and the resources, settled into decisions the leadership stands behind.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 8.0,
+        "human": {
+          "employee_id": "employee:Kate Highmore",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+              "codes": [
+                "P8"
+              ],
+              "competence_id": "competence:Cross-functional Partnership",
+              "passing_score": 75,
+              "percent": 83,
+              "state": "assessed",
+              "title": "Cross-functional Partnership"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 2,
+          "missing_codes": [],
+          "name": "Kate Highmore",
+          "position": "Senior Product Manager",
+          "score": 83
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Internal audit",
+        "position": 9,
+        "quality": "no",
+        "required_codes": [
+          "P8"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:9",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Hold the management readiness review",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Customer chatbot",
+          "agent_manual": true,
+          "agent_name": "Customer chatbot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": true,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": "The application form filled in from our scope, policies and evidence, and sent with the documents.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 6.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Certification",
+        "position": 10,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:10",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Apply to an accredited certification body",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P7"
+        ],
+        "description": "The auditor's questions about the documents, about work we have to explain rather than recite.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 16.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Certification",
+        "position": 11,
+        "quality": "no",
+        "required_codes": [
+          "P7"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:11",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Pass stage 1: the auditor's review of the documents",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P7"
+        ],
+        "description": "The auditors on site, talking to the people who run the controls and looking at how the work is done.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Certification",
+        "position": 12,
+        "quality": "no",
+        "required_codes": [
+          "P7"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:12",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Pass stage 2: the on-site audit",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "code",
+          "agent_id": "agent:Scheduler",
+          "agent_manual": true,
+          "agent_name": "Scheduler",
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": null,
+        "codes": [
+          "P11"
+        ],
+        "description": "A surveillance audit every year and the recertification in three years \u2014 on the calendar, not in someone's memory.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 8.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": "Maintenance",
+        "position": 13,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "system_suggested",
+        "step_id": "step:13",
+        "subject_area": "information_security",
+        "tentative": true,
+        "title": "Plan the annual surveillance audits and the renewal",
+        "todo": null,
+        "verdict": "agent"
+      }
+    ],
+    "title": "Getting ISO 27001 certified"
+  },
+  "summary": {
+    "automated_share": 14.06,
+    "hours": {
+      "automated": 70.0,
+      "freed": 267.0,
+      "moves": 156.0,
+      "stays": 120.0,
+      "to_review": 222.0,
+      "to_review_after": 111.0,
+      "total": 498.0,
+      "unestimated": 0
+    },
+    "open": {
+      "bots": 0,
+      "checkers": 9,
+      "instructions": 6,
+      "people": 5
+    },
+    "shares": {
+      "moves": 31.33,
+      "stays": 24.1,
+      "to_review": 44.58
+    },
+    "steps": 13
+  }
+}

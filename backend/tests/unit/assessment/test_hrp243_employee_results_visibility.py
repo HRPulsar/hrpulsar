@@ -153,6 +153,7 @@ class TestHRP243EmployeeResultsVisibility:
             assessment_id,
             participant_user_id=self_p.user_id,
             hide_results_for_employee=True,
+            visible_employee_ids=None,
         )
         if not detail["results"]:
             # CI-only failure diagnostics (flake seen exclusively on the
@@ -217,6 +218,7 @@ class TestHRP243EmployeeResultsVisibility:
             assessment_id,
             participant_user_id=self_p.user_id,
             hide_results_for_employee=True,
+            visible_employee_ids=None,
         )
         assert detail["results"] == []
         assert detail["overall_percent"] is None
@@ -264,6 +266,7 @@ class TestHRP243EmployeeResultsVisibility:
             assessment_id,
             participant_user_id=peer_user.id,
             hide_results_for_employee=True,
+            visible_employee_ids=None,
         )
         assert detail["results"] == []
         assert detail["overall_percent"] is None
@@ -286,6 +289,7 @@ class TestHRP243EmployeeResultsVisibility:
             assessment_id,
             participant_user_id=user.id,
             hide_results_for_employee=False,
+            visible_employee_ids=None,
         )
         assert detail["results"], "Admin/manager must keep seeing results in on_review"
         assert detail["overall_percent"] == 50
@@ -317,5 +321,6 @@ class TestHRP243EmployeeResultsVisibility:
             assessment_id,
             participant_user_id=self_p.user_id,
             hide_results_for_employee=True,
+            visible_employee_ids=None,
         )
         assert rows == []

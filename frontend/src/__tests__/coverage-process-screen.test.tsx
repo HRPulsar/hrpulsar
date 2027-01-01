@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeAgent, makeHuman, makeStep, makeWorkStep, realStep } from "./coverage-step-factory";
 import { ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/date-format";
 import type {
@@ -103,54 +104,32 @@ const { ProcessTable } = await import("@/components/coverage/process-table");
 const { StepPanel } = await import("@/components/coverage/step-panel");
 const { ProcessView } = await import("@/components/coverage/coverage-tab");
 const { toFinish } = await import("@/components/coverage/process-lanes");
+const { InProcess } = await import("./coverage-process-harness");
 const { default: ContainerPage } = await import("@/app/(dashboard)/coverage/[id]/page");
 
 // --- a demo-like process: 12 steps in three phases, every lane and gap ----
 
-const person = (id: string, name: string, extra: Partial<CoverageHuman> = {}): CoverageHuman => ({
-  employee_id: id,
-  name,
-  position: null,
-  label: "assessed",
-  missing_codes: [],
-  ...extra,
-});
+const person = (id: string, name: string, extra: Partial<CoverageHuman> = {}): CoverageHuman =>
+  makeHuman({ employee_id: id, name, ...extra });
 const ANNA = person("e-anna", "Anna Petrova", { position: "Controller", score: 87.4 });
 const IVAN = person("e-ivan", "Ivan Roe", { score: 72 });
 const PETR = person("e-petr", "Petr Sokol", { score: 91 });
-const OLGA = { employee_id: "e-olga", name: "Olga Berg", position: null };
+const OLGA = { employee_id: "e-olga", name: "Olga Berg", position: null, status: "active" };
 
-const BOT = (pack: string) => ({ pack_id: `p-${pack}`, pack_code: pack, agent_id: "a-1", agent_name: "Helpdesk bot" });
-const ROLE = (pack: string) => ({ pack_id: `p-${pack}`, pack_code: pack, agent_id: null, agent_name: null });
+const BOT = (pack: string) => makeAgent({ pack_id: `p-${pack}`, pack_code: pack, agent_id: "a-1", agent_name: "Helpdesk bot" });
+const ROLE = (pack: string) => makeAgent({ pack_id: `p-${pack}`, pack_code: pack });
 
 function row(id: string, position: number, over: Partial<CoverageStep>): CoverageStep {
-  return {
+  return makeStep({
     step_id: id,
     position,
     title: `Step ${position}`,
-    phase: null,
-    state: "accepted",
-    codes: ["P1"],
-    required_codes: ["P1"],
-    in_scope: true,
     mode: "automatable",
-    quality: "strong",
-    verdict: "agent",
+    lane: "ai",
+    hours_lane: "ai",
+    ai_step: true,
     agent: null,
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
-    hours_per_year: null,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
-    review_human_share: null,
-    todo: null,
-    ...over,
-  };
+  }, over);
 }
 
 const STEPS: CoverageStep[] = [
@@ -158,14 +137,24 @@ const STEPS: CoverageStep[] = [
   row("s1", 1, { phase: "Intake", agent: BOT("triage"), skill_status: "ready", hours_per_year: 300 }),
   // HRP-1323: `needs_instruction` is the backend's word - an AI step with
   // no ready instruction whose bot has reported no run.
-  row("s2", 2, { phase: "Intake", agent: BOT("triage"), needs_instruction: true, hours_per_year: 240 }),
+  row("s2", 2, {
+    phase: "Intake",
+    agent: BOT("triage"),
+    needs_instruction: true,
+    open_items: ["instructions"],
+    hours_per_year: 240,
+  }),
   row("s3", 3, {
     phase: "Intake",
     title: "Check the documents",
     mode: "draft_then_review",
+    lane: "review",
+    hours_lane: "review",
+    ai_step: true,
     agent: ROLE("extraction"),
     needs_accountable: true,
     needs_instruction: true,
+    open_items: ["checkers", "bots", "instructions"],
     candidates: [ANNA, IVAN],
     candidates_count: 2,
     hours_per_year: 400,
@@ -176,16 +165,29 @@ const STEPS: CoverageStep[] = [
   row("s4", 4, {
     phase: "Review",
     mode: "review_required",
+    lane: "review",
+    hours_lane: "review",
+    ai_step: true,
     agent: ROLE("drafting"),
     accountable: OLGA,
     needs_instruction: true,
+    open_items: ["bots", "instructions"],
     hours_per_year: 488,
     review_human_share: 50,
   }),
-  row("s5", 5, { phase: "Review", agent: ROLE("extraction"), skill_status: "ready", hours_per_year: 368 }),
+  row("s5", 5, {
+    phase: "Review",
+    agent: ROLE("extraction"),
+    skill_status: "ready",
+    open_items: ["bots"],
+    hours_per_year: 368,
+  }),
   row("s6", 6, {
     mode: "blocked_judgment",
+    lane: "people",
+    hours_lane: "people",
     verdict: "human",
+    ai_step: false,
     quality: "draft",
     executors: [person("e-ivan", "Ivan Roe", { label: "assigned" })],
     hours_per_year: 80,
@@ -194,9 +196,13 @@ const STEPS: CoverageStep[] = [
     phase: "Review",
     title: "Approve the payment",
     mode: "blocked_judgment",
+    lane: "people",
+    hours_lane: "people",
     verdict: "gap",
+    ai_step: false,
     quality: "no",
     todo: "no_owner",
+    open_items: ["people"],
     hours_per_year: 40,
   }),
   // Close: on site, a matched person to confirm, two bot steps (one talks
@@ -206,21 +212,29 @@ const STEPS: CoverageStep[] = [
     title: "Visit the site",
     in_scope: false,
     mode: "blocked_physical",
+    lane: "people",
+    hours_lane: "people",
     verdict: "out_of_scope",
+    ai_step: false,
     quality: null,
     todo: "unassigned",
+    open_items: ["people"],
     hours_per_year: 20,
   }),
   row("s9", 9, {
     phase: "Close",
     title: "Sign the contract",
     mode: "blocked_judgment",
+    lane: "people",
+    hours_lane: "people",
     verdict: "human",
+    ai_step: false,
     quality: "draft",
     human: PETR,
     candidates: [PETR],
     candidates_count: 1,
     todo: "unassigned",
+    open_items: ["people"],
     hours_per_year: 40,
   }),
   row("s10", 10, { phase: "Close", agent: BOT("triage"), skill_status: "ready", hours_per_year: 200 }),
@@ -229,9 +243,20 @@ const STEPS: CoverageStep[] = [
     agent: BOT("triage"),
     skill_status: "ready",
     needs_accountable: true,
+    open_items: ["checkers"],
     hours_per_year: 200,
   }),
-  row("s12", 12, { phase: null, in_scope: false, mode: null, verdict: "unclassified", quality: null }),
+  // Nobody classified it: in no lane's figures (`lane` null), drawn with people.
+  row("s12", 12, {
+    phase: null,
+    in_scope: false,
+    mode: null,
+    lane: null,
+    hours_lane: null,
+    verdict: "unclassified",
+    ai_step: false,
+    quality: null,
+  }),
 ];
 
 const COVERAGE: Coverage = {
@@ -249,17 +274,22 @@ const COVERAGE: Coverage = {
     to_review_after: 444,
     freed: 1752,
     automated: 940,
+    fact_30d: null,
   },
   quality: { no: 1, draft: 2, strong: 7, better_than_human: 0 },
   hourly_rate: null,
   hourly_rate_currency: null,
   money: null,
   review_human_share_default: 50,
+  bots: [],
   steps: STEPS,
 };
 
 const CTX = { botsRequired: true };
 const DEMO = { ...CTX, botsRequired: false };
+// The same steps as a demo's coverage answers them: none waits for a bot.
+const DEMO_OPEN: Record<string, TodoKey[]> = { s3: ["checkers", "instructions"], s4: ["instructions"], s5: [] };
+const DEMO_STEPS = STEPS.map((s) => (s.step_id in DEMO_OPEN ? { ...s, open_items: DEMO_OPEN[s.step_id] } : s));
 const stepOf = (id: string) => STEPS.find((s) => s.step_id === id)!;
 
 // Steps the review asked about, kept out of STEPS so its counts stay put.
@@ -267,27 +297,40 @@ const stepOf = (id: string) => STEPS.find((s) => s.step_id === id)!;
 const AWAITING = row("s13", 13, {
   title: "Route the ticket",
   mode_manual: true,
+  awaits_role: true,
   verdict: "gap",
+  ai_step: false,
+  // HRP-1416: people's until a role takes the step.
+  hours_lane: "people",
   todo: "no_owner",
+  open_items: ["bots"],
   hours_per_year: 50,
 });
 // Kept with people by hand although an AI role, with a bot, matches it.
 const KEPT = row("s14", 14, {
   title: "Calm the customer",
   mode: "blocked_judgment",
+  lane: "people",
+  hours_lane: "people",
+  ai_step: false,
   mode_manual: true,
+  awaits_role: false,
   quality: "draft",
-  agent: { pack_id: "p-dialogue", pack_code: "scripted_dialogue", agent_id: "a-9", agent_name: "Chat bot" },
+  agent: makeAgent({ pack_id: "p-dialogue", pack_code: "scripted_dialogue", agent_id: "a-9", agent_name: "Chat bot" }),
   candidates: [PETR],
   candidates_count: 1,
   todo: "unassigned",
+  open_items: ["people"],
   hours_per_year: 60,
 });
 // Two people on it, each without an assessment for part of it.
 const PAIR = row("s15", 15, {
   codes: ["P1", "P2", "P3"],
   mode: "blocked_judgment",
+  lane: "people",
+  hours_lane: "people",
   verdict: "human",
+  ai_step: false,
   executors: [
     person("e-ivan", "Ivan Roe", { label: "assigned", missing_codes: ["P1", "P2"] }),
     person("e-olga", "Olga Berg", { label: "assigned", missing_codes: ["P2", "P3"] }),
@@ -297,9 +340,13 @@ const PAIR = row("s15", 15, {
 const HANDED = row("s16", 16, {
   title: "Audit the books",
   mode: "blocked_judgment",
+  lane: "people",
+  hours_lane: "people",
   verdict: "gap",
+  ai_step: false,
   quality: "no",
   todo: "no_owner",
+  open_items: ["people"],
   hire_need: { id: "h-1", vacancy_id: "v-1", label: "hire", talent_card_id: null },
 });
 const withSteps = (...extra: CoverageStep[]): Coverage => ({ ...COVERAGE, steps: [...STEPS, ...extra] });
@@ -352,12 +399,13 @@ describe("ProcessHours", () => {
     expect(text("coverage-hours-headline")).toBe("2,376 h → 624 h a year");
     expect(text("coverage-hours-freed")).toBe("−74% with AI");
     expect(text("coverage-hours-checking")).toContain("444");
-    expect(text("coverage-hours-people")).toContain("180");
+    // HRP-1416: not "only people do" - a step of an AI lane may wait for its role there.
+    expect(text("coverage-hours-people")).toBe("180 h on steps people do");
   });
 
   it("says there are no hours yet, with no percent, on a process without estimates", async () => {
     // Review Focus 1: no NaN, no −Infinity, the editor still a click away.
-    const zero = { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 3, to_review_after: 0, freed: 0, automated: 0 };
+    const zero = { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 3, to_review_after: 0, freed: 0, automated: 0, fact_30d: null };
     await render(<ProcessHours coverage={{ ...COVERAGE, hours: zero }} onEditHours={() => {}} />);
 
     expect(byId("coverage-hours")!.textContent).toContain(enMessages.coverage.hoursNone);
@@ -382,7 +430,10 @@ describe("ProcessHours", () => {
     // A step marked as code's, no bot and no name: its hours are automated.
     const nameless = row("c1", 1, {
       mode: "automatable",
-      agent: { pack_id: "p-x", pack_code: "extraction", agent_id: null, agent_name: null },
+      lane: "ai",
+      hours_lane: "ai",
+      ai_step: true,
+      agent: makeAgent({ pack_id: "p-x", pack_code: "extraction" }),
       by_code: true,
       code_does: true,
       hours_per_year: 100,
@@ -391,7 +442,11 @@ describe("ProcessHours", () => {
     await render(<ProcessHours coverage={coverage} />);
     expect(text("coverage-hours-automated")).toBe("Steps worth 100 h are already automated.");
 
-    await render(<ProcessTable coverage={coverage} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessTable coverage={coverage} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
+    );
     const tile = text("coverage-tile-automated")!;
     expect(tile).toContain("4%");
     expect(tile).not.toContain(enMessages.coverage.tileAutomatedNone);
@@ -406,13 +461,9 @@ describe("ToFinish", () => {
 
   const renderToFinish = (ctx = CTX, focus: TodoKey | null = null, steps = STEPS, ready = 0) =>
     render(
-      <ToFinish
-        containerId="c-1"
-        items={toFinish(steps, ctx)}
-        focus={focus}
-        onFocus={onFocus}
-        readyInstructions={ready}
-      />,
+      <InProcess containerId="c-1">
+        <ToFinish items={toFinish(steps, ctx)} focus={focus} onFocus={onFocus} readyInstructions={ready} />
+      </InProcess>,
     );
 
   it("lists the four items with what is open on each", async () => {
@@ -440,7 +491,7 @@ describe("ToFinish", () => {
 
   it("does not ask a demo visitor for bots", async () => {
     // Review Focus 3 (HRP-1201): the sandbox has no bot to connect.
-    await renderToFinish(DEMO);
+    await renderToFinish(DEMO, null, DEMO_STEPS);
 
     const keys = [...document.querySelectorAll<HTMLElement>('[data-testid^="coverage-to-finish-"][data-count]')].map(
       (el) => el.dataset.testid,
@@ -462,7 +513,7 @@ describe("ToFinish", () => {
   it("says everything is set up once every item is closed", async () => {
     // A demo process can get there: no bot to connect stands in the way.
     const done = STEPS.filter((s) => ["s1", "s4", "s6", "s10"].includes(s.step_id)).map((s) =>
-      s.step_id === "s4" ? { ...s, skill_status: "ready" as const, needs_instruction: false } : s,
+      s.step_id === "s4" ? { ...s, skill_status: "ready" as const, needs_instruction: false, open_items: [] } : s,
     );
     await renderToFinish(DEMO, null, done);
 
@@ -505,7 +556,9 @@ describe("ToFinish", () => {
     expect(title()).toBe(enMessages.coverage.toFinishTitle);
 
     await render(
-      <ToFinish containerId="c-1" items={toFinish(STEPS, CTX)} focus={null} onFocus={onFocus} readyInstructions={0} archived />,
+      <InProcess containerId="c-1" archived>
+        <ToFinish items={toFinish(STEPS, CTX)} focus={null} onFocus={onFocus} readyInstructions={0} />
+      </InProcess>,
     );
     expect(title()).toBe(enMessages.coverage.toFinishTitleArchived);
   });
@@ -526,15 +579,15 @@ describe("ToFinish", () => {
     const PENDING = ["s2", "s3", "s4"];
     const renderCreateAll = (pending: string[] = PENDING) =>
       render(
-        <ToFinish
-          containerId="c-1"
-          items={toFinish(STEPS, CTX)}
-          focus={null}
-          onFocus={onFocus}
-          readyInstructions={0}
-          pendingInstructions={pending}
-          onQueued={onQueued}
-        />,
+        <InProcess containerId="c-1" reload={onQueued}>
+          <ToFinish
+            items={toFinish(STEPS, CTX)}
+            focus={null}
+            onFocus={onFocus}
+            readyInstructions={0}
+            pendingInstructions={pending}
+          />
+        </InProcess>,
       );
 
     it("is offered only while an instruction can be started", async () => {
@@ -589,7 +642,11 @@ describe("ProcessMap", () => {
   beforeEach(() => onSelect.mockReset());
 
   const renderMap = (coverage = COVERAGE, focus: TodoKey | null = null) =>
-    render(<ProcessMap coverage={coverage} ctx={CTX} focus={focus} selected={null} onSelect={onSelect} />);
+    render(
+      <InProcess>
+        <ProcessMap coverage={coverage} focus={focus} selected={null} onSelect={onSelect} />
+      </InProcess>,
+    );
   const card = (id: string) => byId(`coverage-match-row-${id}`)!;
 
   it("groups the steps under their phases, a step without one under the phase before", async () => {
@@ -679,7 +736,9 @@ describe("ProcessTable", () => {
 
   const renderTable = () =>
     render(
-      <ProcessTable coverage={COVERAGE} ctx={CTX} focus={null} selected={null} openItems={11} onSelect={onSelect} />,
+      <InProcess>
+        <ProcessTable coverage={COVERAGE} focus={null} selected={null} openItems={11} onSelect={onSelect} />
+      </InProcess>,
     );
   const rows = () =>
     [...document.querySelectorAll<HTMLElement>('tr[data-testid^="coverage-match-row-"]')].map((r) =>
@@ -730,15 +789,9 @@ describe("ProcessTable", () => {
   it("turns the next actions off on an archived process, says why, and still opens the step", async () => {
     // HRP-1286: the row opens the panel; its button offers nothing.
     await render(
-      <ProcessTable
-        coverage={COVERAGE}
-        ctx={CTX}
-        focus={null}
-        selected={null}
-        openItems={11}
-        onSelect={onSelect}
-        archived
-      />,
+      <InProcess archived>
+        <ProcessTable coverage={COVERAGE} focus={null} selected={null} openItems={11} onSelect={onSelect} />
+      </InProcess>,
     );
 
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-testid^="coverage-btn-next-"]')];
@@ -771,14 +824,15 @@ describe("ProcessTable", () => {
 
   it("asks for the AI role first on a step put in an AI lane by hand", async () => {
     await render(
-      <ProcessTable
-        coverage={withSteps(AWAITING, KEPT)}
-        ctx={CTX}
-        focus={null}
-        selected={null}
-        openItems={13}
-        onSelect={onSelect}
-      />,
+      <InProcess>
+        <ProcessTable
+          coverage={withSteps(AWAITING, KEPT)}
+          focus={null}
+          selected={null}
+          openItems={13}
+          onSelect={onSelect}
+        />
+      </InProcess>,
     );
 
     expect(text("coverage-btn-next-s13")).toBe(enMessages.coverage.nextChooseRole);
@@ -793,11 +847,10 @@ describe("StepPanel", () => {
   const onSaved = vi.fn();
   const onHire = vi.fn();
   const onSkill = vi.fn();
-  const onOverride = vi.fn();
   const onLoadPacks = vi.fn();
   const onGrounds = vi.fn();
   beforeEach(() => {
-    for (const fn of [onSaved, onHire, onSkill, onOverride, onLoadPacks, onGrounds]) fn.mockReset();
+    for (const fn of [onSaved, onHire, onSkill, onLoadPacks, onGrounds]) fn.mockReset();
     updateStep.mockImplementation(async (id: string, patch: Partial<WorkStep>) => ({ id, ...patch }));
   });
 
@@ -812,26 +865,31 @@ describe("StepPanel", () => {
     } = {},
   ) =>
     render(
-      <StepPanel
-        row={typeof step === "string" ? stepOf(step) : step}
-        ctx={CTX}
+      <InProcess
         canEdit={canEdit}
         archived={archived}
         canOpenHireNeed={canOpenHireNeed}
         canRegisterAgent={canEdit}
-        capabilityLabel={capabilityLabel}
-        packs={packs}
-        onLoadPacks={onLoadPacks}
-        onClose={() => {}}
-        onSkill={onSkill}
-        onHire={onHire}
-        onAssign={() => {}}
-        onGrounds={onGrounds}
-        onEditHours={() => {}}
-        onOverride={onOverride}
-        onSaved={onSaved}
-        onChanged={() => {}}
-      />,
+        stepsSaved={(steps) => steps.forEach((step) => onSaved(step))}
+        // Drawn again - the coverage read again.
+        rows={{}}
+      >
+        <StepPanel
+          row={typeof step === "string" ? stepOf(step) : step}
+          capabilityLabel={capabilityLabel}
+          packs={packs}
+          bots={[]}
+          steps={[]}
+          stored={[]}
+          onLoadPacks={onLoadPacks}
+          onClose={() => {}}
+          onSkill={onSkill}
+          onHire={onHire}
+          onAssign={() => {}}
+          onGrounds={onGrounds}
+          onEditHours={() => {}}
+        />
+      </InProcess>,
     );
   const panel = () => byId("coverage-step-panel")!;
 
@@ -907,7 +965,7 @@ describe("StepPanel", () => {
 
   it("names who could be developed on an open step and opens their grounds", async () => {
     // HRP-1281: of the step's area, assessed below the bar - the step stays open.
-    const grow = (id: string, name: string, score: number) => ({
+    const grow = (id: string, name: string, score: number) => makeHuman({
       employee_id: id,
       name,
       position: null,
@@ -993,16 +1051,18 @@ describe("StepPanel", () => {
       expect(byId("coverage-btn-change-mode-s3-reset")).toBeNull();
 
       for (const mode of ["automatable", "draft_then_review", "blocked_judgment"]) {
+        // A new row, as the reading after the save before brings.
+        await renderPanel({ ...stepOf("s3") });
         if (!byId(`coverage-btn-change-mode-s3-option-${mode}`)) await click(byId("coverage-btn-change-mode-s3"));
         await click(byId(`coverage-btn-change-mode-s3-option-${mode}`));
-        expect(onOverride).toHaveBeenLastCalledWith({ manual_mode: mode });
+        expect(updateStep).toHaveBeenLastCalledWith("s3", { manual_mode: mode });
       }
 
-      await renderPanel({ ...stepOf("s3"), mode_manual: true });
+      await renderPanel({ ...stepOf("s3"), mode_manual: true, awaits_role: true });
       if (!byId("coverage-btn-change-mode-s3-reset")) await click(byId("coverage-btn-change-mode-s3"));
       expect(text("coverage-btn-change-mode-s3-reset")).toBe(enMessages.coverage.manualReset);
       await click(byId("coverage-btn-change-mode-s3-reset"));
-      expect(onOverride).toHaveBeenLastCalledWith({ manual_mode: null });
+      expect(updateStep).toHaveBeenLastCalledWith("s3", { manual_mode: null });
     }, 15_000);
 
     it("picks the AI role from the packs, the company's own named as its own", async () => {
@@ -1017,7 +1077,7 @@ describe("StepPanel", () => {
       ]);
       expect(byId("coverage-btn-change-pack-s3-reset")).toBeNull();
       await click(byId("coverage-btn-change-pack-s3-option-own-drafting"));
-      expect(onOverride).toHaveBeenLastCalledWith({ manual_pack_id: "pk-own" });
+      expect(updateStep).toHaveBeenLastCalledWith("s3", { manual_pack_id: "pk-own" });
 
       await renderPanel(
         { ...stepOf("s3"), agent: { ...ROLE("extraction"), pack_manual: true } },
@@ -1025,7 +1085,7 @@ describe("StepPanel", () => {
       );
       if (!byId("coverage-btn-change-pack-s3-reset")) await click(byId("coverage-btn-change-pack-s3"));
       await click(byId("coverage-btn-change-pack-s3-reset"));
-      expect(onOverride).toHaveBeenLastCalledWith({ manual_pack_id: null });
+      expect(updateStep).toHaveBeenLastCalledWith("s3", { manual_pack_id: null });
     });
 
     it("asks for the AI role of a step put in an AI lane, and claims nothing for it", async () => {
@@ -1034,7 +1094,7 @@ describe("StepPanel", () => {
       expect(panel().dataset.lane).toBe("ai");
       expect(panel().textContent).toContain(enMessages.coverage.aiRoleChoose);
       // No AI quality on an AI nobody picked, and no "nobody yet" for people.
-      expect(text("coverage-plain-s13")).toBe(enMessages.coverage.plainAi);
+      expect(text("coverage-plain-s13")).toBe(enMessages.coverage.plainNoRole);
       expect(byId("coverage-quality-s13")).toBeNull();
       // An instruction is written for a role: none until one is chosen.
       expect(byId("coverage-btn-get-skill-s13")).toBeNull();
@@ -1042,6 +1102,66 @@ describe("StepPanel", () => {
       expect(byId("coverage-btn-change-pack-s13")).not.toBeNull();
       expect(byId("coverage-nobody-s13")).toBeNull();
       expect(panel().textContent).not.toMatch(/nobody yet/i);
+    });
+
+    it("says AI does it where a role matches the step put in an AI lane, with no word on how well", async () => {
+      // HRP-1416: the role the codes found takes the step; nobody named it.
+      await renderPanel({ ...stepOf("s5"), mode_manual: true, awaits_role: true });
+
+      expect(text("coverage-plain-s5")).toBe(enMessages.coverage.plainAi);
+      expect(text("coverage-step-hours-s5")).toBe("368 h → 0 h a year");
+      expect(byId("coverage-quality-s5")).toBeNull();
+      // Its role is there, so an instruction can be written for it.
+      expect(byId("coverage-btn-get-skill-s5")).not.toBeNull();
+
+      // HRP-1417: the row's word is read, not worked out again.
+      await renderPanel({ ...stepOf("s5"), mode_manual: true, awaits_role: false });
+      expect(byId("coverage-quality-s5")).not.toBeNull();
+    });
+
+    // HRP-1416: rows the backend computed - whoever is on the step.
+    it.each([
+      ["ai/no-role/no-bot/no-code/free", "ai"],
+      ["ai/no-role/no-bot/no-code/matched", "ai"],
+      ["ai/no-role/no-bot/no-code/assigned", "ai"],
+      ["ai/no-role/no-bot/code/free", "ai"],
+      ["ai-by-hand/no-role/no-bot/no-code/free", "ai"],
+      ["review/no-role/no-bot/no-code/free", "review"],
+      ["review-required/no-role/no-bot/no-code/free", "review"],
+      ["review-by-hand/no-role/no-bot/no-code/free", "review"],
+    ])("keeps the hours of a step no AI role takes with people: %s", async (name, lane) => {
+      for (const tenant of ["company", "demo"] as const) {
+        const row = realStep(name, tenant);
+        await renderPanel(row);
+        expect(panel().dataset.lane).toBe(lane);
+        expect(text(`coverage-plain-${row.step_id}`)).toBe(enMessages.coverage.plainNoRole);
+        expect(text(`coverage-step-hours-${row.step_id}`)).toBe("100 h a year");
+        expect(panel().textContent).toContain(enMessages.coverage.timePeople);
+
+        // The table's line reads the same, in the lane of the step.
+        await render(
+          <InProcess>
+            <ProcessTable
+              coverage={{ ...COVERAGE, steps: [row] }}
+              focus={null}
+              selected={null}
+              openItems={0}
+              onSelect={() => {}}
+            />
+          </InProcess>,
+        );
+        expect(byId(`coverage-match-row-${row.step_id}`)!.dataset.lane).toBe(lane);
+        expect(text(`coverage-match-row-${row.step_id}`)).toContain("100 h");
+        expect(text(`coverage-match-row-${row.step_id}`)).not.toContain("→");
+      }
+    });
+
+    it("keeps the time of a step nobody classified as it was: one number, in no lane", async () => {
+      const row = realStep("unclassified/no-role/no-bot/no-code/free");
+      await renderPanel(row);
+
+      expect(text(`coverage-step-hours-${row.step_id}`)).toBe("100 h a year");
+      expect(panel().textContent).toContain(enMessages.coverage.timeUnclassified);
     });
 
     it("shows a step kept with people as theirs: the person, not the AI role", async () => {
@@ -1069,6 +1189,98 @@ describe("StepPanel", () => {
     await renderPanel(unsplit, { canEdit: false });
     expect(text("coverage-plain-s12")).toBe(enMessages.coverage.plainUnclassifiedReadOnly);
     expect(panel().textContent).toContain(enMessages.coverage.timeUnclassified);
+  });
+
+  describe("what the split means and what it rests on, each said once (HRP-1378)", () => {
+    const say = enMessages.coverage;
+    const named = (name: string, over: Partial<CoverageStep> = {}): CoverageStep => ({
+      ...realStep(name),
+      tentative: false,
+      ...over,
+    });
+    const needs = (row: CoverageStep) => say.whyNeeds.replace("{capabilities}", row.codes.join(", "));
+    /** The grey block's lines, and those of "Why this split" (null - no section). */
+    const said = (row: CoverageStep) => {
+      const grey = byId(`coverage-plain-${row.step_id}`)!.closest("section")!;
+      const why = byId(`coverage-why-${row.step_id}`);
+      return {
+        grey: [...grey.children].map((el) => el.textContent),
+        why: why && [...why.querySelectorAll("p")].map((el) => el.textContent),
+      };
+    };
+
+    const AI = named("ai/role/bot/no-code/free");
+    const NO_ROLE = named("ai/no-role/no-bot/no-code/free");
+    const NO_ROLE_REVIEW = named("review/no-role/no-bot/no-code/free");
+    const WAITS = named("ai-by-hand/no-role/no-bot/no-code/free");
+    const WAITS_REVIEW = named("review-by-hand/no-role/no-bot/no-code/free");
+    const FOUND = { ...AI, mode_manual: true, awaits_role: true };
+    const CODE = named("ai/role/bot/code/free");
+    const CODE_REVIEW = named("review/role/bot/code/free");
+    const REVIEW = named("review/role/bot/no-code/free");
+    const PEOPLE = named("people/no-role/no-bot/no-code/free");
+    const ON_SITE = named("physical/no-role/no-bot/no-code/free");
+    const BY_HAND = named("people/role/bot/no-code/free");
+    const OUT = named("out-of-scope/no-role/no-bot/no-code/free");
+    const NO_CODES = named("no-capability/no-role/no-bot/no-code/free");
+
+    it.each<[string, CoverageStep, string[], string[]]>([
+      ["AI, quality known", AI, [say.laneAi, say.plainAi], [needs(AI), say.qualityStrong]],
+      ["AI, no role", NO_ROLE, [say.laneAi, say.plainNoRole], [needs(NO_ROLE), say.qualityStrong]],
+      ["a check, no role", NO_ROLE_REVIEW, [say.laneReview, say.plainNoRole], [needs(NO_ROLE_REVIEW)]],
+      ["waits for its role", WAITS, [say.laneAi, say.plainNoRole], [needs(WAITS), say.whyManual]],
+      ["a check that waits for its role", WAITS_REVIEW, [say.laneReview, say.plainNoRole], [needs(WAITS_REVIEW), say.whyManual]],
+      ["waits, a role found by the codes", FOUND, [say.laneAi, say.plainAi], [needs(FOUND), say.whyManual]],
+      ["code does it", CODE, [say.laneAiCode, say.plainAiCode], [needs(CODE)]],
+      ["code drafts it", CODE_REVIEW, [say.laneReviewCode, say.plainReviewCode], [needs(CODE_REVIEW)]],
+      ["a check", REVIEW, [say.laneReview, say.plainReview], [needs(REVIEW)]],
+      ["people", PEOPLE, [say.lanePeople, say.plainJudgment], [needs(PEOPLE), say.qualityNo]],
+      ["people on the spot", ON_SITE, [say.lanePeople, say.plainOnSite], [needs(ON_SITE), say.qualityStrong]],
+      ["set by hand", BY_HAND, [say.lanePeople, say.plainJudgment], [needs(BY_HAND), say.qualityStrong, say.whyManual]],
+      ["out of the match", OUT, [say.lanePeople, say.plainOnSite], [needs(OUT)]],
+      ["no capability at all", NO_CODES, [say.lanePeople, say.plainAccountability], [say.whyNoCapabilities]],
+    ])("%s", async (_name, row, grey, why) => {
+      await renderPanel(row);
+      expect(said(row)).toEqual({ grey, why });
+
+      // Preliminary: said once, in the grey block.
+      await renderPanel({ ...row, tentative: true });
+      expect(said(row)).toEqual({ grey: [...grey, say.panelTentative], why });
+    });
+
+    // "AI gives a draft a person finishes" is what the lane of a check says.
+    it.each([
+      ["AI", AI, [true, true, true, true]],
+      ["a check", REVIEW, [true, false, true, true]],
+      ["people", PEOPLE, [true, true, true, true]],
+    ] as const)("how well AI does it is left out only where the lane says it: %s", async (_name, row, shown) => {
+      const words = { no: say.qualityNo, draft: say.qualityDraft, strong: say.qualityStrong, better_than_human: say.qualityBetter };
+      const got = [];
+      for (const [quality, word] of Object.entries(words)) {
+        await renderPanel({ ...row, quality: quality as keyof typeof words });
+        got.push(said(row).why!.includes(word));
+      }
+      expect(got).toEqual(shown);
+    });
+
+    it.each([
+      ["an editor", {}, say.plainUnclassified],
+      ["a reader", { canEdit: false }, say.plainUnclassifiedReadOnly],
+      ["an archived process", { canEdit: false, archived: true }, say.plainUnclassifiedReadOnly],
+    ])("a step not split yet has no reasons: %s", async (_name, props, plain) => {
+      const row = named("unclassified/no-role/no-bot/no-code/free");
+      await renderPanel(row, props);
+      expect(said(row)).toEqual({ grey: [say.lanePeople, plain], why: null });
+    });
+
+    it("the chip is in the grey block; without a description and an area the head is the title alone", async () => {
+      await renderPanel({ ...AI, description: null, subject_area: null }, { canEdit: false });
+      const chip = byId(`coverage-verdict-${AI.step_id}`)!;
+      expect(chip.dataset.verdict).toBe("agent");
+      expect(chip.nextElementSibling).toBe(byId(`coverage-plain-${AI.step_id}`));
+      const heading = panel().querySelector("h3")!;
+      expect(heading.nextElementSibling).toBeNull();
+    });
   });
 
   it("lists only the capabilities none of the assigned people has confirmed", async () => {
@@ -1116,33 +1328,14 @@ describe("StepPanel", () => {
 // --- the process view ------------------------------------------------------------
 
 function workStep(id: string, position: number): WorkStep {
-  return {
+  return makeWorkStep({
     id,
-    container_id: "c-1",
     position,
     title: `Step ${position}`,
-    description: null,
-    phase: null,
-    subject_area: null,
-    responsibility: "none",
-    reversibility: null,
     hours_per_run: 1,
     runs_per_year: 10,
-    output_type: "draft",
     state: "accepted",
-    gap_label: null,
-    notes: null,
-    executor_employee_ids: [],
-    accountable_employee_id: null,
-    review_human_share: null,
-    manual_mode: null,
-    manual_pack_id: null,
-    hourly_rate: null,
-    primitive_codes: [],
-    capabilities: [],
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  };
+  });
 }
 const WORK_STEPS = STEPS.map((s) => workStep(s.step_id, s.position));
 
@@ -1150,25 +1343,20 @@ describe("ProcessView", () => {
   it("edits the hours of every step that counts, on-site ones included", async () => {
     // An out-of-scope step is people's hours now; one not split yet is not.
     await render(
-      <ProcessView
-        view="map"
-        containerId="c-1"
-        coverage={COVERAGE}
-        ctx={CTX}
-        steps={WORK_STEPS}
-        primitives={[]}
-        canEdit
-        canOpenHireNeed={false}
-        canRegisterAgent={false}
-        focus={null}
-        openItems={11}
-        selected={null}
-        onSelect={() => {}}
-        onStepsChanged={() => {}}
-        onReload={() => {}}
-        hoursOpen
-        onHoursOpen={() => {}}
-      />,
+      <InProcess containerId="c-1" canEdit canOpenHireNeed={false} canRegisterAgent={false}>
+        <ProcessView
+          view="map"
+          coverage={COVERAGE}
+          steps={WORK_STEPS}
+          primitives={[]}
+          focus={null}
+          openItems={11}
+          selected={null}
+          onSelect={() => {}}
+          hoursOpen
+          onHoursOpen={() => {}}
+        />
+      </InProcess>,
     );
 
     expect(byId("coverage-weights-step-s8")).not.toBeNull();
@@ -1180,25 +1368,20 @@ describe("ProcessView", () => {
     // A reader's view: the note is read, not edited, here.
     const view = (notes: string | null) =>
       render(
-        <ProcessView
-          view="map"
-          containerId="c-1"
-          coverage={COVERAGE}
-          ctx={CTX}
-          steps={WORK_STEPS.map((s) => (s.id === "s5" ? { ...s, notes } : s))}
-          primitives={[]}
-          canEdit={false}
-          canOpenHireNeed={false}
-          canRegisterAgent={false}
-          focus={null}
-          openItems={11}
-          selected="s5"
-          onSelect={() => {}}
-          onStepsChanged={() => {}}
-          onReload={() => {}}
-          hoursOpen={false}
-          onHoursOpen={() => {}}
-        />,
+        <InProcess containerId="c-1" canEdit={false} canOpenHireNeed={false} canRegisterAgent={false}>
+          <ProcessView
+            view="map"
+            coverage={COVERAGE}
+            steps={WORK_STEPS.map((s) => (s.id === "s5" ? { ...s, notes } : s))}
+            primitives={[]}
+            focus={null}
+            openItems={11}
+            selected="s5"
+            onSelect={() => {}}
+            hoursOpen={false}
+            onHoursOpen={() => {}}
+          />
+        </InProcess>,
       );
 
     const written = "Today <b>Anna</b> does it by hand.\nA script takes it over next quarter.";
@@ -1232,25 +1415,20 @@ describe("ProcessView", () => {
     function Page() {
       const [selected, setSelected] = useState<string | null>(null);
       return (
-        <ProcessView
-          view="map"
-          containerId="c-1"
-          coverage={COVERAGE}
-          ctx={CTX}
-          steps={WORK_STEPS}
-          primitives={[]}
-          canEdit
-          canOpenHireNeed={false}
-          canRegisterAgent={false}
-          focus={null}
-          openItems={11}
-          selected={selected}
-          onSelect={setSelected}
-          onStepsChanged={() => {}}
-          onReload={() => {}}
-          hoursOpen={false}
-          onHoursOpen={() => {}}
-        />
+        <InProcess containerId="c-1" canEdit canOpenHireNeed={false} canRegisterAgent={false}>
+          <ProcessView
+            view="map"
+            coverage={COVERAGE}
+            steps={WORK_STEPS}
+            primitives={[]}
+            focus={null}
+            openItems={11}
+            selected={selected}
+            onSelect={setSelected}
+            hoursOpen={false}
+            onHoursOpen={() => {}}
+          />
+        </InProcess>
       );
     }
     const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
@@ -1290,6 +1468,8 @@ const CONTAINER: WorkContainer = {
   coverage_summary: null,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
+  owner: null,
+  preset_breakdown: null,
 };
 
 describe("the process page", () => {
@@ -1319,8 +1499,12 @@ describe("the process page", () => {
   // answered 404 behind an active button.
   it.each<[string, Partial<CoverageStep>, boolean]>([
     ["of a step AI takes", {}, true],
-    ["of a step given to a person", { verdict: "human", executors: [person("e-ivan", "Ivan Roe", { label: "assigned" })] }, false],
-    ["of a step no AI role takes any more", { verdict: "gap", agent: null }, false],
+    [
+      "of a step given to a person",
+      { verdict: "human", ai_step: false, executors: [person("e-ivan", "Ivan Roe", { label: "assigned" })] },
+      false,
+    ],
+    ["of a step no AI role takes any more", { verdict: "gap", ai_step: false, hours_lane: "people", agent: null }, false],
   ])("lights the bot kit by what the kit holds: the only ready instruction is %s", async (_case, over, lit) => {
     getContainer.mockResolvedValue(CONTAINER);
     listSteps.mockResolvedValue(WORK_STEPS);
@@ -1409,7 +1593,7 @@ describe("the process page", () => {
 
     it("puts the type and the status after the title, then steps, owner and date", async () => {
       await openPage({
-        owner: { user_id: "u-1", name: "Alice Adams", position_title: null, status: "active", active: true },
+        owner: { user_id: "u-1", name: "Alice Adams", position_title: null, status: "active", active: true, employee_id: null },
       });
 
       const line = byId("coverage-detail-title")!.parentElement!;

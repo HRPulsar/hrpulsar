@@ -4,7 +4,9 @@ import logging
 import uuid
 
 from app.core.celery_app import celery
-from app.modules.ai.tasks import _run_with_async_session
+
+# Under its old local name: the task below calls it, and tests swap it here.
+from app.core.task_runner import run_with_async_session as _run_with_async_session
 
 logger = logging.getLogger(__name__)
 

@@ -18,6 +18,7 @@ from app.modules.auth.models import User
 from app.modules.competence.models import Competence, CompetenceGroup
 from app.modules.employee import issues
 from app.modules.employee.models import Employee
+from sqlalchemy import Integer, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -106,6 +107,7 @@ async def _add_pdp(db: AsyncSession, tenant, emp: Employee, **kwargs) -> PDP:
 
 
 async def _cohorts(db: AsyncSession, tenant, **kwargs) -> dict[str, set[uuid.UUID]]:
+    kwargs.setdefault("visible_employee_ids", None)
     facts = await issues.collect_issue_facts(db, tenant.id, **kwargs)
     return issues.issue_cohorts(facts)
 
@@ -506,23 +508,6 @@ async def _open_assessment(
     return a
 
 
-async def _await_result_status(db: AsyncSession):
-    """The finalisation status the shared fixture does not seed."""
-    from app.modules.assessment.models import AssessmentStatus
-    from sqlalchemy import select
-
-    row = (
-        await db.execute(
-            select(AssessmentStatus).where(AssessmentStatus.code == "await_result")
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        row = AssessmentStatus(code="await_result", title="Await result", sequence=4)
-        db.add(row)
-        await db.commit()
-    return row
-
-
 @pytest.mark.asyncio
 async def test_pending_finalisation_carries_no_date(
     db: AsyncSession, tenant, loop_fixtures
@@ -534,7 +519,7 @@ async def test_pending_finalisation_carries_no_date(
 
     statuses, types = loop_fixtures
     emp = await _make_employee(db, tenant, last_name="Pending")
-    await _open_assessment(db, tenant, emp, types, await _await_result_status(db))
+    await _open_assessment(db, tenant, emp, types, statuses["await_result"])
     await _open_assessment(
         db,
         tenant,
@@ -683,7 +668,7 @@ async def test_finding_count_equals_the_filtered_list_total(
     finding = next(f for f in payload["findings"] if f["code"] == "gaps_without_plan")
 
     _, total = await employee_service.list_employees(
-        db, tenant.id, issue=["gaps_without_plan"]
+        db, tenant.id, issue=["gaps_without_plan"], visible_employee_ids=None
     )
 
     assert finding["count"] == total == 2
@@ -731,10 +716,42 @@ async def test_gaps_tile_equals_the_competence_gap_list(
 
     payload = await analytics_service.dev_loop(db, tenant.id, None)
     _, total = await employee_service.list_employees(
-        db, tenant.id, issue=["competence_gap"]
+        db, tenant.id, issue=["competence_gap"], visible_employee_ids=None
     )
 
     assert payload["stages"]["gaps"]["employees"] == total == 2
+
+
+@pytest.mark.asyncio
+async def test_a_gap_behind_a_narrow_assessment_is_on_every_surface(
+    db: AsyncSession, tenant, loop_fixtures
+):
+    """HRP-1419: failed one competence, then passed an assessment of another:
+    the tile, the filtered list, the list badge and the card all say gap."""
+    from app.modules.analytics import service as analytics_service
+    from app.modules.employee import service as employee_service
+
+    statuses, types = loop_fixtures
+    emp = await _make_employee(db, tenant, last_name="Narrow")
+    for percent, days in ((40, 30), (90, 3)):
+        await _done_assessment(
+            db, tenant, emp, statuses, types, percent=percent, finished_days_ago=days
+        )
+
+    payload = await analytics_service.dev_loop(db, tenant.id, None)
+    rows, total = await employee_service.list_employees(
+        db,
+        tenant.id,
+        issue=["competence_gap"],
+        with_alerts=True,
+        visible_employee_ids=None,
+    )
+    card = await employee_service.get_employee(db, tenant.id, emp.id, with_issues=True)
+
+    assert payload["stages"]["gaps"]["employees"] == total == 1
+    codes = [i["code"] for i in card["issues"]]
+    assert codes == [i["code"] for i in rows[0]["issues"]]
+    assert "gaps_without_plan" in codes
 
 
 # ---------------------------------------------------------------------------
@@ -753,7 +770,9 @@ async def test_card_codes_match_the_list_row(db: AsyncSession, tenant, loop_fixt
     await _done_assessment(db, tenant, emp, statuses, types, percent=40)
 
     card = await employee_service.get_employee(db, tenant.id, emp.id, with_issues=True)
-    rows, _ = await employee_service.list_employees(db, tenant.id, with_alerts=True)
+    rows, _ = await employee_service.list_employees(
+        db, tenant.id, with_alerts=True, visible_employee_ids=None
+    )
     row = next(r for r in rows if r["id"] == emp.id)
 
     codes = [i["code"] for i in card["issues"]]
@@ -867,3 +886,15 @@ async def test_card_issue_scan_names_the_employee_in_every_query(
     # 8 scoped collector reads (HRP-720 added the open-assessment due date)
     # plus the two selectin loads (user, roles) on the single cohort row.
     assert alone == 10, alone
+
+
+@pytest.mark.parametrize("bar", [None, 0, 60, 75])
+@pytest.mark.parametrize("percent", [0, 60, 61, 75, 76, None])
+async def test_the_gap_rule_in_a_query_is_the_one_in_python(db, percent, bar):
+    """HRP-1419: ``gap_clause`` repeats ``is_gap`` against ``passing_bar``."""
+    found = await db.scalar(
+        select(issues.gap_clause(literal(percent, Integer), literal(bar, Integer)))
+    )
+    assert bool(found) is (
+        percent is not None and issues.is_gap(percent, issues.passing_bar(bar))
+    )

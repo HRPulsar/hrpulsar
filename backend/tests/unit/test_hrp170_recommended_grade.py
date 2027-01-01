@@ -207,7 +207,9 @@ async def test_chart_available_at_on_review(
         ),
     )
 
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -238,7 +240,9 @@ async def test_chart_available_at_on_review(
     await db.commit()
     await service.change_status(db, tenant.id, created["id"], "on_review")
 
-    detail2 = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail2 = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     assert detail2["status_code"] == "on_review"
     rec = detail2["recommendation"]
     assert rec is not None, "chart must appear at on_review"
@@ -331,7 +335,9 @@ async def test_chart_for_current_positions_criteria(
         CriteriaUpdate(criteria_type="current_positions", passing_score=40),
     )
 
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -346,7 +352,9 @@ async def test_chart_for_current_positions_criteria(
     await advance_to_in_progress(db, tenant.id, created["id"])
     await advance_to_done(db, tenant.id, created["id"])
 
-    detail2 = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail2 = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     rec = detail2["recommendation"]
     assert rec is not None
     assert rec["grades"][0]["percent"] == pytest.approx(60.0)
@@ -425,7 +433,9 @@ async def test_grade_formula_averages_levels_up_to_required(
         ),
     )
 
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -456,7 +466,9 @@ async def test_grade_formula_averages_levels_up_to_required(
     await advance_to_in_progress(db, tenant.id, created["id"])
     await advance_to_done(db, tenant.id, created["id"])
 
-    detail2 = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail2 = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     rec = detail2["recommendation"]
     by_title = {g["grade_title"]: g["percent"] for g in rec["grades"]}
     # Junior — Basic only.
@@ -541,7 +553,9 @@ async def test_grades_above_assessed_levels_are_omitted(
         ),
     )
 
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -563,7 +577,9 @@ async def test_grades_above_assessed_levels_are_omitted(
     await advance_to_in_progress(db, tenant.id, created["id"])
     await advance_to_done(db, tenant.id, created["id"])
 
-    detail2 = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail2 = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     rec = detail2["recommendation"]
     assert rec is not None
     titles = [g["grade_title"] for g in rec["grades"]]
@@ -627,7 +643,9 @@ async def test_chart_persists_after_cancel_from_on_review(
             passing_score=10,
         ),
     )
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -657,7 +675,9 @@ async def test_chart_persists_after_cancel_from_on_review(
     await service.change_status(db, tenant.id, created["id"], "on_review")
     await service.change_status(db, tenant.id, created["id"], "cancelled")
 
-    detail2 = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail2 = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     assert detail2["status_code"] == "cancelled"
     rec = detail2["recommendation"]
     assert rec is not None, "cancelled-from-on_review must keep the chart"

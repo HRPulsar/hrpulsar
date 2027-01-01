@@ -1,6 +1,7 @@
 """HRP-177: vacancy archive / restore / delete + ETag tests."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.modules.recruitment import service
@@ -8,7 +9,6 @@ from app.modules.recruitment.models import AssessmentInvite, Vacancy
 from app.modules.recruitment.schemas import (
     CandidateCreate,
     CandidateVacancyCreate,
-    InviteCreate,
     VacancyCreate,
     VacancyUpdate,
 )
@@ -87,22 +87,20 @@ class TestArchiveRestore:
             user.id,
             CandidateVacancyCreate(candidate_id=cand["id"], vacancy_id=v["id"]),
         )
-        invite = await service.create_assessment_invite(
-            db, tenant.id, cv["id"], InviteCreate(email="x@example.com")
+        invite = AssessmentInvite(
+            tenant_id=tenant.id,
+            candidate_vacancy_id=cv["id"],
+            token=uuid.uuid4().hex,
+            email="x@example.com",
+            status="pending",
+            expires_at=datetime.now(UTC) + timedelta(days=7),
         )
+        db.add(invite)
+        await db.commit()
 
         await service.archive_vacancy(db, tenant.id, user.id, v["id"])
-        await db.refresh(await db.get(AssessmentInvite, invite["id"]))
-        from sqlalchemy import select
-
-        row = (
-            await db.execute(
-                select(AssessmentInvite).where(
-                    AssessmentInvite.id == invite["id"]
-                )
-            )
-        ).scalar_one()
-        assert row.status == "inactive"
+        await db.refresh(invite)
+        assert invite.status == "inactive"
 
     async def test_restore_brings_back_into_list(
         self, db: AsyncSession, tenant, user

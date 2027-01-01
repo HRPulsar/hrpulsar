@@ -1094,10 +1094,12 @@ def _notify_ctx(
     data: GenerateQuestionSetRequest,
     current_user_id: uuid.UUID | None,
 ) -> dict[str, Any]:
+    from app.modules.recruitment.common import candidate_display_name
+
     return {
         "tenant_id": str(cv.tenant_id),
         "candidate_id": str(cv.candidate_id),
-        "candidate_name": candidate.full_name,
+        "candidate_name": candidate_display_name(candidate, fallback="") or None,
         "vacancy_id": str(cv.vacancy_id),
         "vacancy_title": vacancy.title,
         "requested_by": str(current_user_id) if current_user_id else None,
@@ -1784,8 +1786,13 @@ async def soft_delete_question(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     question_id: uuid.UUID,
+    *,
+    current_user_id: uuid.UUID | None = None,
 ) -> None:
-    """Soft-delete: keeps the row so regenerate logic can avoid resurrecting it."""
+    """Soft-delete: keeps the row so regenerate logic can avoid resurrecting it.
+
+    ``current_user_id`` is read by the audit and billing wrappers.
+    """
     q = await _get_question(db, tenant_id, question_id)
     await _ensure_question_unlocked(db, tenant_id, q)
     q.status = "removed"

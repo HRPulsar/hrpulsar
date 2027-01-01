@@ -67,7 +67,9 @@ export function usePermissions() {
      * HRP-823/825/826 (QA 26-27.10): reads the section's own list - the
      * first tab of exams, assessments and development - and what it opens:
      * `manage`, or `view` for admin, hr and manager, read-only. Mirrors
-     * `reads_section` in backend/app/core/access_scope.py.
+     * `reads_section` in backend/app/core/access_scope.py. For assessments
+     * it opens the list alone: one assessment answers with its own
+     * `can_manage` / `can_view_*` flags (HRP-1226).
      */
     readsSectionList: (code: SectionCode) =>
       sections[code] === "manage" ||

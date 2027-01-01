@@ -82,7 +82,8 @@ export function buildManualPayload(
   linkCandidateId?: string | null,
 ): ManualCandidatePayload {
   const yoe = form.years_of_experience.trim();
-  const yoeNum = yoe ? Number.parseInt(yoe, 10) : null;
+  // Not parseInt: a pasted 1.5 is for the API to refuse, not to save as 1.
+  const yoeNum = yoe ? Number(yoe) : null;
   return {
     full_name: form.full_name.trim(),
     email: form.email.trim() || null,

@@ -464,7 +464,7 @@ def _blocked_by_codes(
 def _card_to_detail(
     c: TalentCard,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     breakdown_by_emp: dict[uuid.UUID, dict] | None = None,
     viewer_employee_id: uuid.UUID | None = None,
     reacted_by_me: bool = False,
@@ -476,9 +476,8 @@ def _card_to_detail(
     `visible_employee_ids` gates `can_view_profile` on each candidate per
     HRP-149: `None` (admin / hr / platform_admin) → every candidate is
     linkable; an empty / scoped set narrows the link to the manager's
-    division subtree or to the employee's own row. The argument
-    defaults to `None` so internal callers that don't have a User in
-    context (e.g. background pool rebuilds) keep the legacy behaviour.
+    division subtree or to the employee's own row. The argument has no
+    default: a caller with no User in context says `None` itself.
 
     `breakdown_by_emp` carries the HRP-173 per-axis match data
     ({employee_id: {comp_match, comp_qualifies, exp_months,

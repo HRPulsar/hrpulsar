@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -34,6 +35,7 @@ from app.modules.recruitment.common import (
     _FULL_ROLES,
     _HM_ROLES,
     _publish_event,
+    candidate_display_name,
     ensure_vacancy_unlocked,
 )
 from app.modules.recruitment.models import (
@@ -72,7 +74,7 @@ from app.modules.storage.models import File
 logger = logging.getLogger(__name__)
 
 # HRP-202: TUS-style upload sessions linger for 24h before the orphan
-# cleanup task aborts the underlying S3 multipart and deletes the row.
+# cleanup task aborts the underlying S3 multipart and marks the row expired.
 UPLOAD_SESSION_TTL = timedelta(hours=24)
 
 # HRP-418: an archived interview can be restored from the "Show archived"
@@ -733,14 +735,11 @@ async def _interview_event_payload(
     owner_id: uuid.UUID | None = None
     if cv_row:
         if cv_row.candidate:
-            # HRP-419: ``candidates.full_name`` is NOT NULL and is the
-            # denormalised source of truth for the card. The old lookup went
-            # through ``candidate.person``, which is absent for externally
-            # sourced candidates — that is why the email said "None".
-            candidate_name = (cv_row.candidate.full_name or "").strip() or None
-            if not candidate_name and cv_row.candidate.person:
-                p = cv_row.candidate.person
-                candidate_name = f"{p.first_name} {p.last_name}".strip() or None
+            # HRP-419: not from ``candidate.person`` - an externally sourced
+            # candidate has none, and the email said "None".
+            candidate_name = (
+                candidate_display_name(cv_row.candidate, fallback="") or None
+            )
         if cv_row.vacancy:
             vacancy_title = cv_row.vacancy.title
             owner_id = cv_row.vacancy.owner_id
@@ -1422,6 +1421,11 @@ async def init_interview_upload(
     if is_demo:
         await _enforce_demo_upload_quota(tenant_id)
 
+    # The orphan sweep may be retiring an older upload of this interview right
+    # now, its hold included. It works under this row's lock, so take the lock
+    # before the hold: the reserve and the status below then see its result.
+    await db.refresh(interview, attribute_names=["status"], with_for_update=True)
+
     await billing_hooks.reserve_action(
         db,
         tenant_id,
@@ -1454,7 +1458,7 @@ async def init_interview_upload(
     )
     db.add(session)
 
-    if interview.status == "scheduled":
+    if interview.status in ("scheduled", "upload_failed"):
         interview.status = "uploading"
 
     await db.commit()
@@ -1924,6 +1928,21 @@ async def abort_interview_upload(
             db, tenant_id, entity_type="interview", entity_id=interview_id
         )
     await db.commit()
+    if session is None:
+        # An upload the sweep has dropped fails in the browser with a bare
+        # storage error and ends up here: say that it expired.
+        expired = await db.scalar(
+            select(UploadSession.id)
+            .where(
+                UploadSession.tenant_id == tenant_id,
+                UploadSession.interview_id == interview_id,
+                UploadSession.s3_upload_id == data.upload_id,
+                UploadSession.status == "expired",
+            )
+            .limit(1)
+        )
+        if expired is not None:
+            return {"status": "expired"}
     return {"status": "aborted"}
 
 
@@ -2275,73 +2294,120 @@ async def record_av_scan_result(
 # ---------------------------------------------------------------------------
 
 
+# One hourly run aborts at most this many uploads; the rest wait for the next.
+_ORPHAN_SWEEP_LIMIT = 200
+# Nor does it start another storage call past this many seconds: a storage
+# that hangs costs minutes a call and would hold a worker slot into the next
+# hourly run.
+_ORPHAN_SWEEP_SECONDS = 600
+
+
 async def cleanup_orphan_upload_sessions(
     db: AsyncSession,
     *,
     now: datetime | None = None,
 ) -> int:
-    """Abort + delete upload sessions whose TTL has elapsed.
+    """Retire upload sessions whose TTL has elapsed, oldest first.
 
-    Designed to be called from a Celery beat task ("cleanup orphan
-    upload_sessions older than 24h"). Returns the number of sessions
-    that were aborted so callers can emit a metric.
+    Called hourly by ``cleanup_orphan_upload_sessions_task``. Aborts the S3
+    multipart, marks the session ``expired`` and, where nothing else is
+    uploading to the interview, frees its credit hold and moves it from
+    ``uploading`` to ``upload_failed``. Returns the number of sessions
+    retired.
     """
 
     from app.core.s3 import abort_multipart_upload
 
     cutoff = now or datetime.now(UTC)
-    rows = (
+    batch = (
+        await db.execute(
+            select(
+                UploadSession.id,
+                UploadSession.interview_id,
+                UploadSession.s3_key,
+                UploadSession.s3_upload_id,
+            )
+            .where(
+                UploadSession.status == "active",
+                UploadSession.expires_at <= cutoff,
+            )
+            .order_by(UploadSession.expires_at)
+            .limit(_ORPHAN_SWEEP_LIMIT)
+        )
+    ).all()
+    # No transaction across the storage calls: a slow storage would outlast
+    # ``idle_in_transaction_session_timeout``, lose the connection and leave
+    # the same batch first in line for every later run.
+    await db.commit()
+
+    started = time.monotonic()
+    for done, row in enumerate(batch):
+        if done and time.monotonic() - started >= _ORPHAN_SWEEP_SECONDS:
+            logger.warning("Orphan upload sweep out of time after %d aborts", done)
+            batch = batch[:done]
+            break
+        # A refused abort still retires the session, for the same reason.
+        try:
+            abort_multipart_upload(row.s3_key, row.s3_upload_id)
+        except Exception:
+            logger.exception("Failed to abort orphan upload session %s", row.id)
+
+    # The client may have finished or restarted the upload meanwhile, so
+    # everything below goes by what the database says now. The interview is
+    # locked before its sessions, the order ``complete_interview_upload``
+    # takes; one that is busy right now is left for the next run.
+    locked = (
         (
             await db.execute(
-                select(UploadSession).where(
-                    and_(
-                        UploadSession.status == "active",
-                        UploadSession.expires_at <= cutoff,
-                    )
-                )
+                select(Interview.id)
+                .where(Interview.id.in_({row.interview_id for row in batch}))
+                .with_for_update(skip_locked=True)
             )
         )
         .scalars()
         .all()
     )
-
-    aborted = 0
-    swept: set[tuple[uuid.UUID, uuid.UUID]] = set()
-    for session in rows:
-        try:
-            abort_multipart_upload(session.s3_key, session.s3_upload_id)
-        except Exception:
-            logger.exception("Failed to abort orphan upload session %s", session.id)
-        session.status = "expired"
-        swept.add((session.tenant_id, session.interview_id))
-        aborted += 1
-
-    if aborted:
-        # HRP-547: tidy the credit hold of a client that vanished — but
-        # only where nothing is uploading to that interview any more. A
-        # resumable session can outlive an earlier abandoned one, and
-        # sweeping the old one used to take the live one's hold with it
-        # (review fix). Flush first so the statuses just set are visible
-        # to the check.
-        await db.flush()
-        for tenant_id, interview_id in swept:
-            if await _has_active_upload_session(db, tenant_id, interview_id):
-                continue
-            await billing_hooks.release_action(
-                db,
-                tenant_id,
-                entity_type="interview",
-                entity_id=interview_id,
+    retired = (
+        await db.execute(
+            update(UploadSession)
+            .where(
+                UploadSession.id.in_([row.id for row in batch]),
+                UploadSession.interview_id.in_(locked),
+                UploadSession.status == "active",
             )
+            .values(status="expired")
+            .returning(UploadSession.tenant_id, UploadSession.interview_id)
+        )
+    ).all()
+
+    # HRP-547: only where nothing is uploading to that interview any more. A
+    # resumable session can outlive an earlier abandoned one, and sweeping
+    # the old one must not take the live one's hold with it.
+    for tenant_id, interview_id in {(r.tenant_id, r.interview_id) for r in retired}:
+        if await _has_active_upload_session(db, tenant_id, interview_id):
+            continue
+        await billing_hooks.release_action(
+            db,
+            tenant_id,
+            entity_type="interview",
+            entity_id=interview_id,
+        )
+        await db.execute(
+            update(Interview)
+            .where(
+                Interview.id == interview_id,
+                Interview.tenant_id == tenant_id,
+                Interview.status == "uploading",
+            )
+            .values(status="upload_failed")
+        )
 
     # Retire holds whose own TTL has passed. Reads already ignore them, so
     # no balance moves — this keeps dead rows from accumulating under the
     # partial unique index.
-    expired_holds = await billing_hooks.release_expired_actions(db)
-
-    if aborted or expired_holds:
-        await db.commit()
-    return aborted
+    await billing_hooks.release_expired_actions(db)
+    await db.commit()
+    return len(retired)
 
 
 # ---------------------------------------------------------------------------
@@ -2577,6 +2643,12 @@ async def enqueue_analyze_or_cached(
                 )
             interview = locked
             interviewer_id = interview.interviewer_id
+            candidate_name = (
+                candidate_display_name(
+                    interview.candidate_vacancy.candidate, fallback=""
+                )
+                or None
+            )
             await apply_cached_analysis(db, tenant_id, interview, cached)
             await db.commit()
             # HRP-982: a cache hit is an analysis someone asked for too; the
@@ -2604,7 +2676,7 @@ async def enqueue_analyze_or_cached(
                     "tenant_id": str(tenant_id),
                     "interview_id": str(interview_id),
                     "interviewer_id": str(interviewer_id) if interviewer_id else None,
-                    "candidate_name": None,
+                    "candidate_name": candidate_name,
                     "cached": True,
                 },
                 # The auto-chain runs this in a worker, where the bus has

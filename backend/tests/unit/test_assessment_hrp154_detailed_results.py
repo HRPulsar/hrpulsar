@@ -222,7 +222,9 @@ async def _seed_assessment_in_on_review(
     a_obj.criteria_type = "current_positions"
     await db.commit()
 
-    detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, a["id"], visible_employee_ids=None
+    )
     self_part_id = next(
         p["id"] for p in detail["participants"] if p["role"] == "self"
     )
@@ -341,7 +343,9 @@ class TestDetailedResultsShape:
         a_obj.criteria_type = "current_positions"
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -398,7 +402,9 @@ class TestDetailedResultsShape:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await service.change_status(db, tenant.id, a["id"], "on_review")
 
-        out = await service.get_detailed_results(db, tenant.id, a["id"])
+        out = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         assert out["assessment_id"] == a["id"]
         assert len(out["competences"]) == 1
         comp = out["competences"][0]
@@ -447,7 +453,9 @@ class TestDetailedResultsShape:
         ctx = await _seed_assessment_in_on_review(
             db, tenant, user, employee, required_skill_level_id=None
         )
-        out = await service.get_detailed_results(db, tenant.id, ctx["assessment_id"])
+        out = await service.get_detailed_results(
+            db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
+        )
         comp = out["competences"][0]
         # The Advanced level (sort_index 1) is highest, so it should win.
         assert comp["required_skill_level_id"] == ctx["skill_levels"][1].id
@@ -495,7 +503,9 @@ class TestDetailedResultsShape:
         a_obj.criteria_type = "current_positions"
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -528,7 +538,9 @@ class TestDetailedResultsShape:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await service.change_status(db, tenant.id, a["id"], "on_review")
 
-        out = await service.get_detailed_results(db, tenant.id, a["id"])
+        out = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         comp = out["competences"][0]
         titles = [sl["skill_level_title"] for sl in comp["skill_levels"]]
         assert titles == ["Basic-hrp184"]
@@ -570,7 +582,9 @@ class TestDetailedResultsShape:
         a_obj = await db.get(Assessment, a["id"])
         a_obj.criteria_type = "current_positions"
         await db.commit()
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -594,7 +608,9 @@ class TestDetailedResultsShape:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await service.change_status(db, tenant.id, a["id"], "on_review")
 
-        out = await service.get_detailed_results(db, tenant.id, a["id"])
+        out = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         comp = out["competences"][0]
         assert comp["all_dont_know"] is True
         assert comp["percent"] is None
@@ -635,7 +651,9 @@ class TestDetailedResultsShape:
         a_obj = await db.get(Assessment, a["id"])
         a_obj.criteria_type = "current_positions"
         await db.commit()
-        out = await service.get_detailed_results(db, tenant.id, a["id"])
+        out = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         assert out == {"assessment_id": a["id"], "competences": []}
 
 

@@ -7,7 +7,7 @@ offered for the lead. The match now counts a code only from a competence
 that fits the step, and this module keeps the model's verdict on each
 (step, competence) pair - the only writer of ``work_step_competence_fits``
 apart from the demo, whose verdicts are authored (it calls no model): the
-seed (``demo.seed._seed_work``) and the preset's breakdown as it lands
+seed (``demo.seed_work._seed_work``) and the preset's breakdown as it lands
 (``work.service._demo_preset_fits``).
 
 A pair is asked about once per set of texts (``fingerprint_of``: the
@@ -32,8 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.ai import llm_client
-from app.modules.ai import providers as ai_providers
-from app.modules.ai_settings import service as ai_settings_service
+from app.modules.ai import runtime as ai_runtime
 from app.modules.competence.models import Competence
 from app.modules.primitives.models import CompetencePrimitive, Primitive
 from app.modules.work.models import WorkContainer, WorkStep, WorkStepCompetenceFit
@@ -452,9 +451,9 @@ async def judge(
     if not todo:
         return counts
 
-    tenant_settings = await ai_settings_service.get_or_default(db, tenant_id)
-    model = await ai_settings_service.get_effective_model_async(db, tenant_settings)
-    credentials = await ai_providers.resolve_generation_target(db, tenant_id, model)
+    tenant_settings, model, credentials = await ai_runtime.resolve_dispatch(
+        db, tenant_id
+    )
     process = {
         "title": container.title,
         "goal": _cut(container.goal, CONTEXT_MAX),

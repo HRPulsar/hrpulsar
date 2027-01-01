@@ -364,11 +364,11 @@ async def test_stage_change_mail_names_the_stage_in_each_recipients_language(
     try:
         with (
             patch(
-                "app.modules.recruitment.notifications.render_db_template",
+                "app.modules.notification.service.render_db_template",
                 side_effect=lambda tpl, ctx: (ctx["stage_name"], "x"),
             ),
             patch(
-                "app.core.email.enqueue_email",
+                "app.modules.notification.service.enqueue_email",
                 side_effect=lambda to, subject, *a, **k: sent.append((to, subject)),
             ),
         ):

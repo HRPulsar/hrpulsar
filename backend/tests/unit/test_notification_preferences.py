@@ -5,8 +5,8 @@ import uuid
 from app.modules.notification.models import NotificationPreference
 from app.modules.notification.service import (
     DEFAULT_EVENT_TYPES,
-    _is_channel_enabled,
     get_preferences,
+    is_channel_enabled,
     update_preferences,
 )
 from sqlalchemy import select
@@ -34,7 +34,7 @@ class TestNotificationPreferences:
     # --- Check channel enabled ---
 
     async def test_is_channel_enabled_default(self, db: AsyncSession, user):
-        result = await _is_channel_enabled(db, user.id, "assessment_assigned", "email")
+        result = await is_channel_enabled(db, user.id, "assessment_assigned", "email")
         assert result is True
 
     async def test_is_channel_enabled_disabled(self, db: AsyncSession, user):
@@ -48,7 +48,7 @@ class TestNotificationPreferences:
         )
         await db.commit()
 
-        result = await _is_channel_enabled(db, user.id, "assessment_assigned", "email")
+        result = await is_channel_enabled(db, user.id, "assessment_assigned", "email")
         assert result is False
 
     async def test_is_channel_enabled_other_channels_unaffected(
@@ -64,8 +64,8 @@ class TestNotificationPreferences:
         )
         await db.commit()
 
-        assert await _is_channel_enabled(db, user.id, "pdp_sent", "email") is False
-        assert await _is_channel_enabled(db, user.id, "pdp_sent", "in_app") is True
+        assert await is_channel_enabled(db, user.id, "pdp_sent", "email") is False
+        assert await is_channel_enabled(db, user.id, "pdp_sent", "in_app") is True
 
     # --- Update preferences ---
 
@@ -90,12 +90,12 @@ class TestNotificationPreferences:
         items1 = [_Stub(event_type="pdp_deadline", channel="email", enabled=False)]
         await update_preferences(db, user.id, items1)
 
-        assert await _is_channel_enabled(db, user.id, "pdp_deadline", "email") is False
+        assert await is_channel_enabled(db, user.id, "pdp_deadline", "email") is False
 
         items2 = [_Stub(event_type="pdp_deadline", channel="email", enabled=True)]
         await update_preferences(db, user.id, items2)
 
-        assert await _is_channel_enabled(db, user.id, "pdp_deadline", "email") is True
+        assert await is_channel_enabled(db, user.id, "pdp_deadline", "email") is True
 
         result = await db.execute(
             select(NotificationPreference).where(
@@ -146,5 +146,5 @@ class TestNotificationPreferences:
             ],
         )
 
-        assert await _is_channel_enabled(db, user2.id, "general", "email") is True
-        assert await _is_channel_enabled(db, user.id, "general", "email") is False
+        assert await is_channel_enabled(db, user2.id, "general", "email") is True
+        assert await is_channel_enabled(db, user.id, "general", "email") is False

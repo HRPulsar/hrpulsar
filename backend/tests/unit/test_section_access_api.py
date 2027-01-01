@@ -44,15 +44,16 @@ async def test_get_lists_every_section_with_defaults(auth_client):
     assert by_code["employees"]["never_hidden"] and not by_code["employees"]["admin_locked"]
     # ``self_guarded`` only ever weakens the gate, so it is pinned here
     # rather than left to be set by accident on a section whose routes do
-    # not rule their own writes. The eight below write at ``view`` on their
+    # not rule their own writes. The nine below write at ``view`` on their
     # own terms (the owner, the respondent, the reviewer, the hr catalogue
-    # role, a division head's personal competence draft - see each
+    # role, a division head's personal competence draft, a skill's
+    # owner - see each
     # section's chapter in rbac.md); ``analytics``, ``exams``,
     # ``dictionaries`` and the admin block write only at ``manage``, so the
     # generic rule covers them.
     assert {s.code for s in SECTIONS if s.self_guarded} == {
         "coverage", "talent-market", "development", "assessments", "company", "employees",
-        "recruitment", "competences",
+        "recruitment", "competences", "bot-skills",
     }
     for s in data["sections"]:
         assert s["levels"] == s["defaults"] and s["hidden"] is False

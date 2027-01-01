@@ -16,6 +16,7 @@ import io
 import uuid
 
 import pytest
+from app.config import settings
 from app.modules.recruitment import service
 from app.modules.recruitment.schemas import (
     SpecializationGradePair,
@@ -224,8 +225,10 @@ class TestManualParamsAndAttachments:
         assert row.conditions == "Remote, flexible hours"
 
     async def test_attachment_upload_and_list(
-        self, db: AsyncSession, tenant, user
+        self, db: AsyncSession, tenant, user, monkeypatch
     ):
+        # A developer's .env may name a storage that is not running.
+        monkeypatch.setattr(settings, "s3_endpoint", "")
         v = await service.create_vacancy(
             db, tenant.id, user.id, _vacancy_data()
         )
@@ -267,7 +270,7 @@ class TestManualParamsAndAttachments:
         v = await service.create_vacancy(
             db, tenant.id, user.id, _vacancy_data()
         )
-        # video/mp4 not in ALLOWED_ATTACHMENT_MIMES (vacancies are not media)
+        # video/mp4 not in ALLOWED_UPLOAD_MIMES (vacancies are not media)
         f = UploadFile(
             file=io.BytesIO(b"\x00\x00\x00\x18ftypmp42"),
             filename="x.mp4",
@@ -279,7 +282,31 @@ class TestManualParamsAndAttachments:
             )
         assert exc_info.value.status_code == 415
 
-    async def test_attachment_delete(self, db: AsyncSession, tenant, user):
+    async def test_attachment_refused_when_the_storage_fails(
+        self, db: AsyncSession, tenant, user, monkeypatch
+    ):
+        """HRP-1425: it used to be listed with its bytes nowhere."""
+        v = await service.create_vacancy(db, tenant.id, user.id, _vacancy_data())
+        monkeypatch.setattr(settings, "s3_endpoint", "http://s3.test")
+        monkeypatch.setattr(
+            "app.modules.storage.service.upload_file", lambda *args: None
+        )
+        f = UploadFile(
+            file=io.BytesIO(b"hello"),
+            filename="brief.txt",
+            headers=Headers({"content-type": "text/plain"}),
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await service.upload_vacancy_attachment(
+                db, tenant.id, user.id, v["id"], f
+            )
+        assert exc_info.value.status_code == 502
+        assert await service.list_vacancy_attachments(db, tenant.id, v["id"]) == []
+
+    async def test_attachment_delete(
+        self, db: AsyncSession, tenant, user, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "s3_endpoint", "")
         v = await service.create_vacancy(
             db, tenant.id, user.id, _vacancy_data()
         )

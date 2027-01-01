@@ -187,6 +187,21 @@ SECTIONS: tuple[Section, ...] = (
         _row("manage", "manage", "view", "view", "view", "view"),
         self_guarded=True,
     ),
+    # HRP-1360: the library of ``SKILL.md`` files. Who reads, edits or
+    # deletes a skill is its own Access plus the admin role
+    # (``bot_skills.access``), so the section guards itself and no level
+    # above ``view`` would add anything to anyone but the admin. A section
+    # apart from Coverage: closing that one must not hide the skills a
+    # person was given. ``/auth/me`` narrows the menu entry to those who read
+    # at least one skill (``bot_skills.access.section_level``); the gate
+    # does not.
+    Section(
+        "bot-skills",
+        ("/bot-skills",),
+        _row("manage", "view", "view", "view", "view", "view"),
+        self_guarded=True,
+        ceilings=dict.fromkeys(("hr", "manager", "recruiter", "hiring_manager", "employee"), "view"),
+    ),
     # HRP-824: ``manage`` authors the board - creates, edits, publishes,
     # staffs and deletes cards within the caller's read scope (admin-level
     # roles the workspace, anyone else their managed subtree and their own
@@ -293,6 +308,7 @@ ALLOWLIST_PREFIXES: tuple[str, ...] = (
     "/auth", "/v1", "/platform", "/billing", "/ee", "/ai", "/notifications",
     "/settings/notifications", "/settings/email-logs", "/webhooks", "/files", "/api-keys",
     "/demo", "/signup-request", "/public", "/tasks", "/feedback", "/public-check",
+    "/settings/api-keys", "/mcp",
 )
 
 # One's own profile, loop and exams stay reachable whatever the matrix says.
@@ -487,9 +503,11 @@ async def matrix_levels(db: AsyncSession, user: User) -> dict[str, Level]:
 
 
 async def levels_for(db: AsyncSession, user: User) -> dict[str, Level]:
-    """What ``/auth/me`` shows: the matrix, and for Coverage the process
-    dynamics narrowing it - the menu entry needs a process to open, the
-    gate does not (see the ``coverage`` entry above)."""
+    """The matrix, and for Coverage the process dynamics narrowing it - the
+    menu entry needs a process to open, the gate does not (see the
+    ``coverage`` entry above). Not yet all ``/auth/me`` shows: ``get_me``
+    (``auth.service``), the only caller, narrows ``bot-skills`` on top, so
+    another reader of these levels gets that one as the matrix has it."""
     levels = await matrix_levels(db, user)
     codes = {r.code for r in user.roles}
     if PLATFORM_ROLE not in codes:

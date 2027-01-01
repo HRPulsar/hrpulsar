@@ -24,6 +24,7 @@ vi.mock("@/lib/api/work", async (importOriginal) => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const { AssignPersonDialog } = await import("@/components/coverage/assign-person-dialog");
+const { InProcess } = await import("./coverage-process-harness");
 
 let container: HTMLDivElement;
 let root: Root;
@@ -45,14 +46,9 @@ it.each(["executor_employee_ids", "accountable_employee_id"] as const)(
     await act(async () => {
       root.render(
         <NextIntlClientProvider locale="en" messages={enMessages}>
-          <AssignPersonDialog
-            containerId="c-1"
-            stepId="s-1"
-            field={field}
-            currentIds={[]}
-            onClose={() => {}}
-            onSaved={() => {}}
-          />
+          <InProcess canEdit>
+            <AssignPersonDialog containerId="c-1" stepId="s-1" field={field} currentIds={[]} onClose={() => {}} />
+          </InProcess>
         </NextIntlClientProvider>,
       );
     });

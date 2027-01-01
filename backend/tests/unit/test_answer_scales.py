@@ -862,7 +862,9 @@ class TestAssessmentDetailSerialization:
         await db.commit()
         await advance_to_done(db, tenant.id, a["id"])
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         assert len(detail["results"]) == 1
         row = detail["results"][0]
         assert isinstance(row["percent"], int)
@@ -908,7 +910,9 @@ class TestAssessmentDetailSerialization:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await advance_to_done(db, tenant.id, a["id"])
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         assert len(detail["results"]) == 1
         row = detail["results"][0]
         assert row["percent"] is None

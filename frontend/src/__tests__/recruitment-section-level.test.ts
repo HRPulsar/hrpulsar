@@ -55,7 +55,7 @@ describe("recruitment follows the section level (HRP-830)", () => {
     expect(questionSets).toContain("readOnly={!canEvaluate || currentSet.status === \"sample\"}");
     // HRP-630: writing questions is `manage`; the hiring manager exports.
     expect(questionSets).toContain('const canEvaluate = canExport && canManageSection("recruitment");');
-    expect(canvas).toContain("const canScore = Boolean(inviteToken) || canEvaluateCandidates;");
+    expect(canvas).toContain("const selfEvaluatorId = canEvaluateCandidates ? ownEvaluatorId : null;");
     // HRP-836: the vacancy's status freezes its rounds on top of the role.
     expect(rounds).toContain(
       "const canManageRounds = canManageRecruitment && !activeVacancy?.read_only;",

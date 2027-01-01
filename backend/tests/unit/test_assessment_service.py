@@ -56,7 +56,9 @@ class TestAssessmentCRUD:
         data = AssessmentCreate(title="Test", employee_id=employee.id, type_code="360")
         await service.create_assessment(db, tenant.id, user.id, data)
 
-        items, total = await service.list_assessments(db, tenant.id)
+        items, total = await service.list_assessments(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total >= 1
 
     async def test_list_assessments_filtered_by_employee(
@@ -74,7 +76,7 @@ class TestAssessmentCRUD:
         await service.create_assessment(db, tenant.id, user.id, data)
 
         items, total = await service.list_assessments(
-            db, tenant.id, employee_id=employee.id
+            db, tenant.id, employee_id=employee.id, visible_employee_ids=None
         )
         assert total >= 1
         assert all(i["employee_id"] == employee.id for i in items)
@@ -98,7 +100,9 @@ class TestAssessmentCRUD:
                 ),
             )
 
-        items, total = await service.list_assessments(db, tenant.id, skip=0, limit=2)
+        items, total = await service.list_assessments(
+            db, tenant.id, skip=0, limit=2, visible_employee_ids=None
+        )
         assert len(items) == 2
         assert total >= 3
 
@@ -116,7 +120,9 @@ class TestAssessmentCRUD:
         )
         created = await service.create_assessment(db, tenant.id, user.id, data)
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["title"] == "Detail test"
         assert "participants" in detail
         assert "competence_ids" in detail
@@ -142,7 +148,9 @@ class TestAssessmentCRUD:
         await seed_send_prereqs(db, tenant.id, created["id"])
         sent = await service.change_status(db, tenant.id, created["id"], "sent")
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["scale"] is not None
         # scale_id was rewritten to the snapshot id during change_status
         assert detail["scale"]["id"] == sent["scale_id"]
@@ -676,7 +684,9 @@ class TestTerminalStatusGuard:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
         await service.change_status(db, tenant.id, created["id"], "cancelled")
 
@@ -718,7 +728,9 @@ class TestAssessmentDetailEdgeCases:
         self, db: AsyncSession, tenant, assessment_statuses, assessment_types
     ):
         with pytest.raises(HTTPException) as exc:
-            await service.get_assessment_detail(db, tenant.id, uuid.uuid4())
+            await service.get_assessment_detail(
+                db, tenant.id, uuid.uuid4(), visible_employee_ids=None
+            )
         assert exc.value.status_code == 404
 
     async def test_change_status_not_found(
@@ -908,7 +920,9 @@ class TestRecordAnswer:
             created["id"],
             [CompetenceCriteriaItem(competence_id=comp.id, skill_level_id=sl.id)],
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         data = AnswerRecord(
@@ -974,7 +988,9 @@ class TestRecordAnswer:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         data = AnswerRecord(
@@ -1009,7 +1025,9 @@ class TestRecordAnswer:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         data = AnswerRecord(
@@ -1041,7 +1059,9 @@ class TestGetResults:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        results = await service.get_results(db, tenant.id, created["id"])
+        results = await service.get_results(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert results == []
 
     async def test_get_results_after_calibration(
@@ -1076,7 +1096,9 @@ class TestGetResults:
             [CalibrateItem(competence_id=comp.id, calibrated_score=3.5)],
         )
 
-        results = await service.get_results(db, tenant.id, created["id"])
+        results = await service.get_results(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert len(results) == 1
         assert results[0]["calibrated_score"] == 3.5
 
@@ -1084,7 +1106,9 @@ class TestGetResults:
         self, db: AsyncSession, tenant, assessment_statuses, assessment_types
     ):
         with pytest.raises(HTTPException) as exc:
-            await service.get_results(db, tenant.id, uuid.uuid4())
+            await service.get_results(
+                db, tenant.id, uuid.uuid4(), visible_employee_ids=None
+            )
         assert exc.value.status_code == 404
 
 
@@ -1505,7 +1529,9 @@ class TestMassAssessment:
             ),
         )
 
-        items, total = await service.list_assessments_grouped(db, tenant.id)
+        items, total = await service.list_assessments_grouped(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total >= 2
         kinds = [item["kind"] for item in items]
         assert "single" in kinds
@@ -1532,7 +1558,9 @@ class TestMassAssessment:
             ),
         )
 
-        detail = await service.get_assessment_group(db, tenant.id, result["id"])
+        detail = await service.get_assessment_group(
+            db, tenant.id, result["id"], visible_employee_ids=None
+        )
         assert detail["title"] == "Detail Group"
         assert detail["assessment_count"] == 2
         assert len(detail["assessments"]) == 2
@@ -1541,7 +1569,9 @@ class TestMassAssessment:
         self, db: AsyncSession, tenant, assessment_statuses, assessment_types
     ):
         with pytest.raises(HTTPException) as exc:
-            await service.get_assessment_group(db, tenant.id, uuid.uuid4())
+            await service.get_assessment_group(
+                db, tenant.id, uuid.uuid4(), visible_employee_ids=None
+            )
         assert exc.value.status_code == 404
 
     async def test_bulk_change_status(
@@ -1648,7 +1678,9 @@ class TestMassAssessment:
         assert result["skipped"] == 1
         assert result["skipped_reasons"]["terminal"] == 1
 
-        detail = await service.get_assessment_group(db, tenant.id, group["id"])
+        detail = await service.get_assessment_group(
+            db, tenant.id, group["id"], visible_employee_ids=None
+        )
         statuses = {a["id"]: a["status_code"] for a in detail["assessments"]}
         assert statuses[first_id] == "done"
         for aid, code in statuses.items():
@@ -2329,7 +2361,9 @@ class TestCriteriaSelection:
             },
         )
         assert res.status_code == 201
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert [c["skill_level_id"] for c in detail["competences"]] == [level.id]
 
     async def test_group_criteria_check_the_payload_without_open_children(
@@ -2514,7 +2548,9 @@ class TestCriteriaSelection:
         )
         assert result["criteria_type"] == "competences"
         for a in result["assessments"]:
-            detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+            detail = await service.get_assessment_detail(
+                db, tenant.id, a["id"], visible_employee_ids=None
+            )
             assert detail["criteria_type"] == "competences"
             assert any(c["competence_id"] == comp.id for c in detail["competences"])
 
@@ -2620,7 +2656,9 @@ class TestParticipantCompletionSkillLevelCascade:
         )
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         for sort_index in (0, 1):  # Basic, Intermediate — Advanced skipped.
@@ -2673,7 +2711,9 @@ class TestParticipantCompletionSkillLevelCascade:
         legacy.criteria_type = "competences"
         db.add(AssessmentCompetence(assessment_id=legacy.id, competence_id=comp.id))
         await db.commit()
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_part = next(p for p in detail["participants"] if p["role"] == "self")
 
         for sort_index in (0, 1):  # Skip Advanced.
@@ -2727,7 +2767,9 @@ class TestHRP333EmployeeSummary:
         created = await _make_assessment(
             db, tenant, user, employee, assessment_statuses, assessment_types
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
         assert self_p["position_title"] == employee.position_title
         assert self_p["employee_status"] == employee.status
@@ -2746,7 +2788,9 @@ class TestHRP333EmployeeSummary:
             "outside@example.com",
             "external",
         )
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         ext = next(
             p for p in detail["participants"] if p["external_reviewer_id"] is not None
         )

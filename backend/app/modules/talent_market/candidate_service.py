@@ -136,7 +136,7 @@ async def list_candidate_pool(
     # already qualify via WorkExperience.
     current_pos_cache: dict[uuid.UUID, Position | None] = {}
 
-    threshold = card.match_percent if card.match_percent is not None else 80
+    threshold = card.match_percent
     items: list[dict] = []
     for emp in employees:
         if emp.id in existing_emp_ids:
@@ -381,7 +381,7 @@ async def get_candidate_breakdown(
     # list of 8. ``required_pairs`` below deliberately keeps every
     # (competence, level) pair — see _unique_comp_rows' docstring.
     unique_comp_rows = await _unique_comp_rows(db, comp_rows)
-    threshold = card.match_percent if card.match_percent is not None else 80
+    threshold = card.match_percent
 
     # Per-competence projected percent for the chosen Done assessments.
     last_map: dict[uuid.UUID, dict[uuid.UUID, int]] = {}
@@ -957,7 +957,7 @@ async def create_candidate_development_plan(
     comp_rows, spec_rows = await _fetch_match_inputs(db, card_id)
     if not comp_rows:
         raise AppError("tm_no_required_competences", status.HTTP_409_CONFLICT)
-    threshold = card.match_percent if card.match_percent is not None else 80
+    threshold = card.match_percent
     required_pairs = {(r.competence_id, r.skill_level_id) for r in comp_rows}
     last_map = await _last_passed_percents(db, [candidate.employee_id], required_pairs)
     # HRP-665: one gap per competence — a card requiring the same

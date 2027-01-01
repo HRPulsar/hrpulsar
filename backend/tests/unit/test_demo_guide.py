@@ -9,7 +9,7 @@ its two processes the same way: one with no steps, one with an open gap.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -25,7 +25,10 @@ from app.modules.assessment.models import (
 )
 from app.modules.auth.models import User
 from app.modules.company.models import Tenant
+from app.modules.competence.models import Competence, CompetenceGroup
 from app.modules.demo.router import router
+from app.modules.demo.service import find_guide_assessment
+from app.modules.employee.models import Employee
 from app.modules.primitives import catalog_data
 from app.modules.recruitment.models import Vacancy
 from app.modules.work import coverage as coverage_service
@@ -129,6 +132,71 @@ async def test_plan_route_starts_from_a_done_assessment_with_growth_zones_and_no
     after = await client.post("/api/demo/guide", json={"path": "pdp"}, headers=headers)
     assert after.status_code == 200
     assert after.json()["assessment_id"] != anchor
+
+
+@pytest.mark.asyncio
+async def test_guide_assessment_follows_the_gap_rule_and_its_order(
+    db: AsyncSession, tenant, user, assessment_statuses, assessment_types
+):
+    """HRP-1419: a result on the bar qualifies, one above it does not, the
+    latest finish wins, an undated assessment comes last, and with one finish
+    time the higher id wins."""
+    group = CompetenceGroup(tenant_id=tenant.id, title="G")
+    db.add(group)
+    emp = Employee(
+        user_id=user.id, tenant_id=tenant.id, hire_date=datetime.now(UTC).date()
+    )
+    db.add(emp)
+    await db.flush()
+    comp = Competence(tenant_id=tenant.id, group_id=group.id, title="C")
+    db.add(comp)
+    await db.flush()
+    now = datetime.now(UTC)
+    ids = sorted(uuid.uuid4() for _ in range(5))
+    # (percent, bar, finished) - the ids grow in this order.
+    rows = [
+        (75, None, now - timedelta(days=1)),
+        (70, 70, now - timedelta(days=1)),
+        (10, None, now - timedelta(days=9)),
+        (76, None, now),
+        (10, None, None),
+    ]
+    for id_, (percent, bar, finished_at) in zip(ids, rows, strict=True):
+        db.add(
+            Assessment(
+                id=id_,
+                tenant_id=tenant.id,
+                employee_id=emp.id,
+                type_id=assessment_types["self"].id,
+                status_id=assessment_statuses["done"].id,
+                initiator_id=user.id,
+                passing_score=bar,
+                finished_at=finished_at,
+            )
+        )
+        await db.flush()
+        db.add(
+            AssessmentResult(
+                assessment_id=id_, competence_id=comp.id, avg_score=1, percent=percent
+            )
+        )
+    await db.commit()
+
+    offered = []
+    while (found := await find_guide_assessment(db, tenant.id)) is not None:
+        offered.append(ids.index(found))
+        db.add(
+            PDP(
+                tenant_id=tenant.id,
+                title="Planned",
+                employee_id=emp.id,
+                assessment_id=found,
+                author_id=user.id,
+            )
+        )
+        await db.commit()
+
+    assert offered == [1, 0, 2, 4]
 
 
 @pytest.fixture

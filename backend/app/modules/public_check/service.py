@@ -447,7 +447,14 @@ async def finish_check(db: AsyncSession, check_id: uuid.UUID) -> str:
         db, run.tenant_id, run.id, idempotency_key=f"public-check:{check_id}"
     )
     computed = await coverage.compute(
-        db, run.tenant_id, run.container_id, schedule_mapping=False, people=False
+        db,
+        run.tenant_id,
+        run.container_id,
+        schedule_mapping=False,
+        people=False,
+        # HRP-1416: a visitor cannot pick an AI role - the check estimates
+        # what AI could take, so the hours follow the mode alone.
+        hours_need_role=False,
     )
     steps = {
         s.id: s
@@ -660,7 +667,6 @@ async def _mail(
 
     template = await get_template_for_locale(db, code, address.locale)
     if template is None:
-        logger.error("public check: email template %r is missing", code)
         return
     origin = settings.public_check_origin
     subject, body = render_db_template(
@@ -944,12 +950,17 @@ def deciding_codes(
 
 
 def _step(row: dict[str, Any], step: WorkStep, catalog) -> ResultStep:
+    from app.modules.work import coverage
+
     return ResultStep(
         position=row["position"],
-        title=step.title,
-        description=step.description,
-        phase=step.phase,
-        subject_area=step.subject_area,
+        # HRP-1395: what a coverage row repeats of the step as stored
+        # (``coverage.ROW_STEP_FIELDS``), where the result declares it.
+        **{
+            name: value
+            for name, value in coverage.step_fields(step).items()
+            if name in ResultStep.model_fields
+        },
         codes=row["codes"],
         hours_per_run=float(step.hours_per_run) if step.hours_per_run else None,
         runs_per_year=step.runs_per_year,

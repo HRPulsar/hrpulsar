@@ -7,11 +7,13 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { hasUnsavedChanges } from "@/hooks/use-unsaved-changes-guard";
+import { ApiError } from "@/lib/api";
 import type { TenantInfo, User } from "@/lib/types";
 import {
   fetchCurrentUser,
@@ -30,7 +32,8 @@ interface AuthContextValue {
   user: User | null;
   tenants: TenantInfo[];
   loading: boolean;
-  refresh: () => Promise<void>;
+  /** Reads the account again; false when it could not be read. */
+  refresh: () => Promise<boolean>;
   switchTenant: (tenantId: string) => Promise<void>;
   signOut: () => void;
 }
@@ -39,7 +42,7 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   tenants: [],
   loading: true,
-  refresh: async () => {},
+  refresh: async () => false,
   switchTenant: async () => {},
   signOut: () => {},
 });
@@ -48,27 +51,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [tenants, setTenants] = useState<TenantInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  // Whether `user` is set, for `refresh`: it must not change with the user.
+  const signedIn = useRef(false);
   const router = useRouter();
   const t = useTranslations("common");
   const locale = useLocale();
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated()) {
+      signedIn.current = false;
       setUser(null);
       setTenants([]);
       setLoading(false);
       document.cookie =
         "has_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
       router.replace("/login");
-      return;
+      return false;
     }
     try {
       const [u, tenantList] = await Promise.all([
         fetchCurrentUser(),
         fetchUserTenants(),
       ]);
+      signedIn.current = true;
       setUser(u);
       setTenants(tenantList);
+      return true;
     } catch (err) {
       // Don't clear auth state on aborted fetches — when a client-side
       // navigation (router.push) tears down the current page mid-fetch,
@@ -79,12 +87,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const isAbort =
         (err instanceof DOMException && err.name === "AbortError") ||
         (err instanceof TypeError && /fetch/i.test(err.message));
-      if (isAbort) return;
+      if (isAbort) return false;
+      // HRP-1363: a page that asks again (Coverage, the profile) keeps what is
+      // typed in it when the server fails: only a 401 ends a loaded session.
+      const expired = err instanceof ApiError && err.status === 401;
+      if (signedIn.current && !expired) return false;
+      signedIn.current = false;
       setUser(null);
       setTenants([]);
       document.cookie =
         "has_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
       router.replace("/login");
+      return false;
     } finally {
       setLoading(false);
     }

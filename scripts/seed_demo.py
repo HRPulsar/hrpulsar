@@ -39,6 +39,7 @@ from app.core.seed import (  # noqa: E402
 )
 from app.database import async_session  # noqa: E402
 from app.modules.auth.models import User, user_roles  # noqa: E402
+from app.modules.auth.roles import ensure_baseline_employee_role  # noqa: E402
 from app.modules.company.models import Tenant  # noqa: E402
 from app.modules.storage.models import (
     File,  # noqa: E402, F401 — register FK target for Tenant.logo_file_id
@@ -104,13 +105,14 @@ async def seed(reset: bool = False):
         db.add(admin_user)
         await db.flush()
 
-        # Assign admin role
+        # The admin role, and the baseline employee role every user holds
         ref_data = await fetch_ref_data(db)
         await db.execute(
             user_roles.insert().values(
                 user_id=admin_user.id, role_id=ref_data["role_map"]["admin"].id
             )
         )
+        await ensure_baseline_employee_role(db, admin_user.id)
 
         # Populate tenant with full demo data
         print("Populating tenant data...")

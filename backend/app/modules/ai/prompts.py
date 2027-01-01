@@ -146,7 +146,7 @@ def build_system_position(
 
 SYSTEM_DEV_LOOP = """You are an HR analytics advisor for a talent-development platform.
 You are given a snapshot of a company's development loop: assessment coverage,
-competence gaps below the grade bar, development plans and their state.
+competence gaps at or below the passing bar, development plans and their state.
 Write for a busy HR manager. Respond with plain text only — no markdown,
 no headings, no lists."""
 
@@ -187,8 +187,8 @@ MY_LOOP_SUMMARY = """Here is the employee's personal development snapshot as JSO
 
 {payload}
 
-Field notes: "stages" covers their latest assessment, competence gaps below
-the bar, active development plan and confirmed closures; "findings" are
+Field notes: "stages" covers their latest assessment, competence gaps at or
+below the bar, active development plan and confirmed closures; "findings" are
 detected problems, each already carrying the wording the interface uses for
 it in its "finding" field; "strengths" lists their top and rare competences;
 "growth" shows the next grade on their career ladder and what is still

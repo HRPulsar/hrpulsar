@@ -8,16 +8,18 @@
 // bot off; "I have a bot for this" puts the bot it names on the step.
 
 import { NextIntlClientProvider } from "next-intl";
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
-import type { CoverageBot, CoverageStep, RegisteredAgent } from "@/lib/api/work";
+import { makeAgent, makeStep } from "./coverage-step-factory";
+import type { CoverageBot, CoverageStep, RegisteredAgent, WorkStep } from "@/lib/api/work";
 
 const listAgents = vi.fn();
 const listPacks = vi.fn();
 const listSteps = vi.fn();
+const getCoverage = vi.fn();
 const registerAgent = vi.fn();
 const updateStep = vi.fn();
 const toastSuccess = vi.fn();
@@ -29,16 +31,24 @@ let stepEditCost: number | null = null;
 vi.setConfig({ testTimeout: 15_000 });
 vi.mock("@/lib/api/work", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/work")>()),
-  workApi: { listAgents, listPacks, listSteps, registerAgent, updateStep },
+  workApi: { getCoverage, listAgents, listPacks, listSteps, registerAgent, updateStep },
 }));
 vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "c-1" }) }));
-vi.mock("@/hooks/use-cost-confirmation", () => ({ useCostConfirmation: () => ({ cost: stepEditCost }) }));
+// The edit's price, and twice as much for registering a bot (credits.yaml).
+vi.mock("@/hooks/use-cost-confirmation", () => ({
+  useCostConfirmation: (action: string) => ({
+    cost: stepEditCost && (action === "ai_agent.create" ? stepEditCost * 2 : stepEditCost),
+  }),
+}));
+let sections: Record<string, string> = {};
+vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: { roles: ["employee"], sections } }) }));
 vi.mock("@/components/subject-area-select", () => ({ SubjectAreaSelect: () => null }));
 
 const { RegisterAgentInline } = await import("@/components/coverage/register-agent-inline");
 const { StepPanel } = await import("@/components/coverage/step-panel");
 const { AgentGuide } = await import("@/components/coverage/agent-guide");
+const { InProcess } = await import("./coverage-process-harness");
 
 const DRAFTING = "p-drafting";
 const EXTRACTION = enMessages.reference.agentPack.extraction.label;
@@ -49,39 +59,20 @@ const BOTS: CoverageBot[] = [
 ];
 
 function step(over: Partial<CoverageStep> = {}): CoverageStep {
-  return {
-    step_id: "s1",
-    position: 1,
+  return makeStep({
     title: "Draft the reply",
-    state: "accepted",
     codes: ["P1", "P5"],
     required_codes: ["P1", "P5"],
-    in_scope: true,
-    mode: "draft_then_review",
-    quality: "strong",
-    verdict: "agent",
-    agent: { pack_id: DRAFTING, pack_code: "drafting", agent_id: "a-claude", agent_name: "Claude", agent_manual: true },
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
-    hours_per_year: null,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
+    agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting", agent_id: "a-claude", agent_name: "Claude", agent_manual: true }),
     review_human_share: 50,
-    todo: null,
-    ...over,
-  };
+  }, over);
 }
 
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  for (const fn of [listAgents, listPacks, listSteps, registerAgent, updateStep, toastSuccess, toastError])
+  for (const fn of [getCoverage, listAgents, listPacks, listSteps, registerAgent, updateStep, toastSuccess, toastError])
     fn.mockReset();
   // The AI roles the company sees, active ones only (`GET /ai-workforce/packs`).
   listPacks.mockResolvedValue([{ id: DRAFTING }, { id: "p-extraction" }]);
@@ -116,34 +107,37 @@ async function click(el: HTMLElement | null) {
 }
 
 describe("the step's bot in the panel", () => {
-  const onOverride = vi.fn();
-  beforeEach(() => onOverride.mockReset());
+  beforeEach(() => {
+    updateStep.mockResolvedValue({ id: "s1" });
+  });
 
   const renderPanel = (
     row: CoverageStep,
     { canEdit = true, canRegisterAgent, bots = BOTS }: { canEdit?: boolean; canRegisterAgent?: boolean; bots?: CoverageBot[] } = {},
   ) =>
     render(
-      <StepPanel
-        row={row}
-        ctx={{ botsRequired: true }}
+      <InProcess
         canEdit={canEdit}
         canOpenHireNeed={false}
         canRegisterAgent={canRegisterAgent ?? canEdit}
-        capabilityLabel={(code) => code}
-        packs={null}
-        bots={bots}
-        onLoadPacks={() => {}}
-        onClose={() => {}}
-        onSkill={() => {}}
-        onHire={() => {}}
-        onAssign={() => {}}
-        onGrounds={() => {}}
-        onEditHours={() => {}}
-        onOverride={onOverride}
-        onSaved={() => {}}
-        onChanged={() => {}}
-      />,
+        rows={row}
+      >
+        <StepPanel
+          row={row}
+          capabilityLabel={(code) => code}
+          packs={null}
+          bots={bots}
+          steps={[row]}
+          stored={[]}
+          onLoadPacks={() => {}}
+          onClose={() => {}}
+          onSkill={() => {}}
+          onHire={() => {}}
+          onAssign={() => {}}
+          onGrounds={() => {}}
+          onEditHours={() => {}}
+        />
+      </InProcess>,
     );
   const options = () =>
     [...document.querySelectorAll<HTMLElement>('[data-testid^="coverage-btn-change-bot-s1-option-"]')].map((el) => [
@@ -164,7 +158,7 @@ describe("the step's bot in the panel", () => {
       ["add", enMessages.coverage.botAddAnother],
     ]);
     await click(byId("coverage-btn-change-bot-s1-option-a-deepseek"));
-    expect(onOverride).toHaveBeenLastCalledWith({ manual_agent_id: "a-deepseek" });
+    expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: "a-deepseek" });
   });
 
   it("takes the bot off the step, the role's only one too", async () => {
@@ -175,56 +169,37 @@ describe("the step's bot in the panel", () => {
     const reset = byId("coverage-btn-change-bot-s1-reset")!;
     expect(reset.textContent).toBe(enMessages.coverage.botTakeOff);
     await click(reset);
-    expect(onOverride).toHaveBeenLastCalledWith({ manual_agent_id: null });
+    expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: null });
   });
 
-  const NO_BOT = { pack_id: DRAFTING, pack_code: "drafting", agent_id: null, agent_name: null };
+  const NO_BOT = makeAgent({ pack_id: DRAFTING, pack_code: "drafting" });
   // Ids of the process's bots, as the backend sends them.
-  const FITTING = ["a-claude", "a-parser"];
+  const FITTING = ["a-claude", "a-deepseek"];
 
-  it("offers the bots that fit, with the role of one of another role, and puts the picked one on the step", async () => {
-    updateStep.mockResolvedValue({ id: "s1" });
-    const offered = step({ agent: NO_BOT, fitting_bot_ids: FITTING });
+  it("offers the bots of the step's role and puts the picked one on the step, with nothing to ask", async () => {
+    const offered = step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING });
     await renderPanel(offered);
 
     expect(byId("coverage-step-bot-s1")).toBeNull();
     expect(
       [...byId("coverage-fitting-bots-s1")!.querySelectorAll("li")].map((li) => li.textContent),
-    ).toEqual([
-      `Fits: Claude${enMessages.coverage.botPut}`,
-      `Fits: Parser · ${EXTRACTION}${enMessages.coverage.botPut}`,
-    ]);
+    ).toEqual([`Fits: Claude${enMessages.coverage.botPut}`, `Fits: DeepSeek${enMessages.coverage.botPut}`]);
     await click(byId("coverage-btn-put-bot-s1-a-claude"));
     expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: "a-claude" });
-    expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
-    // A bot of another role comes with its role: a bot stands by the step's
-    // role. HRP-1331: it asks first, though no instruction is ready - and
-    // then says nothing about instructions.
-    await renderPanel({ ...offered });
-    await click(byId("coverage-btn-put-bot-s1-a-parser"));
-    expect(updateStep).toHaveBeenCalledTimes(1);
-    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
-    expect(dialog.textContent).toContain(`Change the AI role to ${EXTRACTION}?`);
-    expect(dialog.textContent).toContain(
-      `Parser is a bot of the ${EXTRACTION} role. The AI role changes to ${EXTRACTION} on this step.`,
-    );
-    expect(dialog.textContent).not.toContain("will have to be created again");
-    await click(byId("coverage-btn-put-bot-s1-confirm"));
-    expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: "a-parser", manual_pack_id: "p-extraction" });
-    expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("sends one PATCH for two clicks on Put, until the step is read again", async () => {
     let land!: (step: { id: string }) => void;
     updateStep.mockImplementation(() => new Promise((resolve) => (land = resolve)));
-    const offered = step({ agent: NO_BOT, fitting_bot_ids: FITTING });
+    const offered = step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING });
     await renderPanel(offered);
     const put = () => byId("coverage-btn-put-bot-s1-a-claude") as HTMLButtonElement;
 
     await click(put());
     expect(put().disabled).toBe(true);
     await click(put());
-    await click(byId("coverage-btn-put-bot-s1-a-parser"));
+    await click(byId("coverage-btn-put-bot-s1-a-deepseek"));
     expect(updateStep).toHaveBeenCalledTimes(1);
     // Saved, the coverage not read yet: the row still offers the bot.
     await act(async () => land({ id: "s1" }));
@@ -239,7 +214,7 @@ describe("the step's bot in the panel", () => {
   it("keeps Put off while the PATCH is out, though the coverage is read again", async () => {
     let land!: (step: { id: string }) => void;
     updateStep.mockImplementation(() => new Promise((resolve) => (land = resolve)));
-    const offered = step({ agent: NO_BOT, fitting_bot_ids: FITTING });
+    const offered = step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING });
     await renderPanel(offered);
     const put = () => byId("coverage-btn-put-bot-s1-a-claude") as HTMLButtonElement;
 
@@ -254,37 +229,16 @@ describe("the step's bot in the panel", () => {
 
   it("lets Put be pressed again when the PATCH fails", async () => {
     updateStep.mockRejectedValue(new Error("Payment required"));
-    await renderPanel(step({ agent: NO_BOT, fitting_bot_ids: FITTING }));
+    await renderPanel(step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING }));
 
     await click(byId("coverage-btn-put-bot-s1-a-claude"));
     expect(toastError).toHaveBeenCalledWith("Payment required");
     expect((byId("coverage-btn-put-bot-s1-a-claude") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("asks before a bot of another role takes a step whose instruction is ready", async () => {
-    updateStep.mockResolvedValue({ id: "s1" });
-    const ready = step({ agent: NO_BOT, fitting_bot_ids: FITTING, skill_status: "ready" });
-    await renderPanel(ready);
-
-    // A bot of the step's own role changes nothing about the instruction.
-    await click(byId("coverage-btn-put-bot-s1-a-claude"));
-    expect(updateStep).toHaveBeenCalledTimes(1);
-    await renderPanel({ ...ready });
-
-    await click(byId("coverage-btn-put-bot-s1-a-parser"));
-    expect(updateStep).toHaveBeenCalledTimes(1);
-    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
-    expect(dialog.textContent).toContain(`Change the AI role to ${EXTRACTION}?`);
-    expect(dialog.textContent).toContain(`Parser is a bot of the ${EXTRACTION} role.`);
-    expect(dialog.textContent).toContain("will have to be created again");
-    await click(byId("coverage-btn-put-bot-s1-confirm"));
-    expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: "a-parser", manual_pack_id: "p-extraction" });
-    expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
-  });
-
   it("offers a fitting bot where no AI role takes the step yet", async () => {
     updateStep.mockResolvedValue({ id: "s1" });
-    await renderPanel(step({ verdict: "gap", agent: null, fitting_bot_ids: ["a-parser"] }));
+    await renderPanel(step({ verdict: "gap", ai_step: false, hours_lane: "people", agent: null, fitting_bot_ids: ["a-parser"] }));
 
     expect(byId("coverage-fitting-bots-s1")!.textContent).toContain(`Fits: Parser · ${EXTRACTION}`);
     await click(byId("coverage-btn-put-bot-s1-a-parser"));
@@ -295,19 +249,22 @@ describe("the step's bot in the panel", () => {
     // The flag stays from before; the step reads as an AI step - the bot
     // put on it would be refused with the flag on.
     updateStep.mockResolvedValue({ id: "s1" });
-    await renderPanel(step({ verdict: "gap", agent: null, by_code: true, fitting_bot_ids: ["a-parser"] }));
+    await renderPanel(
+      step({ verdict: "gap", ai_step: false, hours_lane: "people", agent: null, by_code: true, code_name: "Python", fitting_bot_ids: ["a-parser"] }),
+    );
     await click(byId("coverage-btn-put-bot-s1-a-parser"));
     expect(updateStep).toHaveBeenLastCalledWith("s1", {
       manual_agent_id: "a-parser",
       manual_pack_id: "p-extraction",
       by_code: false,
+      code_name: null,
     });
   });
 
   it("keeps Put off after it landed until the step is read again, a poll in between too", async () => {
     let land: (step: { id: string }) => void = () => {};
     updateStep.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
-    const offered = step({ agent: NO_BOT, fitting_bot_ids: FITTING });
+    const offered = step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING });
     await renderPanel(offered);
     const putBtn = () => byId("coverage-btn-put-bot-s1-a-claude") as HTMLButtonElement;
     await click(putBtn());
@@ -323,53 +280,52 @@ describe("the step's bot in the panel", () => {
   });
 
   it("shows a reader the bots that fit without the action", async () => {
-    await renderPanel(step({ agent: NO_BOT, fitting_bot_ids: FITTING }), { canEdit: false });
+    await renderPanel(step({ agent: NO_BOT, open_items: ["bots"], fitting_bot_ids: FITTING }), { canEdit: false });
 
-    expect(byId("coverage-fitting-bots-s1")!.textContent).toBe(`Fits: ClaudeFits: Parser · ${EXTRACTION}`);
+    expect(byId("coverage-fitting-bots-s1")!.textContent).toBe("Fits: ClaudeFits: DeepSeek");
     expect(byId("coverage-btn-put-bot-s1-a-claude")).toBeNull();
   });
 
   it("calls a step whose bot is code Code's, not AI's (HRP-1324)", async () => {
-    const code = {
+    const code = makeAgent({
       pack_id: DRAFTING,
       pack_code: "drafting",
       agent_id: "a-claude",
       agent_name: "parser.py",
       agent_manual: true,
       agent_category: "code" as const,
-    };
+    });
     const labels = () => [byId("coverage-verdict-s1")!.textContent, byId("coverage-plain-s1")!.textContent];
 
     // The backend's word (`code_does`) - its code bot here.
     await renderPanel(step({ agent: code, code_does: true }));
     expect(labels()).toEqual([enMessages.coverage.laneReviewCode, enMessages.coverage.plainReviewCode]);
-    await renderPanel(step({ mode: "automatable", agent: code, code_does: true }));
+    await renderPanel(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, agent: code, code_does: true }));
     expect(labels()).toEqual([enMessages.coverage.laneAiCode, enMessages.coverage.plainAiCode]);
     // Nor in "Why this split", nor on the hand override's button.
     expect(byId("coverage-quality-s1")).toBeNull();
     expect(byId("coverage-btn-change-mode-s1")!.textContent).toBe(enMessages.coverage.laneAiCode);
 
     // A model's step, and a step with no bot, read as before - AI's light included.
-    await renderPanel(step({ mode: "automatable", agent: { ...code, agent_category: "chat" } }));
-    expect(labels()).toEqual([
-      enMessages.coverage.laneAi,
-      `${enMessages.coverage.plainAi} ${enMessages.coverage.qualityStrong}`,
-    ]);
+    await renderPanel(
+      step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, agent: { ...code, agent_category: "chat" } }),
+    );
+    expect(labels()).toEqual([enMessages.coverage.laneAi, enMessages.coverage.plainAi]);
     expect(byId("coverage-quality-s1")!.textContent).toBe(enMessages.coverage.qualityStrong);
     expect(byId("coverage-btn-change-mode-s1")!.textContent).toBe(enMessages.coverage.laneAi);
-    await renderPanel(step({ mode: "automatable", agent: NO_BOT }));
+    await renderPanel(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, agent: NO_BOT, open_items: ["bots"] }));
     expect(labels()[0]).toBe(enMessages.coverage.laneAi);
   });
 
   describe("a step code does (HRP-1324, QA 21.12)", () => {
-    const CODE_BOT = {
+    const CODE_BOT = makeAgent({
       pack_id: DRAFTING,
       pack_code: "drafting",
       agent_id: "a-sync",
       agent_name: "sync.py",
       agent_manual: true,
       agent_category: "code" as const,
-    };
+    });
     const codeStep = (over: Partial<CoverageStep> = {}) =>
       step({
         agent: CODE_BOT,
@@ -427,59 +383,51 @@ describe("the step's bot in the panel", () => {
     it("makes it a clean AI step again on Not done by code - the name and the code bot off", async () => {
       await renderPanel(codeStep({ code_name: "Python" }));
       await click(byId("coverage-btn-not-code-s1"));
-      expect(onOverride).toHaveBeenLastCalledWith({ by_code: false, code_name: null, manual_agent_id: null });
+      expect(updateStep).toHaveBeenLastCalledWith("s1", { by_code: false, code_name: null, manual_agent_id: null });
 
       // No bot stands: one left on the step by an old role goes too.
       await renderPanel(codeStep({ agent: NO_CODE_BOT, by_code: true }));
       await click(byId("coverage-btn-not-code-s1"));
-      expect(onOverride).toHaveBeenLastCalledWith({ by_code: false, code_name: null, manual_agent_id: null });
+      expect(updateStep).toHaveBeenLastCalledWith("s1", { by_code: false, code_name: null, manual_agent_id: null });
 
       // An AI bot standing there (from before the rule) stays.
       await renderPanel(codeStep({ agent: { ...CODE_BOT, agent_name: "Claude", agent_category: "chat" }, by_code: true }));
       await click(byId("coverage-btn-not-code-s1"));
-      expect(onOverride).toHaveBeenLastCalledWith({ by_code: false, code_name: null });
+      expect(updateStep).toHaveBeenLastCalledWith("s1", { by_code: false, code_name: null });
 
       await renderPanel(codeStep(), { canEdit: false });
       expect(byId("coverage-btn-not-code-s1")).toBeNull();
     });
 
     it("sends one change at a time: Not done by code and the role menu stay off while it is out", async () => {
-      let land: (landed: boolean) => void = () => {};
-      // Once: the suite's `beforeEach` hands `onOverride` back as a teardown.
-      onOverride.mockImplementationOnce(() => new Promise<boolean>((resolve) => (land = resolve)));
+      let land: (saved: { id: string }) => void = () => {};
+      updateStep.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
       const row = codeStep();
       await renderPanel(row);
       const notCode = () => byId("coverage-btn-not-code-s1") as HTMLButtonElement;
       await click(notCode());
       await act(async () => notCode().click());
-      expect(onOverride).toHaveBeenCalledTimes(1);
+      expect(updateStep).toHaveBeenCalledTimes(1);
       expect(notCode().disabled).toBe(true);
       expect(byId("coverage-btn-change-pack-s1")!.hasAttribute("disabled") || byId("coverage-btn-change-pack-s1")!.getAttribute("aria-disabled") === "true").toBe(true);
       // A poll in between brings the row from before the save; landed, the
       // buttons stay off until the row of the save comes.
       await renderPanel({ ...row });
-      await act(async () => land(true));
+      await act(async () => land({ id: "s1" }));
       expect(notCode().disabled).toBe(true);
       await renderPanel({ ...row });
       expect(notCode().disabled).toBe(false);
     });
 
     it("lets Not done by code be pressed again when the change did not land", async () => {
-      onOverride.mockResolvedValueOnce(false);
+      updateStep.mockRejectedValueOnce(new Error("offline"));
       await renderPanel(codeStep());
       const notCode = () => byId("coverage-btn-not-code-s1") as HTMLButtonElement;
       await click(notCode());
+      expect(toastError).toHaveBeenCalledExactlyOnceWith("offline");
       expect(notCode().disabled).toBe(false);
-      // A host that rejects, or throws at once, counts as not landed too.
-      onOverride.mockRejectedValueOnce(new Error("offline"));
       await click(notCode());
-      expect(notCode().disabled).toBe(false);
-      onOverride.mockImplementationOnce(() => {
-        throw new Error("sync");
-      });
-      await click(notCode());
-      expect(notCode().disabled).toBe(false);
-      expect(onOverride).toHaveBeenCalledTimes(3);
+      expect(updateStep).toHaveBeenCalledTimes(2);
     });
 
     it("saves the name typed, a cleared one as none, and nothing unchanged", async () => {
@@ -539,15 +487,41 @@ describe("the step's bot in the panel", () => {
     expect(byId("coverage-skill-status-s1")!.textContent).toBe(enMessages.coverage.botInstructionOptional);
     expect((byId("coverage-btn-get-skill-s1") as HTMLButtonElement).disabled).toBe(false);
 
-    await renderPanel(step({ needs_instruction: true }));
+    await renderPanel(step({ needs_instruction: true, open_items: ["instructions"] }));
     expect(byId("coverage-skill-status-s1")!.textContent).toBe(enMessages.coverage.botInstructionHint);
     // No bot on the step: nothing reports, the usual hint.
-    await renderPanel(step({ agent: NO_BOT, needs_instruction: true }));
+    await renderPanel(step({ agent: NO_BOT, needs_instruction: true, open_items: ["bots", "instructions"] }));
     expect(byId("coverage-skill-status-s1")!.textContent).toBe(enMessages.coverage.botInstructionHint);
   });
 
+  describe("the instruction's skill in the library (HRP-1363)", () => {
+    const LINK = "coverage-link-bot-skill-s1";
+    beforeEach(() => {
+      sections = { "bot-skills": "view" };
+    });
+
+    it.each(["ready", "generating", "failed", "none"] as const)("is linked while the instruction is %s", async (status) => {
+      await renderPanel(step({ skill_status: status, bot_skill_id: "sk-1" }));
+      expect(byId(LINK)!.getAttribute("href")).toBe("/bot-skills/sk-1");
+      expect(byId(LINK)!.textContent).toBe(enMessages.coverage.openInBotSkills);
+    });
+
+    it("has no link where the step has none or the reader may not open it", async () => {
+      await renderPanel(step({ skill_status: "ready", bot_skill_id: null }));
+      expect(byId("coverage-btn-get-skill-s1")!.textContent).toBe(enMessages.coverage.openInstruction);
+      expect(byId(LINK)).toBeNull();
+    });
+
+    it("has no link while Bot skills is closed to the reader: it would end on the dashboard", async () => {
+      sections = { coverage: "view" };
+      await renderPanel(step({ skill_status: "ready", bot_skill_id: "sk-1" }));
+      expect(byId("coverage-btn-get-skill-s1")).not.toBeNull();
+      expect(byId(LINK)).toBeNull();
+    });
+  });
+
   it("offers nothing where no bot fits", async () => {
-    await renderPanel(step({ agent: NO_BOT }));
+    await renderPanel(step({ agent: NO_BOT, open_items: ["bots"] }));
     expect(byId("coverage-fitting-bots-s1")).toBeNull();
   });
 
@@ -559,7 +533,7 @@ describe("the step's bot in the panel", () => {
 
     await click(byId("coverage-btn-change-bot-s1"));
     await click(byId("coverage-btn-change-bot-s1-option-add"));
-    expect(onOverride).not.toHaveBeenCalled();
+    expect(updateStep).not.toHaveBeenCalled();
     const input = byId("coverage-btn-add-bot-s1-input") as HTMLInputElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Mistral");
@@ -604,7 +578,9 @@ describe("the step's bot in the panel", () => {
   it("puts a bot of the step's role on the step from \"I have a bot for this\"", async () => {
     listAgents.mockResolvedValue({ items: [agent("a-deepseek", "DeepSeek", DRAFTING)], total: 1 });
     updateStep.mockResolvedValue({ id: "s1" });
-    await renderPanel(step({ agent: { pack_id: DRAFTING, pack_code: "drafting", agent_id: null, agent_name: null } }));
+    await renderPanel(
+      step({ agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting" }), open_items: ["bots"] }),
+    );
 
     expect(byId("coverage-btn-change-bot-s1")).toBeNull();
     await click(byId("coverage-btn-use-agent-s1"));
@@ -614,17 +590,19 @@ describe("the step's bot in the panel", () => {
 });
 
 function agent(id: string, name: string, packId: string, codes = ["P1", "P5"]): RegisteredAgent {
-  return { id, name, pack_id: packId, primitive_overrides: [], effective_primitive_codes: codes };
+  return { id, name, pack_id: packId, primitive_overrides: [], effective_primitive_codes: codes, pack_code: null };
 }
 
 describe("\"I have a bot for this\" on a step", () => {
   const onRegistered = vi.fn();
+  const stepsSaved = vi.fn();
   // DeepSeek lost P5 by hand: it does not cover the step, yet it is the role's.
   const DEEPSEEK = { ...agent("a-deepseek", "DeepSeek", DRAFTING, ["P1"]), primitive_overrides: [{ code: "P5", mode: "remove" as const }] };
   const PARSER = { ...agent("a-parser", "Parser", "p-extraction", ["P1", "P3"]), pack_code: "extraction" };
 
   beforeEach(() => {
     onRegistered.mockReset();
+    stepsSaved.mockReset();
     listAgents.mockResolvedValue({ items: [DEEPSEEK, PARSER], total: 2 });
     registerAgent.mockResolvedValue({ id: "a-new" });
     updateStep.mockResolvedValue({ id: "s1" });
@@ -632,11 +610,23 @@ describe("\"I have a bot for this\" on a step", () => {
 
   async function open(
     stepIds: string[],
-    extra: { readyStepIds?: string[]; containerId?: string; packManual?: boolean } = {},
+    { rereads = true, ...extra }: { readyStepIds?: string[]; containerId?: string; packManual?: boolean; rereads?: boolean } = {},
   ) {
-    await render(
-      <RegisterAgentInline packId={DRAFTING} stepIds={stepIds} testId="use" onRegistered={onRegistered} {...extra} />,
-    );
+    // The page: what was saved has its rows read again.
+    function Host() {
+      const [rows, setRows] = useState<unknown>();
+      const saved = (steps: WorkStep[]) => {
+        stepsSaved(steps);
+        if (!rereads) return;
+        setRows(steps);
+      };
+      return (
+        <InProcess canEdit canRegisterAgent stepsSaved={saved} rows={rows}>
+          <RegisterAgentInline packId={DRAFTING} stepIds={stepIds} testId="use" onRegistered={onRegistered} {...extra} />
+        </InProcess>
+      );
+    }
+    await render(<Host />);
     await click(byId("use"));
   }
   /** The steps as `listSteps` answers: the id and the bot on it. */
@@ -658,7 +648,8 @@ describe("\"I have a bot for this\" on a step", () => {
 
     expect(updateStep).toHaveBeenCalledWith("s1", { manual_agent_id: "a-deepseek" });
     expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.botLinked);
-    expect(onRegistered).toHaveBeenCalled();
+    expect(stepsSaved).toHaveBeenCalledExactlyOnceWith([{ id: "s1" }]);
+    expect(onRegistered).not.toHaveBeenCalled();
   });
 
   it("does the same for the role's bot typed by name", async () => {
@@ -805,10 +796,23 @@ describe("\"I have a bot for this\" on a step", () => {
     expect(updateStep).toHaveBeenCalledTimes(2);
     expect(updateStep).toHaveBeenLastCalledWith("s1", { manual_agent_id: "a-new" });
     expect(byId("use-dialog")).toBeNull();
+    // The step saved this time: the page hears of it once, from the save.
+    expect(stepsSaved).toHaveBeenCalledExactlyOnceWith([{ id: "s1" }]);
+    expect(onRegistered).toHaveBeenCalledTimes(1);
   });
 
   describe("for several steps (the AI roles guide)", () => {
     const THREE = ["s1", "s2", "s3"];
+    /** The page's rows read at the press: the role's steps, no bot but these. */
+    const standing = (bots: Record<string, string> = {}) =>
+      getCoverage.mockResolvedValue({
+        steps: THREE.map((id) =>
+          step({ step_id: id, agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting", agent_id: bots[id] ?? null }) }),
+        ),
+      });
+    beforeEach(() => {
+      standing();
+    });
 
     it("says how many steps get the bot before it starts, and the price where steps are billed", async () => {
       await open(THREE, { containerId: "c-1" });
@@ -818,7 +822,7 @@ describe("\"I have a bot for this\" on a step", () => {
 
       stepEditCost = 0.5;
       await open(THREE, { containerId: "c-1" });
-      expect(byId("use-series")!.textContent).toContain("It costs 1.5 credits.");
+      expect(byId("use-series")!.textContent).toContain("It costs 1.5 credits. Connecting a new bot costs 1 credit more.");
       // One step is the panel's own edit: nothing to announce.
       await open(["s1"]);
       expect(byId("use-series")).toBeNull();
@@ -853,22 +857,7 @@ describe("\"I have a bot for this\" on a step", () => {
       // The guide drew s2 with no bot; another editor put DeepSeek there
       // before the window opened.
       listSteps.mockResolvedValue(stored({ s1: null, s2: "a-deepseek", s3: null }));
-      await open(THREE, { containerId: "c-1" });
-      await type("Mistral");
-
-      expect(updateStep.mock.calls.map(([id]) => id)).toEqual(["s1", "s3"]);
-      expect(toastSuccess).toHaveBeenCalledWith(
-        "Bot put on 2 steps. Left alone: 1 step that got a bot in the meantime.",
-      );
-    });
-
-    it.each([
-      ["could not be read", () => listAgents.mockRejectedValue(new Error("403"))],
-      ["was cut at the page size", () => listAgents.mockResolvedValue({ items: [DEEPSEEK, PARSER], total: 300 })],
-    ])("leaves alone any bot on a step while the registry %s", async (_, registry) => {
-      registry();
-      // A bot nobody knows to be off: with the whole registry read, it would be replaced.
-      listSteps.mockResolvedValue(stored({ s1: null, s2: "a-unknown", s3: null }));
+      standing({ s2: "a-deepseek" });
       await open(THREE, { containerId: "c-1" });
       await type("Mistral");
 
@@ -901,11 +890,61 @@ describe("\"I have a bot for this\" on a step", () => {
       await type("Mistral");
       expect(updateStep).toHaveBeenCalledTimes(2);
 
+      standing({ s1: "a-new" });
       // Another bot after the stop: it goes on every step, the one this
       // window gave Mistral too - nothing another editor did.
       updateStep.mockResolvedValue({ id: "s" });
       await click(byId("use-agent-a-deepseek"));
       expect(updateStep.mock.calls.slice(2)).toEqual(THREE.map((id) => [id, { manual_agent_id: "a-deepseek" }]));
+      expect(toastSuccess).toHaveBeenCalledWith("Bot put on 3 steps.");
+    });
+
+    it("leaves the steps that a person or code took, or that changed their role, since the guide was drawn", async () => {
+      listSteps.mockResolvedValue(stored({ s1: null, s2: null, s3: null }));
+      const free = (id: string, over: Partial<CoverageStep>) =>
+        step({ step_id: id, agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting" }), ...over });
+      getCoverage.mockResolvedValue({
+        steps: [free("s1", { code_does: true, by_code: true }), free("s2", {}), free("s3", { verdict: "human", ai_step: false })],
+      });
+      await open(THREE, { containerId: "c-1" });
+      await click(byId("use-agent-a-deepseek"));
+
+      expect(updateStep.mock.calls.map(([id]) => id)).toEqual(["s2"]);
+      expect(toastSuccess).toHaveBeenCalledWith(
+        "Bot put on 1 step. Skipped: 2 steps that a person or code does now, or that changed their AI role.",
+      );
+    });
+
+    it("takes no bot while the steps of a series that stopped are not read again", async () => {
+      listSteps.mockResolvedValue(stored({ s1: null, s2: null, s3: null }));
+      updateStep.mockResolvedValueOnce({ id: "s1" }).mockRejectedValueOnce(new Error("Not enough credits."));
+      await open(THREE, { containerId: "c-1", rereads: false });
+      await click(byId("use-agent-a-deepseek"));
+      expect(byId("use-dialog")).not.toBeNull();
+      expect((byId("use-agent-a-deepseek") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("registers nothing when the steps could not be read again", async () => {
+      listSteps.mockResolvedValue(stored({ s1: null, s2: null, s3: null }));
+      getCoverage.mockRejectedValueOnce(new Error("Network error"));
+      await open(THREE, { containerId: "c-1" });
+      await type("Mistral");
+      expect(registerAgent).not.toHaveBeenCalled();
+      expect(updateStep).not.toHaveBeenCalled();
+      expect(toastError).toHaveBeenCalledExactlyOnceWith("Network error");
+      expect((byId("use-input") as HTMLInputElement).value).toBe("Mistral");
+    });
+
+    it("counts the steps a code bot has taken, pressed again after a stop", async () => {
+      listSteps.mockResolvedValue(stored({ s1: "a-deepseek", s2: null, s3: null }));
+      const free = (id: string, over: Partial<CoverageStep> = {}) =>
+        step({ step_id: id, agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting" }), ...over });
+      const taken = makeAgent({ pack_id: DRAFTING, pack_code: "drafting", agent_id: "a-deepseek", agent_category: "code" });
+      getCoverage.mockResolvedValue({ steps: [free("s1", { agent: taken, code_does: true }), free("s2"), free("s3")] });
+      await open(THREE, { containerId: "c-1" });
+      await click(byId("use-agent-a-deepseek"));
+
+      expect(updateStep.mock.calls.map(([id]) => id)).toEqual(["s2", "s3"]);
       expect(toastSuccess).toHaveBeenCalledWith("Bot put on 3 steps.");
     });
 
@@ -932,19 +971,24 @@ describe("\"I have a bot for this\" on a step", () => {
       // Registered, on one step of three - said, with the step's own reason.
       expect(updateStep).toHaveBeenCalledTimes(2);
       expect(toastError).toHaveBeenCalledWith(
-        "The bot is registered and is on 1 of 3 steps; it stopped there: Not enough credits. Pick the bot again to finish the rest.",
+        "The bot is on 1 of 3 steps; the rest are unchanged. Put it on again to finish them. Reason: Not enough credits.",
       );
       expect(toastSuccess).not.toHaveBeenCalled();
-      expect(onRegistered).toHaveBeenCalledTimes(1);
+      // The page takes the step that was saved, in one go with the bot.
+      expect(stepsSaved).toHaveBeenCalledExactlyOnceWith([{ id: "s1" }]);
+      expect(onRegistered).not.toHaveBeenCalled();
       expect(byId("use-dialog")).not.toBeNull();
       expect(byId("use-agent-a-new")!.textContent).toBe("Mistral");
 
       // Pressed again: the steps are read again, the one it is on is skipped.
       listSteps.mockResolvedValue(stored({ s1: "a-new", s2: null, s3: null }));
+      standing({ s1: "a-new" });
       await click(byId("use-agent-a-new"));
       expect(registerAgent).toHaveBeenCalledTimes(1);
       expect(updateStep.mock.calls.slice(2).map(([id]) => id)).toEqual(["s2", "s3"]);
       expect(toastSuccess).toHaveBeenCalledWith("Bot put on 3 steps.");
+      expect(stepsSaved).toHaveBeenCalledTimes(2);
+      expect(onRegistered).not.toHaveBeenCalled();
       expect(byId("use-dialog")).toBeNull();
     });
 
@@ -988,26 +1032,21 @@ describe("the AI roles guide", () => {
     step({
       step_id: id,
       position,
-      agent: { pack_id: DRAFTING, pack_code: "drafting", agent_id: `a-${name}`, agent_name: name, agent_manual: true },
+      agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting", agent_id: `a-${name}`, agent_name: name, agent_manual: true }),
     });
   const noBot = (id: string, position: number) =>
-    step({ step_id: id, position, agent: { pack_id: DRAFTING, pack_code: "drafting", agent_id: null, agent_name: null } });
+    step({ step_id: id, position, agent: makeAgent({ pack_id: DRAFTING, pack_code: "drafting" }) });
 
   const renderGuide = (steps: CoverageStep[]) =>
     render(
-      <AgentGuide
-        steps={steps}
-        canEdit
-        canRegisterAgent
-        packLabel={(code) => `pack:${code}`}
-        onSkill={() => {}}
-        onChanged={() => {}}
-      />,
+      <InProcess canEdit canRegisterAgent>
+        <AgentGuide steps={steps} packLabel={(code) => `pack:${code}`} onSkill={() => {}} />
+      </InProcess>,
     );
 
   it("leaves out a step code does - from the roles, their count and the instructions (HRP-1324)", async () => {
     const coded = { ...own("s2", 2, "sync.py"), code_does: true };
-    await renderGuide([own("s1", 1, "Claude"), coded, { ...own("s3", 3, "x"), agent: { pack_id: "p-coord", pack_code: "coordinator", agent_id: null, agent_name: null }, code_name: "Python", code_does: true }]);
+    await renderGuide([own("s1", 1, "Claude"), coded, { ...own("s3", 3, "x"), agent: makeAgent({ pack_id: "p-coord", pack_code: "coordinator" }), code_name: "Python", code_does: true }]);
 
     expect(byId("coverage-guide-title")!.textContent).toBe("AI roles in this process (1)");
     expect(byId("coverage-guide-group-drafting-skills")!.textContent).toBe("Instructions: 0 of 1");
@@ -1034,6 +1073,7 @@ describe("the AI roles guide", () => {
       { id: "s2", manual_agent_id: null },
       { id: "s3", manual_agent_id: null },
     ]);
+    getCoverage.mockResolvedValue({ steps: [own("s1", 1, "DeepSeek"), noBot("s2", 2), noBot("s3", 3)] });
     updateStep.mockResolvedValue({ id: "s2" });
     await renderGuide([own("s1", 1, "DeepSeek"), noBot("s2", 2), noBot("s3", 3)]);
     expect(byId("coverage-guide-group-drafting-agent")!.textContent).toBe(enMessages.coverage.rolesGuideNoBot);

@@ -817,3 +817,19 @@ async def test_the_columns_of_hrp927_exist(db):
     }
     # HRP-927 writes ``moved_*`` (test_public_check_move.py).
     assert {"email_id", "moved_at", "moved_tenant_id"} <= columns
+
+
+async def test_a_missing_letter_template_is_the_shared_error(
+    db, letters, caplog
+):
+    """HRP-1422: one error, from the notification service, and no letter."""
+    code = f"missing.{uuid.uuid4().hex[:8]}"
+    address = PublicCheckEmail(id=uuid.uuid4(), email=_address(), locale="de")
+    await service._mail(db, address, code, "/confirm/x")
+    (record,) = [r for r in caplog.records if code in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert record.name == "app.modules.notification.service"
+    assert record.getMessage() == (
+        f"notification template not found: {code} (locale de, tenant None)"
+    )
+    assert letters == []

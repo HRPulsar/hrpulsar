@@ -767,13 +767,11 @@ async def test_purge_s3_continues_after_middle_page_failure(
 
 
 def _patch_activity_factory_to_test_engine(monkeypatch) -> None:
-    """Re-point ``activity._session_factory`` at the test database.
+    """Give ``activity._session_factory`` an engine of the test's own.
 
-    HRP-276 / H1: the touch helper now writes through its own session
-    so the UPDATE survives a read-only request transaction. The own
-    session uses ``app.database.async_session`` by default, which is
-    bound to ``settings.database_url`` — the dev DB, not the test DB.
-    Tests must redirect it explicitly.
+    HRP-276 / H1: the touch helper writes through its own session so the
+    UPDATE survives a read-only request transaction. By default that is
+    ``app.database.async_session``, on the same test database.
     """
     from app.modules.demo import activity
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine

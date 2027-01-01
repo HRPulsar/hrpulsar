@@ -157,6 +157,16 @@ describe("sidebar role gating (HRP-622)", () => {
     expect(hrefs(), "the section's manager lost the entry").toContain("/coverage");
   });
 
+  // HRP-1361: the server opens it to the admin and to whoever sees a skill.
+  it("shows bot skills right under coverage when /auth/me opens the section", async () => {
+    await renderAs(["admin"], { ...OPEN_ALL, coverage: "manage", "bot-skills": "manage" });
+    expect(hrefs()[hrefs().indexOf("/coverage") + 1]).toBe("/bot-skills");
+    await renderAs(["employee"], { ...OPEN_ALL, "bot-skills": "" });
+    expect(hrefs(), "no visible skill, no entry").not.toContain("/bot-skills");
+    await renderAs(["employee"], { ...OPEN_ALL, "bot-skills": "view" });
+    expect(hrefs(), "a reader of one skill lost the entry").toContain("/bot-skills");
+  });
+
   it("shows everything to an admin", async () => {
     await renderAs(["admin"], { ...OPEN_ALL, coverage: "manage" });
     expect(hrefs()).toContain("/recruitment");
@@ -191,6 +201,17 @@ describe("section access (HRP-820)", () => {
     expect(hrefs()).toContain("/settings/billing");
     await renderAs(["employee"], OPEN_ALL);
     expect(hrefs()).not.toContain("/settings/billing");
+  });
+
+  it("shows the API keys to an admin only, right under AI settings (HRP-1364)", async () => {
+    await renderAs(["admin"], OPEN_ALL);
+    const shown = hrefs();
+    expect(shown[shown.indexOf("/settings/ai") + 1]).toBe("/settings/api-keys");
+    // The matrix opens everything it knows to these, and still not the keys.
+    for (const role of ["employee", "manager", "hr"]) {
+      await renderAs([role], OPEN_ALL);
+      expect(hrefs(), role).not.toContain("/settings/api-keys");
+    }
   });
 
   // HRP-822: analytics is translated, so its role flag

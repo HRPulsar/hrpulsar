@@ -60,7 +60,8 @@ export interface AssessmentDetailedResultsProps {
   /** HRP-185: true while a reviewer is actively editing Totals (the
    *  backend lock is on the assessment row). */
   calibrationInProgress: boolean;
-  /** Only managers / admins / platform admins can drive calibration. */
+  /** HRP-1226: the assessment's `can_manage` while it is still live - who
+   *  may calibrate. Without it the block only reads. */
   canManage: boolean;
   /** Notifies the parent so it can refresh after start / save / cancel. */
   onCalibrationChange: () => Promise<void> | void;
@@ -127,7 +128,8 @@ export function AssessmentDetailedResults({
     };
   }, [assessmentId, visible, calibrationInProgress, refreshKey, t]);
 
-  // Enter edit mode whenever the backend reports calibration_in_progress.
+  // Enter edit mode while the backend reports calibration_in_progress, for
+  // whoever may calibrate; anyone else reads the totals (HRP-1226).
   // Expand every competence so the reviewer can see every indicator at
   // once — the spec calls for the full survey while calibrating.
   //
@@ -136,7 +138,7 @@ export function AssessmentDetailedResults({
   // the empty "Total" placeholder. Existing calibrated overrides win
   // over the auto pick.
   useEffect(() => {
-    if (calibrationInProgress && state.data) {
+    if (canManage && calibrationInProgress && state.data) {
       setEditMode(true);
       setExpanded(new Set(state.data.competences.map((c) => c.competence_id)));
       const seeded: Record<string, string> = {};
@@ -153,7 +155,7 @@ export function AssessmentDetailedResults({
       setEditMode(false);
       setPendingTotals({});
     }
-  }, [calibrationInProgress, state.data]);
+  }, [canManage, calibrationInProgress, state.data]);
 
   const { loading, error, data } = state;
   const competences = useMemo(() => data?.competences ?? [], [data]);

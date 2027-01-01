@@ -142,7 +142,9 @@ async def _setup_in_review(
             ],
         ),
     )
-    detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, created["id"], visible_employee_ids=None
+    )
     self_p = next(p for p in detail["participants"] if p["role"] == "self")
     await seed_send_prereqs(db, tenant.id, created["id"])
     await service.change_status(db, tenant.id, created["id"], "sent")
@@ -232,7 +234,7 @@ async def test_save_calibration_uses_calibrated_total(
 
     # Detailed results carries the override + is_calibrated flag.
     details = await service.get_detailed_results(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     comp = details["competences"][0]
     q = comp["skill_levels"][0]["questions"][0]
@@ -250,7 +252,9 @@ async def test_detailed_results_exposes_overall_answer_option_id(
     badge shows (instead of an empty "Total" placeholder)."""
     ctx = await _setup_in_review(db, tenant, user, employee, scale_weight=2)
 
-    details = await service.get_detailed_results(db, tenant.id, ctx["assessment_id"])
+    details = await service.get_detailed_results(
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
+    )
     q = details["competences"][0]["skill_levels"][0]["questions"][0]
     assert q["overall_answer_option_id"] is not None
     expected_opt = _opt_by_weight(ctx["scale"], 2)
@@ -283,7 +287,9 @@ async def test_per_level_breakdown_reflects_calibrated_total(
         ],
     )
 
-    detail = await service.get_assessment_detail(db, tenant.id, ctx["assessment_id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
+    )
     result = next(
         r for r in detail["results"] if r["competence_id"] == ctx["competence_id"]
     )
@@ -395,7 +401,7 @@ async def test_calibration_flags_survive_the_response_model(
     ctx = await _setup_in_review(db, tenant, user, employee, scale_weight=2)
 
     detail = await service.get_assessment_detail(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     model = AssessmentDetail.model_validate(detail)
     assert model.has_calibrated_totals is False
@@ -404,7 +410,7 @@ async def test_calibration_flags_survive_the_response_model(
     # Calibration started, nothing saved yet -> "is calibrating" state.
     await service.start_calibration(db, tenant.id, ctx["assessment_id"])
     detail = await service.get_assessment_detail(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     model = AssessmentDetail.model_validate(detail)
     assert model.calibration_in_progress is True
@@ -423,7 +429,7 @@ async def test_calibration_flags_survive_the_response_model(
         ],
     )
     detail = await service.get_assessment_detail(
-        db, tenant.id, ctx["assessment_id"]
+        db, tenant.id, ctx["assessment_id"], visible_employee_ids=None
     )
     model = AssessmentDetail.model_validate(detail)
     assert model.calibration_in_progress is False

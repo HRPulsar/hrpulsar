@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -69,6 +76,20 @@ const PERSONAL_FIELDS: Array<{
   { key: "source", labelKey: "columnSource" },
   { key: "notes", labelKey: "candidateFieldNotes", type: "textarea" },
 ];
+
+// HRP-1381: whole years, 0 to 80, as the API accepts. A number input takes a
+// sign, an exponent and a separator from the keyboard whatever its min and
+// step; browser shortcuts (Ctrl and "-") pass.
+const YEARS_INPUT_PROPS: ComponentProps<typeof Input> = {
+  min: 0,
+  max: 80,
+  step: 1,
+  inputMode: "numeric",
+  onKeyDown: (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (["-", "+", "e", "E", ".", ","].includes(e.key)) e.preventDefault();
+  },
+};
 
 interface PersonalEditState {
   full_name: string;
@@ -581,8 +602,9 @@ function PersonalCard({ card, etag, onSaved }: PersonalCardProps) {
     }
     setBusy(true);
     try {
+      // Not parseInt: a pasted 1.5 is for the API to refuse, not to save as 1.
       const yoeNum = form.years_of_experience.trim()
-        ? Number.parseInt(form.years_of_experience, 10)
+        ? Number(form.years_of_experience)
         : null;
       const payload = {
         full_name: trimmedFullName,
@@ -674,6 +696,7 @@ function PersonalCard({ card, etag, onSaved }: PersonalCardProps) {
                 <Input
                   id={`personal-${key}`}
                   type={type ?? "text"}
+                  {...(type === "number" && YEARS_INPUT_PROPS)}
                   value={form[key]}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, [key]: e.target.value }))

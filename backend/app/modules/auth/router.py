@@ -14,7 +14,6 @@ from fastapi import (
     status,
 )
 from jwt import PyJWTError as JWTError
-from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -23,7 +22,7 @@ from app.core.client_ip import client_ip
 from app.core.dev_guard import dev_endpoints_enabled, require_dev_endpoint
 from app.core.errors import AppError
 from app.core.i18n import resolve_locale_from_request
-from app.core.rate_limit import make_limiter
+from app.core.rate_limit import make_limiter, user_rate_key
 from app.core.sections import matrix_levels
 from app.core.security import decode_token
 from app.core.upload_validation import assert_declared_size_within_limit
@@ -67,37 +66,10 @@ from app.modules.position.models import Position
 logger = logging.getLogger(__name__)
 
 
-def _invitation_rate_key(request: Request) -> str:
-    """Per-user rate-limit key (falls back to remote address for anonymous calls).
-
-    Result is memoized on `request.state` so we don't re-decode the JWT once
-    `get_current_user` has already done it on the same request.
-    """
-    cached = getattr(request.state, "rate_limit_key", None)
-    if cached is not None:
-        return cached
-    auth = request.headers.get("authorization") or request.headers.get("Authorization")
-    if auth and auth.lower().startswith("bearer "):
-        token = auth.split(" ", 1)[1].strip()
-        try:
-            payload = decode_token(token)
-            user_id = payload.get("sub")
-            if user_id:
-                key = f"user:{user_id}"
-                request.state.rate_limit_key = key
-                return key
-        except JWTError:
-            pass
-    # Trusted-proxy-aware source IP for anonymous callers (review P2-29).
-    fallback = client_ip(request) or get_remote_address(request)
-    request.state.rate_limit_key = fallback
-    return fallback
-
-
 # key_style="endpoint": slowapi's default ("url") buckets by the full path,
 # so per-invitation URLs (/invitations/{id}/resend) would each get their own
 # bucket and a user could multiply the resend budget by creating invitations.
-invitations_limiter = make_limiter(_invitation_rate_key)
+invitations_limiter = make_limiter(user_rate_key)
 
 
 def _auth_ip_key(request: Request) -> str:

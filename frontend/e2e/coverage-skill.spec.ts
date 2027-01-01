@@ -79,6 +79,8 @@ test.describe("Coverage — agent skill", () => {
       "data-status",
       "none",
     );
+    // HRP-1363: nothing written yet - nothing in the library to open.
+    await expect(page.getByTestId(`coverage-link-bot-skill-${agentStepId}`)).toHaveCount(0);
     // Blocked by judgement: People do it, no button - no AI role performs it.
     await expect(page.getByTestId(`coverage-match-row-${blockedStepId}`)).toHaveAttribute(
       "data-lane",
@@ -124,5 +126,10 @@ test.describe("Coverage — agent skill", () => {
     await page.getByTestId("coverage-btn-skill-download").click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("SKILL.md");
+    // HRP-1363: the file is version 1 of a skill in the library.
+    await page.keyboard.press("Escape");
+    await page.getByTestId(`coverage-link-bot-skill-${agentStepId}`).click();
+    await expect(page).toHaveURL(/\/bot-skills\/[0-9a-f-]{36}$/);
+    await expect(page.getByTestId("bot-skill-heading")).toBeVisible({ timeout: 10000 });
   });
 });

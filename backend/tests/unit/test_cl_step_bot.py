@@ -20,12 +20,19 @@ from app.modules.ai_workforce.schemas import AgentCreate, PrimitiveOverride
 from app.modules.public_check.schemas import ResultStep
 from app.modules.work import bundle, coverage, service
 from app.modules.work.models import WorkStep
-from app.modules.work.schemas import CoverageAgent, CoverageRead, DecomposedStep
+from app.modules.work.schemas import (
+    ContainerUpdate,
+    CoverageAgent,
+    CoverageRead,
+    DecomposedStep,
+    StepCreate,
+)
 from sqlalchemy import delete, select, update
 
 from tests.unit.test_coverage_matching import (
     _agent,
     _container,
+    _employee,
     _pack_id,
     _row,
     _step,
@@ -36,6 +43,7 @@ from tests.unit.test_coverage_overrides import _patch
 from tests.unit.test_coverage_tenant_isolation import _other_tenant
 from tests.unit.test_schema_drift import _alembic_config
 from tests.unit.test_schema_drift import migrated_engine as _migrated
+from tests.unit.test_work_access import _person
 
 no_mapping_enqueue = _quiet
 seeded = _seeded
@@ -1082,6 +1090,125 @@ class TestTheCodeStep:
         assert (await send(marked, manual_agent_id=str(script["id"]))).is_success
         res = await send(modelled, by_code=True, manual_agent_id=None)
         assert res.is_success and res.json()["by_code"] is True
+
+    async def test_code_is_marked_only_under_an_ai_role(
+        self, db, tenant, user, seeded, auth_client
+    ):
+        """HRP-1416: "code does it" works only under an AI role, so a step
+        that has none once the request lands is refused, with nothing written;
+        whatever else is on the step does not matter."""
+        c = await _container(db, tenant, user)
+        person = await _employee(db, tenant)
+        drafting = str(await _pack_id(db, "drafting"))
+
+        async def send(step, **body):
+            res = await auth_client.patch(f"/api/work/steps/{step['id']}", json=body)
+            return res.status_code, res.json().get("code")
+
+        async def marked(step):
+            row = await db.get(WorkStep, step["id"], populate_existing=True)
+            return row.by_code, row.code_name, row.manual_pack_id
+
+        refused = (422, "work_step_code_no_role")
+        # No one role takes P5+P9; B2 is out of the match, and a step nobody
+        # classified has no codes at all.
+        step = await _step(db, tenant, c, ["P5", "P9"])
+        typed = await service.create_step(
+            db, tenant.id, c.id, StepCreate(title="Typed in")
+        )
+        for bare in (step, await _step(db, tenant, c, ["B2"]), typed):
+            assert await send(bare, by_code=True, code_name="Python") == refused
+            assert await marked(bare) == (False, None, None)
+            # Taking the mark off needs no role.
+            assert await send(bare, by_code=False) == (200, None)
+
+        # The role in the same request, then the role that is there already.
+        assert await send(step, by_code=True, manual_pack_id=drafting) == (200, None)
+        assert (await marked(step))[0] is True
+        fits = await _step(db, tenant, c, ["P5"])
+        await _patch(db, tenant, fits, executor_employee_ids=[person.id])
+        assert await send(fits, by_code=True) == (200, None)
+
+        # The role goes and the mark stays, silently: neither that nor sending
+        # the stored mark again is refused.
+        assert await send(step, manual_pack_id=None) == (200, None)
+        assert await send(step, by_code=True) == (200, None)
+        assert await send(step, title="Renamed", by_code=True) == (200, None)
+        assert await marked(step) == (True, None, None)
+        row, _ = await _row(db, tenant, c, step["id"])
+        assert (row["by_code"], row["code_does"]) == (True, False)
+        # The role taken off and the mark put on in one request.
+        other = await _step(db, tenant, c, ["P5", "P9"])
+        await _patch(db, tenant, other, manual_pack_id=uuid.UUID(drafting))
+        assert await send(other, by_code=True, manual_pack_id=None) == refused
+        assert (await marked(other))[2] == uuid.UUID(drafting)
+
+    async def test_a_stored_mark_is_not_asked_about_when_its_role_goes(
+        self, db, tenant, user, seeded, auth_client
+    ):
+        """HRP-1416: the mark sent along with the role taken off turns on
+        nothing - the step is marked already: the role goes, the mark stays."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P5", "P9"])
+        drafting = await _pack_id(db, "drafting")
+        await _patch(db, tenant, step, manual_pack_id=drafting, by_code=True)
+
+        res = await auth_client.patch(
+            f"/api/work/steps/{step['id']}",
+            json={"by_code": True, "manual_pack_id": None},
+        )
+
+        assert res.status_code == 200, res.text
+        row = await db.get(WorkStep, step["id"], populate_existing=True)
+        assert (row.by_code, row.manual_pack_id) == (True, None)
+
+    async def test_a_named_role_that_does_not_fit_is_no_role_in_a_mode_of_people(
+        self, db, tenant, user, seeded, auth_client
+    ):
+        """HRP-1416: with people doing the step the role named by hand is not
+        read, only the one its codes match - and P5+P9 matches none. Back in
+        an AI lane the named role counts again."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P5", "P9"])
+        drafting = await _pack_id(db, "drafting")
+        await _patch(db, tenant, step, manual_pack_id=drafting)
+        await _patch(db, tenant, step, manual_mode="blocked_judgment")
+        url = f"/api/work/steps/{step['id']}"
+
+        res = await auth_client.patch(url, json={"by_code": True})
+
+        assert (res.status_code, res.json()["code"]) == (422, "work_step_code_no_role")
+        row = await db.get(WorkStep, step["id"], populate_existing=True)
+        assert (row.by_code, row.manual_pack_id) == (False, drafting)
+        res = await auth_client.patch(
+            url, json={"by_code": True, "manual_mode": "automatable"}
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["by_code"] is True
+
+    async def test_the_mark_answers_as_any_edit_where_the_step_is_closed(
+        self, db, tenant, user, seeded, auth_client, client
+    ):
+        """HRP-1416: the access and the archive are asked before the role."""
+        c = await _container(db, tenant, user)
+        step = await _step(db, tenant, c, ["P5", "P9"])
+        url = f"/api/work/steps/{step['id']}"
+        body = {"by_code": True}
+
+        missing = f"/api/work/steps/{uuid.uuid4()}"
+        assert (await auth_client.patch(missing, json=body)).status_code == 404
+        other = await _other_tenant(db)
+        _, _, stranger = await _person(db, other, "admin")
+        assert (await client.patch(url, json=body, headers=stranger)).status_code == 404
+        # Reads the process as the checker of a step, and may not edit it.
+        _, checker, reader = await _person(db, tenant, "employee")
+        await _patch(db, tenant, step, accountable_employee_id=checker.id)
+        assert (await client.patch(url, json=body, headers=reader)).status_code == 403
+
+        await service.update_container(
+            db, tenant.id, c.id, ContainerUpdate(status="archived")
+        )
+        assert (await auth_client.patch(url, json=body)).status_code == 409
 
     async def test_runs_are_shown_where_a_bot_stands_to_send_them(
         self, db, tenant, user, seeded

@@ -48,8 +48,8 @@ export function useSubjectAreaLabel(): (key: SubjectArea) => string {
  */
 export function mainSubjectArea(
   steps: readonly {
-    subject_area?: SubjectArea | null;
-    hours_per_year?: number | null;
+    subject_area: SubjectArea | null;
+    hours_per_year: number | null;
     position: number;
   }[],
 ): SubjectArea | null {

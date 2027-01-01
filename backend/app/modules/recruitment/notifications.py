@@ -3,8 +3,9 @@
 The recruitment service publishes high-level events
 (``recruitment.vacancy.assigned`` etc.); this module subscribes the
 matching handlers at app startup. Each handler resolves the recipient
-user(s) from the payload, then writes notification rows + sends
-emails via the existing :mod:`app.modules.notification.service`.
+user(s) from the payload and decides their language and the context;
+:mod:`app.modules.notification.service` does the rest - the in-app row,
+the email, the live event, the per-user channel preferences.
 
 Two execution paths:
 
@@ -14,13 +15,10 @@ Two execution paths:
   session may already be closed.
 * **Sync path** — Celery tasks fire on their own thread / process with
   a sync :class:`sqlalchemy.orm.Session`. They use :func:`notify_sync`,
-  which writes the same rows directly (no event-bus round trip).
+  which goes through the service's sync twin (no event-bus round trip).
 
-Recipients honour the per-user
-:class:`~app.modules.notification.models.NotificationPreference` rows
-(``in_app`` / ``email`` channels). Cross-tenant leakage is impossible
-because every payload carries an explicit ``tenant_id`` and queries
-filter on it.
+Cross-tenant leakage is impossible because every payload carries an
+explicit ``tenant_id`` and queries filter on it.
 """
 
 from __future__ import annotations
@@ -39,12 +37,12 @@ from app.core.i18n import resolve_locale
 from app.core.sections import ROLE_CODES, SECTIONS_BY_CODE, Level, role_level
 from app.modules.auth.models import Role, User, user_roles
 from app.modules.company.models import Tenant
-from app.modules.notification.models import (
-    Notification,
-    NotificationPreference,
-    NotificationTemplate,
+from app.modules.notification.service import (
+    get_template_for_locale,
+    get_template_for_locale_sync,
+    send_notification,
+    send_notification_sync,
 )
-from app.modules.notification.service import render_db_template
 from app.modules.recruitment.models import CandidateVacancy, Interview
 from app.modules.recruitment.scope import (
     UNRESTRICTED_ROLE_CODES,
@@ -85,7 +83,6 @@ EVENT_TEMPLATE: dict[str, str] = {
     "recruitment.candidate.full_analysis_failed": ("recruitment.full_analysis_failed"),
     "recruitment.report.generated": "recruitment.report_generated",
     "recruitment.consent.signed": "recruitment.consent_signed",
-    "recruitment.invite.completed": "recruitment.invite_completed",
     "recruitment.ai.task_failed": "recruitment.ai_task_failed",
     "recruitment.question_set.ready": "recruitment.question_set_ready",
     "recruitment.question_set.failed": "recruitment.question_set_failed",
@@ -214,23 +211,6 @@ async def _async_resolve_admins(db: AsyncSession, tenant_id: uuid.UUID) -> list[
     return list(rows)
 
 
-async def _async_user_pref_enabled(
-    db: AsyncSession, user_id: uuid.UUID, event_type: str, channel: str
-) -> bool:
-    pref = (
-        await db.execute(
-            select(NotificationPreference).where(
-                NotificationPreference.user_id == user_id,
-                NotificationPreference.event_type == event_type,
-                NotificationPreference.channel == channel,
-            )
-        )
-    ).scalar_one_or_none()
-    if pref is None:
-        return True
-    return pref.enabled
-
-
 def _recipient_locales(
     recipients: list[User], tenant_default: str | None
 ) -> dict[uuid.UUID, str]:
@@ -247,34 +227,33 @@ def _recipient_locales(
     }
 
 
-def _pick_template(
-    by_locale: dict[str, NotificationTemplate], locale: str
-) -> NotificationTemplate | None:
-    """Recipient's locale row, falling back to the en row."""
-    return by_locale.get(locale) or by_locale.get("en")
+def _letters(
+    recipients: list[User], tenant_default: str | None, context: dict[str, Any]
+) -> list[tuple[uuid.UUID, str, str, dict[str, Any]]]:
+    """``(user id, email, locale, context)`` per recipient.
 
-
-async def _async_get_templates(
-    db: AsyncSession, template_code: str, locales: set[str]
-) -> dict[str, NotificationTemplate]:
-    """Template rows for a code keyed by locale, en always included.
-
-    One query per dispatch: recipients of the same event may resolve to
-    different locales, and each gets the row of its own locale.
+    What the event says, in each recipient's own words. Built for all of them
+    before the first one is sent: every send commits, and a commit expires the
+    ``User`` rows of a Celery task's session.
     """
-    rows = (
-        (
-            await db.execute(
-                select(NotificationTemplate).where(
-                    NotificationTemplate.code == template_code,
-                    NotificationTemplate.locale.in_(locales | {"en"}),
-                )
+    from app.modules.recruitment.common import stage_display_name
+
+    locales = _recipient_locales(recipients, tenant_default)
+    letters = []
+    for user in recipients:
+        ctx = dict(context)
+        # HRP-1357: a default stage nobody renamed, in the recipient's
+        # language - the payload carries the stored name and the code.
+        if ctx.get("stage_name"):
+            ctx["stage_name"] = stage_display_name(
+                ctx.get("stage_code"), ctx["stage_name"], locales[user.id]
             )
-        )
-        .scalars()
-        .all()
-    )
-    return {row.locale: row for row in rows}
+        ctx.setdefault("recipient_name", f"{user.first_name} {user.last_name}".strip())
+        # HRP-442/460: payloads carry a relative ``link`` so in-app
+        # notifications can route on it; email needs it absolute.
+        _add_absolute_link(ctx)
+        letters.append((user.id, user.email or "", locales[user.id], ctx))
+    return letters
 
 
 async def _async_dispatch(
@@ -286,86 +265,32 @@ async def _async_dispatch(
     recipients: list[User],
     context: dict[str, Any],
 ) -> int:
-    """Write notification rows + enqueue emails for each recipient.
+    """Send the event to each recipient through the notification service.
 
-    Returns the count of recipients that actually got an in-app row
-    (per-user preferences may opt some recipients out).
+    Returns how many recipients it reached, by either channel. Each send
+    commits: a database failure on one leaves the earlier ones delivered.
     """
     if not recipients:
         return 0
     tenant = await db.get(Tenant, tenant_id)
-    locales = _recipient_locales(recipients, tenant.default_locale if tenant else None)
-    by_locale = await _async_get_templates(db, template_code, set(locales.values()))
-    if not by_locale:
-        log.warning("notification template not found: %s", template_code)
+    letters = _letters(recipients, tenant.default_locale if tenant else None, context)
+    # Asked once up front, so a code nobody seeded is one error, not one per
+    # recipient. The en row answers for every locale.
+    if not await get_template_for_locale(db, template_code, letters[0][2], tenant_id):
         return 0
-
-    from app.core.email import enqueue_email
-    from app.modules.recruitment.common import stage_display_name
-
-    written = 0
-    for user in recipients:
-        template = _pick_template(by_locale, locales[user.id])
-        if template is None:
-            log.warning(
-                "notification template not found: %s (locale %s)",
-                template_code,
-                locales[user.id],
-            )
-            continue
-        try:
-            ctx = dict(context)
-            # HRP-1357: a default stage nobody renamed, in the recipient's
-            # language - the payload carries the stored name and the code.
-            if ctx.get("stage_name"):
-                ctx["stage_name"] = stage_display_name(
-                    ctx.get("stage_code"), ctx["stage_name"], locales[user.id]
-                )
-            ctx.setdefault(
-                "recipient_name", f"{user.first_name} {user.last_name}".strip()
-            )
-            # HRP-442/460: payloads carry a relative ``link`` so in-app
-            # notifications can route on it; email needs it absolute.
-            _add_absolute_link(ctx)
-            subject, body = render_db_template(template, ctx)
-        except Exception:
-            log.exception("notification render failed: %s", template_code)
-            continue
-
-        in_app = await _async_user_pref_enabled(db, user.id, event_type, "in_app")
-        email = await _async_user_pref_enabled(db, user.id, event_type, "email")
-
-        notif: Notification | None = None
-        if in_app:
-            notif = Notification(
-                tenant_id=tenant_id,
-                template_id=template.id,
-                recipient_id=user.id,
-                context=ctx,
-            )
-            db.add(notif)
-            written += 1
-
-        if email and user.email:
-            try:
-                enqueue_email(
-                    user.email,
-                    subject,
-                    body,
-                    tenant_id=str(tenant_id),
-                    template_code=template_code,
-                )
-                if notif is not None:
-                    notif.status = "sent"
-                    notif.sent_at = datetime.now(UTC)
-            except Exception:
-                log.exception("notification email enqueue failed")
-        elif notif is not None:
-            notif.status = "sent"
-            notif.sent_at = datetime.now(UTC)
-
-    await db.commit()
-    return written
+    reached = 0
+    for user_id, email, locale, ctx in letters:
+        reached += await send_notification(
+            db,
+            tenant_id,
+            template_code,
+            user_id,
+            email,
+            ctx,
+            event_type=event_type,
+            locale=locale,
+        )
+    return reached
 
 
 def _vacancy_of_interview(data: dict[str, Any]) -> Select:
@@ -457,30 +382,30 @@ async def _resolve_vacancy_assigned(
     return await _async_resolve_users_by_ids(db, tenant_id, [new_owner])
 
 
+async def _others_by_ids(
+    db: AsyncSession, tenant_id: uuid.UUID, data: dict[str, Any], *keys: str
+) -> list[User]:
+    """The people the payload names under ``keys``, without ``actor_id``: nobody
+    is told about what they did themselves (HRP-1422)."""
+    actor = _coerce_uuid(data.get("actor_id"))
+    ids = _dedupe([_coerce_uuid(data.get(key)) for key in keys])
+    return await _async_resolve_users_by_ids(
+        db, tenant_id, [uid for uid in ids if uid != actor]
+    )
+
+
 async def _resolve_candidate_attached(
     db: AsyncSession, tenant_id: uuid.UUID, data: dict[str, Any]
 ) -> list[User]:
-    ids = _dedupe(
-        [
-            _coerce_uuid(data.get("owner_id")),
-            _coerce_uuid(data.get("actor_id")),
-        ]
-    )
-    return await _async_resolve_users_by_ids(db, tenant_id, ids)
+    return await _others_by_ids(db, tenant_id, data, "owner_id")
 
 
 async def _resolve_candidate_stage(
     db: AsyncSession, tenant_id: uuid.UUID, data: dict[str, Any]
 ) -> list[User]:
-    # HRP-982: ``actor_id`` now names who moved the candidate; the
-    # recipients stay the owner and the recruiter who attached them.
-    ids = _dedupe(
-        [
-            _coerce_uuid(data.get("owner_id")),
-            _coerce_uuid(data.get("attached_by_id")),
-        ]
-    )
-    return await _async_resolve_users_by_ids(db, tenant_id, ids)
+    # HRP-982: ``actor_id`` names who moved the candidate; the recipients are
+    # the owner and the recruiter who attached them.
+    return await _others_by_ids(db, tenant_id, data, "owner_id", "attached_by_id")
 
 
 async def _resolve_interview_user(
@@ -564,12 +489,6 @@ async def _resolve_consent_signed(
     uid = _coerce_uuid(data.get("requested_by"))
     if uid:
         return await _async_resolve_users_by_ids(db, tenant_id, [uid])
-    return await _async_resolve_admins(db, tenant_id)
-
-
-async def _resolve_invite_completed(
-    db: AsyncSession, tenant_id: uuid.UUID, data: dict[str, Any]
-) -> list[User]:
     return await _async_resolve_admins(db, tenant_id)
 
 
@@ -709,15 +628,6 @@ async def on_consent_signed(data: dict[str, Any], db: AsyncSession | None = None
     )
 
 
-async def on_invite_completed(data: dict[str, Any], db: AsyncSession | None = None) -> None:
-    await _async_handle(
-        "recruitment.invite.completed",
-        data,
-        resolve_recipients=_resolve_invite_completed,
-        db=db,
-    )
-
-
 async def on_ai_task_failed(data: dict[str, Any], db: AsyncSession | None = None) -> None:
     await _async_handle(
         "recruitment.ai.task_failed", data, resolve_recipients=_resolve_ai_failed,
@@ -778,7 +688,6 @@ HANDLERS: dict[str, Any] = {
     "recruitment.interview.analysis_ready": on_interview_analysis_ready,
     "recruitment.report.generated": on_report_generated,
     "recruitment.consent.signed": on_consent_signed,
-    "recruitment.invite.completed": on_invite_completed,
     "recruitment.ai.task_failed": on_ai_task_failed,
     "recruitment.question_set.ready": on_question_set_ready,
     "recruitment.question_set.failed": on_question_set_failed,
@@ -859,23 +768,6 @@ def _sync_resolve_users(
     return list(rows)
 
 
-def _sync_user_pref(
-    db: Session, user_id: uuid.UUID, event_type: str, channel: str
-) -> bool:
-    pref = (
-        db.execute(
-            select(NotificationPreference).where(
-                NotificationPreference.user_id == user_id,
-                NotificationPreference.event_type == event_type,
-                NotificationPreference.channel == channel,
-            )
-        )
-    ).scalar_one_or_none()
-    if pref is None:
-        return True
-    return pref.enabled
-
-
 def notify_sync(
     db: Session,
     *,
@@ -887,9 +779,9 @@ def notify_sync(
 ) -> int:
     """Synchronous notification dispatch used by Celery tasks.
 
-    Resolves ``recipient_ids`` to user rows (filtered by tenant), writes
-    in-app notification rows and enqueues emails. Returns the number of
-    in-app rows written.
+    Resolves ``recipient_ids`` to user rows (filtered by tenant) and sends
+    to each through the notification service. Returns the number of
+    recipients reached, by either channel.
 
     When ``fallback_admins`` is True and no recipients are supplied, the
     tenant's hiring users (``manage`` on recruitment) receive it —
@@ -917,81 +809,24 @@ def notify_sync(
     if not recipients:
         return 0
 
-    # Recipients are resolved before the template lookup: the set of
-    # locales in play decides which template rows to fetch (i18n F4).
     tenant = db.get(Tenant, tenant_id)
-    locales = _recipient_locales(recipients, tenant.default_locale if tenant else None)
-    rows = (
-        db.execute(
-            select(NotificationTemplate).where(
-                NotificationTemplate.code == template_code,
-                NotificationTemplate.locale.in_(set(locales.values()) | {"en"}),
-            )
-        )
-        .scalars()
-        .all()
-    )
-    by_locale = {row.locale: row for row in rows}
-    if not by_locale:
-        log.warning("notify_sync: template missing: %s", template_code)
+    letters = _letters(recipients, tenant.default_locale if tenant else None, context)
+    # Once up front, as in ``_async_dispatch``.
+    if not get_template_for_locale_sync(db, template_code, letters[0][2], tenant_id):
         return 0
-
-    from app.core.email import enqueue_email
-
-    written = 0
-    for user in recipients:
-        template = _pick_template(by_locale, locales[user.id])
-        if template is None:
-            log.warning(
-                "notify_sync: template missing: %s (locale %s)",
-                template_code,
-                locales[user.id],
-            )
-            continue
-        try:
-            ctx = dict(context)
-            ctx.setdefault(
-                "recipient_name", f"{user.first_name} {user.last_name}".strip()
-            )
-            # HRP-442/460: payloads carry a relative ``link`` so in-app
-            # notifications can route on it; email needs it absolute.
-            _add_absolute_link(ctx)
-            subject, body = render_db_template(template, ctx)
-        except Exception:
-            log.exception("notify_sync render failed for %s", template_code)
-            continue
-
-        in_app = _sync_user_pref(db, user.id, event, "in_app")
-        email = _sync_user_pref(db, user.id, event, "email")
-
-        notif: Notification | None = None
-        if in_app:
-            notif = Notification(
-                tenant_id=tenant_id,
-                template_id=template.id,
-                recipient_id=user.id,
-                context=ctx,
-            )
-            db.add(notif)
-            written += 1
-
-        if email and user.email:
-            try:
-                enqueue_email(
-                    user.email,
-                    subject,
-                    body,
-                    tenant_id=str(tenant_id),
-                    template_code=template_code,
-                )
-                if notif is not None:
-                    notif.status = "sent"
-                    notif.sent_at = datetime.now(UTC)
-            except Exception:
-                log.exception("notify_sync email enqueue failed")
-        elif notif is not None:
-            notif.status = "sent"
-            notif.sent_at = datetime.now(UTC)
-
+    reached = 0
+    for user_id, email, locale, ctx in letters:
+        reached += send_notification_sync(
+            db,
+            tenant_id,
+            template_code,
+            user_id,
+            email,
+            ctx,
+            event_type=event,
+            locale=locale,
+        )
+    # Every send has committed its row; this ends the transaction the last
+    # one's re-read opened, so the task does not hold it while it goes on.
     db.commit()
-    return written
+    return reached

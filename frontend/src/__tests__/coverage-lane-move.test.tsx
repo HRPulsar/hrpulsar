@@ -10,6 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { InProcess } from "./coverage-process-harness";
+import { makeStep, realStep } from "./coverage-step-factory";
 import { LaneMoveDialog } from "@/components/coverage/lane-move";
 import { LANE_MODE, canDrag } from "@/components/coverage/process-lanes";
 import { ProcessMap } from "@/components/coverage/process-map";
@@ -20,43 +22,23 @@ import type { Coverage, CoverageStep } from "@/lib/api/work";
 vi.setConfig({ testTimeout: 15_000 });
 
 function step(over: Partial<CoverageStep> = {}): CoverageStep {
-  return {
-    step_id: "s1",
-    position: 1,
-    title: "Check the documents",
-    state: "accepted",
-    codes: ["P1"],
-    required_codes: ["P1"],
-    in_scope: true,
-    mode: "draft_then_review",
-    quality: "strong",
-    verdict: "agent",
-    agent: { pack_id: "p1", pack_code: "drafting", agent_id: null, agent_name: null },
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
-    hours_per_year: null,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
-    review_human_share: null,
-    todo: null,
-    ...over,
-  };
+  return makeStep({ title: "Check the documents" }, over);
 }
 
 describe("canDrag", () => {
   it("lets an editor drag a step in scope", () => {
     expect(canDrag(step(), true)).toBe(true);
-    expect(canDrag(step({ verdict: "gap" }), true)).toBe(true);
+    expect(canDrag(step({ verdict: "gap", ai_step: false }), true)).toBe(true);
   });
 
   it("keeps a step out of scope, one not split yet, and every step of a reader where they are", () => {
-    expect(canDrag(step({ in_scope: false, verdict: "out_of_scope" }), true)).toBe(false);
-    expect(canDrag(step({ verdict: "unclassified" }), true)).toBe(false);
+    // Rows the backend computed: neither is in scope, so neither has a lane to leave.
+    expect(canDrag(realStep("out-of-scope/no-role/no-bot/no-code/free"), true)).toBe(false);
+    expect(canDrag(realStep("unclassified/no-role/no-bot/no-code/free"), true)).toBe(false);
+    // Not a row the backend answers, on purpose: a step not split yet is
+    // never in scope there, so the real one above is refused for its scope.
+    // This one is in scope, and holds `canDrag`'s own word on the verdict.
+    expect(canDrag(step({ verdict: "unclassified", ai_step: false, lane: null, hours_lane: null }), true)).toBe(false);
     expect(canDrag(step(), false)).toBe(false);
   });
 });
@@ -135,24 +117,46 @@ describe("the map's cards", () => {
     mapping_pending: false,
     candidate_step_ids: [],
     shares: { moves: 0, to_review: 0, stays: 0 },
-    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0 },
+    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0, fact_30d: null },
     quality: { no: 0, draft: 0, strong: 0, better_than_human: 0 },
     hourly_rate: null,
     hourly_rate_currency: null,
     money: null,
     review_human_share_default: 50,
+    bots: [],
     steps: [
-      step(),
-      step({ step_id: "s2", position: 2, in_scope: false, mode: "blocked_physical", verdict: "out_of_scope", quality: null }),
-      step({ step_id: "s3", position: 3, in_scope: false, mode: null, verdict: "unclassified", quality: null }),
+      step({ open_items: ["bots"] }),
+      step({
+        step_id: "s2",
+        position: 2,
+        in_scope: false,
+        mode: "blocked_physical",
+        lane: "people",
+        hours_lane: "people",
+        verdict: "out_of_scope",
+        ai_step: false,
+        quality: null,
+      }),
+      step({
+        step_id: "s3",
+        position: 3,
+        in_scope: false,
+        mode: null,
+        lane: null,
+        hours_lane: null,
+        verdict: "unclassified",
+        ai_step: false,
+        quality: null,
+      }),
     ],
   } satisfies Coverage;
-  const ctx = { botsRequired: true };
   const card = (id: string) => byId(`coverage-match-row-${id}`)!;
 
   it("are draggable for an editor, and say why a step out of scope is not", async () => {
     await render(
-      <ProcessMap coverage={coverage} ctx={ctx} focus={null} selected={null} onSelect={() => {}} canEdit onOverride={async () => true} />,
+      <InProcess canEdit>
+        <ProcessMap coverage={coverage} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
     );
 
     expect(card("s1").getAttribute("aria-roledescription")).toBe("draggable step");
@@ -163,7 +167,9 @@ describe("the map's cards", () => {
 
   it("tell a screen reader that Space picks a card up - Enter opens it", async () => {
     await render(
-      <ProcessMap coverage={coverage} ctx={ctx} focus={null} selected={null} onSelect={() => {}} canEdit onOverride={async () => true} />,
+      <InProcess canEdit>
+        <ProcessMap coverage={coverage} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
     );
 
     const described = document.getElementById(card("s1").getAttribute("aria-describedby")!)!;
@@ -172,7 +178,11 @@ describe("the map's cards", () => {
   });
 
   it("are plain buttons for a reader", async () => {
-    await render(<ProcessMap coverage={coverage} ctx={ctx} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={coverage} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
 
     expect(card("s1").hasAttribute("aria-roledescription")).toBe(false);
     expect(card("s2").title).toBe("");

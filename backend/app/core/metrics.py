@@ -75,9 +75,15 @@ def _label_path(request: Request) -> str:
     Only valid after the router has run, i.e. after `call_next`. Checked via
     `endpoint`, which every matched route sets — `route` is FastAPI-only and
     would drop the plain Starlette routes (`/health` and friends) here.
+
+    A route with a token in its path is labelled by its template: a token is
+    a credential, and each one would mint a series of its own (HRP-1431).
     """
     if request.scope.get("endpoint") is None:
         return "{unmatched}"
+    template = getattr(request.scope.get("route"), "path", "")
+    if "{token}" in template:
+        return template
     return _normalize_path(request.url.path)
 
 

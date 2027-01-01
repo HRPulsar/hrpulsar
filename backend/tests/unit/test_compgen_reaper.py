@@ -163,7 +163,7 @@ class TestForceTerminateKeepsAProcessorRefusal:
     @pytest.mark.parametrize(
         "code", ["ai_no_allowed_processor", "ai_model_unavailable"]
     )
-    async def test_no_allowed_processor_is_its_own_code(
+    async def test_the_reason_is_the_code(
         self, db: AsyncSession, tenant, user, session_factory, code
     ):
         # Review 01.10 (HRP-1005): a workspace whose processor list allows no
@@ -173,10 +173,9 @@ class TestForceTerminateKeepsAProcessorRefusal:
         sess = await _make_session(
             db, tenant, user, status="running", updated_at=datetime.now(UTC)
         )
-        await tasks._force_terminate_running(
-            session_factory, sess.id, AppError(code, 409, model="m")
-        )
+        refusal = AppError(code, 409, model="m")
+        await tasks._force_terminate_running(session_factory, sess.id, refusal)
         async with session_factory() as fresh:
             row = await fresh.get(CompetenceGenerationSession, sess.id)
             assert row.status == "error"
-            assert row.error_code == "no_allowed_processor"
+            assert (row.error_code, row.error_message) == (code, refusal.detail)

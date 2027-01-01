@@ -14,10 +14,20 @@ import { Copy } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useProcess } from "@/components/coverage/process-context";
 import type { Lane } from "@/components/coverage/process-lanes";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { API_BASE } from "@/lib/api-base";
 import { type CoverageStep, RUN_STATUSES, type RunStatus, workApi } from "@/lib/api/work";
+import { copyText } from "@/lib/copy-text";
 
 /** Where the bot keeps the key - the name the instruction uses
  * (`work/runs_service.py::RUN_KEY_VARIABLE`). */
@@ -44,28 +54,27 @@ function ago(tc: Translate, iso: string): string {
 export function RunReports({
   row,
   lane,
-  canEdit,
   canRegisterAgent,
-  onChanged,
 }: {
   row: CoverageStep;
   lane: Lane;
-  /** Edits the process: downloads the instruction into the bot's runner. */
-  canEdit: boolean;
-  /** Edit and manage the section: the bot's key is theirs to hand out. */
+  /** Edit and manage the section: the bot's key is theirs to hand out. The
+   * panel's word, not the process's: off where no bot stands on the step. */
   canRegisterAgent: boolean;
-  /** The key changed: the coverage says `reporting` anew. */
-  onChanged: () => void;
 }) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
+  // `canEdit`: who edits the process downloads the instruction into the
+  // bot's runner. `reload`: the key changed - the coverage says `reporting`
+  // anew.
+  const { canEdit, reload } = useProcess();
   const locale = useLocale();
   const [key, setKey] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"rotate" | "revoke" | null>(null);
   const [busy, setBusy] = useState(false);
   const agentId = row.agent?.agent_id;
   const reporting = row.agent?.reporting ?? false;
-  const runs = row.runs ?? null;
+  const runs = row.runs;
   const id = row.step_id;
 
   async function act(action: () => Promise<void>) {
@@ -87,7 +96,7 @@ export function RunReports({
   const revoke = () =>
     act(async () => {
       await workApi.revokeRunKey(agentId!);
-      onChanged();
+      reload();
     });
   // Only an instruction already made has to be fetched again.
   const downloadAgain = row.skill_status === "ready";
@@ -186,7 +195,7 @@ export function RunReports({
           downloadAgain={downloadAgain}
           onClose={() => {
             setKey(null);
-            onChanged();
+            reload();
           }}
         />
       )}
@@ -213,6 +222,8 @@ function KeyDialog({
 }) {
   const t = useTranslations("coverage");
   const keyText = useRef<HTMLElement>(null);
+  // A reload or a language change would lose the only copy without a word.
+  useUnsavedChangesGuard(true);
   const url = new URL(`${API_BASE}/v1/runs`, window.location.origin).href;
   const example = [
     `curl -X POST ${url} \\`,
@@ -221,40 +232,20 @@ function KeyDialog({
     `  -d '${JSON.stringify({ runs: [{ step_id: stepId, status, count: 1 }] })}'`,
   ].join("\n");
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(runKey);
-      toast.success(t("runsKeyCopied"));
-    } catch {
-      // No Clipboard API (plain http - the self-hosted default - or a
-      // denied permission): the key is selected and copied the old way,
-      // as public-check/share-buttons.tsx does - or left selected for a
-      // copy by hand.
-      const selection = window.getSelection();
-      if (keyText.current && selection) {
-        const range = document.createRange();
-        range.selectNodeContents(keyText.current);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      let copied = false;
-      try {
-        copied = document.execCommand("copy");
-      } catch {
-        // Some browsers throw instead of returning false.
-      }
-      if (copied) toast.success(t("runsKeyCopied"));
-      else toast.error(t("runsKeyCopyFailed"));
-    }
+    if (await copyText(runKey, keyText.current)) toast.success(t("runsKeyCopied"));
+    else toast.error(t("runsKeyCopyFailed"));
   }
 
   return (
     // A stray click outside would lose the key: Done, × or Esc close it.
     <Dialog open disablePointerDismissal onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg" data-testid="coverage-runs-key-dialog">
+      <DialogContent className="sm:max-w-lg [overflow-wrap:anywhere]" data-testid="coverage-runs-key-dialog">
         <DialogHeader>
           <DialogTitle>{t("runsKeyTitle", { name: botName })}</DialogTitle>
+          <DialogDescription className="font-medium text-orange-700 dark:text-orange-400">
+            {t("runsKeyOnce")}
+          </DialogDescription>
         </DialogHeader>
-        <p className="text-sm font-medium text-orange-700 dark:text-orange-400">{t("runsKeyOnce")}</p>
         <div className="flex items-center gap-2">
           <code
             ref={keyText}

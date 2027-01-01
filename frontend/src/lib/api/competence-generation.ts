@@ -121,7 +121,6 @@ export interface CompetenceGenerationSession {
   parent_session_id: string | null;
   prompt_version: string;
   llm_model: string | null;
-  tokens_used: number | null;
   cost_credits: number | null;
   created_at: string;
   updated_at: string;

@@ -41,7 +41,6 @@ function mkSession(status: SessionStatus): CompetenceGenerationSession {
     parent_session_id: null,
     prompt_version: "v1",
     llm_model: null,
-    tokens_used: null,
     cost_credits: null,
     created_at: "",
     updated_at: "",

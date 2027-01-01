@@ -275,7 +275,7 @@ async def _try_resume_demo_session(
     try:
         tenant_uuid = uuid.UUID(str(tenant_id_raw))
         user_uuid = uuid.UUID(str(user_id_raw))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
     tenant = await db.get(Tenant, tenant_uuid)
@@ -584,12 +584,6 @@ async def end_demo_session(db: AsyncSession, *, tenant_id: uuid.UUID) -> None:
         logger.exception("demo: failed to publish demo.session_ended event")
 
 
-# The bar a result must not clear to be a growth zone when the assessment
-# sets none — the frontend's ``assessmentBar()`` default, which is what
-# decides whether the assessment page offers "Create development plan".
-_GROWTH_ZONE_BAR = 75
-
-
 async def find_guide_assessment(
     db: AsyncSession, tenant_id: uuid.UUID
 ) -> uuid.UUID | None:
@@ -598,8 +592,8 @@ async def find_guide_assessment(
     Done, with at least one growth zone (a scored result at or under the
     bar, the assessment page's rule) and no development plan built from it
     yet — so its page offers "Create development plan". The most recently
-    finished one wins, id breaking ties, so every call in a sandbox
-    answers alike. ``None`` when the seed has none left (the visitor
+    finished one wins, the higher id breaking ties, so every call in a
+    sandbox answers alike. ``None`` when the seed has none left (the visitor
     already planned them all).
     """
     from app.modules.assessment.models import (
@@ -608,14 +602,14 @@ async def find_guide_assessment(
         AssessmentResult,
         AssessmentStatus,
     )
+    from app.modules.employee.issues import NEWEST_FIRST, gap_clause
 
     has_growth_zone = (
         select(AssessmentResult.id)
         .where(
             AssessmentResult.assessment_id == Assessment.id,
             AssessmentResult.percent.is_not(None),
-            AssessmentResult.percent
-            <= func.coalesce(Assessment.passing_score, _GROWTH_ZONE_BAR),
+            gap_clause(AssessmentResult.percent, Assessment.passing_score),
         )
         .exists()
     )
@@ -630,7 +624,7 @@ async def find_guide_assessment(
                 has_growth_zone,
                 ~has_plan,
             )
-            .order_by(Assessment.finished_at.desc().nulls_last(), Assessment.id)
+            .order_by(*NEWEST_FIRST)
             .limit(1)
         )
     ).scalar_one_or_none()

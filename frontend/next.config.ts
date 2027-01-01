@@ -33,6 +33,14 @@ const nextConfig: NextConfig = {
         destination: "/recruitment/requisitions",
         permanent: false,
       },
+      // HRP-1431: evaluator links mailed in the old form open the current
+      // public form, which checks consent and whether the invitation still
+      // stands. Never permanent: a browser caches a 308 for good.
+      {
+        source: "/recruitment/invite/:token",
+        destination: "/public/assessments/:token",
+        permanent: false,
+      },
     ];
   },
 };

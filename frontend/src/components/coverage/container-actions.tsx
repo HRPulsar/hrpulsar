@@ -30,6 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { type WorkContainer, workApi } from "@/lib/api/work";
 
 export function ContainerActions({
@@ -221,6 +222,11 @@ function EditContainerDialog({
   const [title, setTitle] = useState(container.title);
   const [description, setDescription] = useState(container.description ?? "");
   const [goal, setGoal] = useState(container.goal ?? "");
+  useUnsavedChangesGuard(
+    title.trim() !== container.title.trim() ||
+      description.trim() !== (container.description ?? "").trim() ||
+      goal.trim() !== (container.goal ?? "").trim(),
+  );
   const [saving, setSaving] = useState(false);
 
   async function save(e: React.FormEvent) {
@@ -242,7 +248,7 @@ function EditContainerDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent data-testid="coverage-modal-edit">
         <form onSubmit={save} className="space-y-4">
           <DialogHeader>
@@ -254,6 +260,7 @@ function EditContainerDialog({
               id="coverage-edit-title"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={saving}
               maxLength={300}
               required
               data-testid="coverage-edit-input-title"
@@ -265,6 +272,7 @@ function EditContainerDialog({
               id="coverage-edit-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
+              disabled={saving}
               rows={6}
               required
               data-testid="coverage-edit-textarea-description"
@@ -284,12 +292,13 @@ function EditContainerDialog({
               id="coverage-edit-goal"
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
+              disabled={saving}
               rows={2}
               data-testid="coverage-edit-textarea-goal"
             />
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
               {t("cancel")}
             </Button>
             <Button

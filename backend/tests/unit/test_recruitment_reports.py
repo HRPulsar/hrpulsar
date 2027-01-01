@@ -1661,6 +1661,31 @@ class TestGenerateReportTask:
         assert summary.cell(row=6, column=4).value == "AI score"
         assert summary.cell(row=7, column=4).value not in (None, "— (no data)")
 
+    async def test_detail_sheet_shows_the_position_of_the_card(
+        self, db: AsyncSession, tenant, user, monkeypatch
+    ) -> None:
+        """HRP-1381 - the workbook and the vacancy table name one position:
+        the corrected field, not the role of the resume."""
+        from app.modules.recruitment.models import Candidate, CandidateVacancy
+
+        vacancy_id, cv_id, _comps = await self._seed_analysed_candidate(
+            db, tenant, user, with_resume=True, mode="full",
+            extra_unanalysed_interview=False,
+        )
+        cv = await db.get(CandidateVacancy, cv_id)
+        candidate = await db.get(Candidate, cv.candidate_id)
+        candidate.current_position = "Lead Writer"
+        candidate.parsed_resume_jsonb = {
+            "current_position": "Junior Writer",
+            "experience": [{"position": "Junior Writer"}],
+        }
+        wb = await self._run_report(
+            db, tenant, user, vacancy_id, ["detailed_analysis"], monkeypatch
+        )
+        text = " ".join(self._sheet_values(wb["Detail · Ekaterina Velikaya"]))
+        assert "Lead Writer" in text
+        assert "Junior Writer" not in text
+
     async def test_resume_only_run_keeps_its_no_transcript_label(
         self, db: AsyncSession, tenant, user, monkeypatch
     ) -> None:

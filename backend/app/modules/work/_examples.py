@@ -14,7 +14,8 @@ situations with the fewest examples (REFACTOR_PLAN section 4.2):
   (P12), monitoring on a schedule (P11);
 - ``8.5.4-feature-development`` - engineering, P9, a release step of pure
   accountability;
-- ``2.3.2-ab-test`` - experimental, P10;
+- ``2.3.2-ab-test`` - experimental, P10; its record in the experiment
+  database is made by a Python script, the one step code does (HRP-1383);
 - ``brand-1-rebranding`` - creative work accepted by taste (P13), a
   hands-on training at the launch (B4), external interviews (P7), a
   formal approval with no capability. It replaced ``hr-1-hiring``
@@ -504,7 +505,8 @@ EXAMPLES: list[tuple[dict, dict]] = [
                 "guardrail metrics, size the test, instrument and validate logging "
                 "with an A/A run, launch on a share of traffic, watch the "
                 "guardrails, analyse the results and decide whether to ship or roll "
-                "back, and log the outcome in our experiment database."
+                "back; a Python script then logs the outcome in our experiment "
+                "database."
             ),
             "goal": None,
         },
@@ -599,6 +601,8 @@ EXAMPLES: list[tuple[dict, dict]] = [
                     "output_type": "external_change",
                     "hours_per_run": 0.5,
                     "runs_per_year": 25,
+                    "by_code": True,
+                    "code_name": "Python",
                 },
             ]
         },

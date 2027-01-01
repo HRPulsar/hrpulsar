@@ -74,7 +74,6 @@ def _to_read(sess) -> dict:
         "parent_session_id": sess.parent_session_id,
         "prompt_version": sess.prompt_version,
         "llm_model": sess.llm_model,
-        "tokens_used": sess.tokens_used,
         "created_at": sess.created_at,
         "updated_at": sess.updated_at,
         "finished_at": sess.finished_at,

@@ -8,6 +8,10 @@
 // to one of these flows (HRP-665's talent-market card) links to the same
 // builders instead of inventing a third contract.
 
+import { api, ApiError } from "@/lib/api";
+import { fetchAllPages } from "@/lib/api/paginate";
+import type { Employee, EmployeeList } from "@/lib/types";
+
 const EMPLOYEE_CREATE_PARAM = "create";
 const EMPLOYEE_ID_PARAM = "employee_id";
 
@@ -39,4 +43,30 @@ export function readCreateDeepLink(search: string): string | null {
   if (params.get(EMPLOYEE_CREATE_PARAM) !== "1") return null;
   const id = params.get(EMPLOYEE_ID_PARAM)?.trim();
   return id ? id : null;
+}
+
+/**
+ * The employee a create deep link names. Whoever may run plans or assessments
+ * can have the employees section closed: the card then answers 404 while the
+ * directory still lists the colleague, so it is read until they turn up or
+ * `wanted` says nobody waits any more. Rejects when they are not found.
+ */
+export async function loadDeepLinkEmployee(
+  id: string,
+  wanted: () => boolean,
+): Promise<Employee> {
+  try {
+    return await api.get<Employee>(`/employees/${id}`);
+  } catch (refusal) {
+    if (!(refusal instanceof ApiError) || refusal.status !== 404 || !wanted()) throw refusal;
+    const isNamed = (e: Employee) => e.id === id;
+    const { items } = await fetchAllPages<Employee>(
+      (skip, limit) => api.get<EmployeeList>(`/employees?limit=${limit}&skip=${skip}`),
+      undefined,
+      (page) => !wanted() || page.some(isNamed),
+    );
+    const found = items.find(isNamed);
+    if (!found) throw refusal;
+    return found;
+  }
 }

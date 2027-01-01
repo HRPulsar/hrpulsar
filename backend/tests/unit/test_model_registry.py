@@ -6,14 +6,18 @@ ForeignKey to ``recruitment_assessment_rounds``, which is defined in
 ``*/models.py``, so the first ORM flush in the worker raised
 ``NoReferencedTableError`` and every analysis task died on retry.
 
-Two guards:
+Three guards:
 
 * every module file that defines a ``__tablename__`` must match the
   ``import_all_models()`` glob (``models.py`` / ``*_models.py``), so a
   future ``foo_tables.py`` can't silently escape registration;
 * in a fresh interpreter that imports models the same way the worker
   does (no FastAPI router graph), every ForeignKey in ``Base.metadata``
-  must resolve.
+  must resolve;
+* the API and the Celery worker must start in a fresh interpreter: a mapper
+  configured while modules are still being imported (a module-level
+  ``aliased()``, HRP-1364) stops the start on a model not loaded yet. The
+  rest of the suite has every model loaded and does not see it.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 MODULES_DIR = BACKEND_DIR / "app" / "modules"
@@ -63,3 +69,26 @@ def test_worker_style_import_resolves_all_foreign_keys():
     assert result.returncode == 0, (
         f"FK resolution failed in a worker-style process:\n{result.stderr}"
     )
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "import app.main",
+        "from app.core.celery_app import on_worker_init\non_worker_init()",
+    ],
+    ids=["api", "celery-worker"],
+)
+def test_the_entry_point_starts_in_a_fresh_process(start):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"{start}\nfrom sqlalchemy.orm import configure_mappers\nconfigure_mappers()",
+        ],
+        cwd=BACKEND_DIR,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr

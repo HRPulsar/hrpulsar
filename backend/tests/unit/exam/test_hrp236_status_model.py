@@ -253,13 +253,21 @@ class TestTerminalCascade:
         assert row1.score is not None
         assert row1.finished_at is not None
         review = await service.get_exam_review(
-            db, tenant.id, exam1["id"], acting_employee_id=employee.id
+            db,
+            tenant.id,
+            exam1["id"],
+            acting_employee_id=employee.id,
+            visible_employee_ids=None,
         )
         assert review["score"] == row1.score
         # ...but a survey that was never submitted has none to show.
         with pytest.raises(HTTPException) as exc:
             await service.get_exam_review(
-                db, tenant.id, exam2["id"], acting_employee_id=emp2.id
+                db,
+                tenant.id,
+                exam2["id"],
+                acting_employee_id=emp2.id,
+                visible_employee_ids=None,
             )
         assert exc.value.status_code == 409
 

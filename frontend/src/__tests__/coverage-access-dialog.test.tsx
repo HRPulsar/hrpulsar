@@ -28,7 +28,7 @@ const { toast } = await import("sonner");
 
 const ACCESS: ContainerAccess = {
   visibility: "restricted",
-  owner: { user_id: "u-1", name: "Alice Adams", position_title: "Head of Finance", status: "active", active: true },
+  owner: { user_id: "u-1", name: "Alice Adams", position_title: "Head of Finance", status: "active", active: true, employee_id: null },
   // A person the directory has no name for: the chip must still say who.
   rules: [{ role_code: null, position_id: null, employee_id: "e-2", label: "" }],
   history: [],
@@ -168,4 +168,15 @@ it("stays open when saving fails", async () => {
   expect(toast.success).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
   expect((byTestId("coverage-access-btn-save") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("tells that the bot skills made here keep their own access, unless the whole company is let in (HRP-1363)", async () => {
+  const note = () => document.querySelector('[data-testid="coverage-access-note-bot-skills"]')?.textContent;
+  await render();
+  expect(note()).toBe(enMessages.coverage.accessBotSkillsNote);
+
+  await click("coverage-access-visibility-company");
+  expect(note()).toBeUndefined();
+  await click("coverage-access-visibility-restricted");
+  expect(note()).toBe(enMessages.coverage.accessBotSkillsNote);
 });

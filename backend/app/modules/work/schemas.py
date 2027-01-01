@@ -88,12 +88,14 @@ def _blank_to_none(value: Any) -> Any:
     return value
 
 
+def _breaks_line(char: str) -> bool:
+    return unicodedata.category(char) in ("Cc", "Zl", "Zp")
+
+
 def _single_line(value: str | None) -> str | None:
     """HRP-1324: a name the screen shows on one line - a line break or a
     control character inside it is refused, not kept."""
-    if value is not None and any(
-        unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value
-    ):
+    if value is not None and any(_breaks_line(c) for c in value):
         raise ValueError("Must be one line, without line breaks or control characters")
     return value
 
@@ -420,6 +422,33 @@ class DecomposedStep(BaseModel):
         value = _blank_to_none(value)
         return value[:PHASE_MAX].rstrip() if isinstance(value, str) else value
 
+    @field_validator("by_code", mode="before")
+    @classmethod
+    def _by_code(cls, value: Any) -> bool:
+        # HRP-1383: anything but a plain yes is no code.
+        return str(value).strip().lower() == "true"
+
+    @field_validator("code_name", mode="before")
+    @classmethod
+    def _code_name(cls, value: Any) -> str | None:
+        # HRP-1383: put on one line and cut where a hand-typed name is
+        # refused - it is only a label. Invisible characters (Cf) would show
+        # as an empty name, and Postgres stores no lone surrogate (Cs).
+        if not isinstance(value, str):
+            return None
+        line = "".join(
+            " " if _breaks_line(c) else c
+            for c in value
+            if unicodedata.category(c) not in ("Cf", "Cs")
+        )
+        return " ".join(line.split())[:CODE_NAME_MAX].rstrip() or None
+
+    @model_validator(mode="after")
+    def _name_only_of_code(self) -> DecomposedStep:
+        if not self.by_code:
+            self.code_name = None
+        return self
+
     title: Title
     description: str | None = None
     # HRP-1280: the stage of the process, from the same call.
@@ -436,6 +465,11 @@ class DecomposedStep(BaseModel):
     hours_per_run: float | None = None
     runs_per_year: float | None = None
     output_type: OutputType = "draft"
+    # HRP-1383: the description says code does the step, and the code's name
+    # where it gives one. Stored on the step as they are; whether code does
+    # the step is ``coverage.compute``'s to say (it needs an AI role).
+    by_code: bool = False
+    code_name: str | None = None
 
 
 class DecompositionSchema(BaseModel):
@@ -550,8 +584,8 @@ Verdict = Literal["agent", "human", "gap", "out_of_scope", "unclassified"]
 # ``assigned`` (HRP-809): named on the step by the company, whatever the
 # match says. HRP-913: a match is always ``assessed`` - a code only expected
 # by the grade of the position matches nobody. HRP-1281: ``developable`` -
-# of the step's subject area, assessed below the passing score or on part
-# of its capabilities; listed on a gap, never its doer.
+# of the step's subject area, assessed at or below the passing score or on
+# part of its capabilities; listed on a gap, never its doer.
 HumanLabel = Literal["assessed", "assigned", "developable"]
 # W6 (§5.3): how well an agent does the step - the weakest capability's
 # verdict. Same four values as ``Primitive.ai_verdict``.
@@ -631,22 +665,27 @@ class CoverageBot(BaseModel):
     agent_id: uuid.UUID
     name: str
     pack_id: uuid.UUID
-    # HRP-1325: the role's code, for its name next to a bot of another role.
+    # HRP-1325: the role's code, for its name next to a bot offered to a step
+    # that has no role yet.
     pack_code: str | None = None
 
 
 class CoverageGround(BaseModel):
     """HRP-871: one competence of the matched person behind the step's
-    capabilities - confirmed by the latest completed assessment (``percent``
-    reached the person's passing score) or only expected by the grade matrix
-    of their position (no score yet). HRP-1281: or ``below`` the passing
-    score - it confirms nothing; ``assessment_id`` names the assessment the
-    percent comes from, where a development plan for it starts."""
+    capabilities - confirmed by the latest scored assessment (``percent``
+    above ``passing_score``) or only expected by the grade matrix of their
+    position (no score yet). HRP-1281: or ``below`` - at the passing score or
+    under it (HRP-1419), it confirms nothing; ``assessment_id`` names the
+    assessment the percent comes from, where a development plan for it
+    starts."""
 
     competence_id: uuid.UUID
     title: str
     state: Literal["assessed", "below", "expected"]
     percent: int | None
+    # HRP-1419: the bar the percent was held against - the one stored on that
+    # assessment, or the default; None where nothing is scored.
+    passing_score: int | None
     assessment_id: uuid.UUID | None = None
     # The step's capabilities this competence covers.
     codes: list[str]
@@ -665,10 +704,9 @@ class CoverageHuman(BaseModel):
     # The step's cognitive codes the person does not hold; only an assigned
     # executor can have any.
     missing_codes: list[str]
-    # HRP-871: what the match stands on, and the passing score the scores
-    # were held against (the person's grade specialization, or the default).
-    # Empty for an assigned executor: the company named them, nothing matched.
-    passing_score: int | None = None
+    # HRP-871: what the match stands on, each with the passing score its
+    # percent was held against. Empty for an assigned executor: the company
+    # named them, nothing matched.
     grounds: list[CoverageGround] = []
     # HRP-913, a candidate of the match only: the mean assessed percent
     # behind the step's capabilities; the steps assigned to the person in
@@ -693,6 +731,14 @@ SkillStatus = Literal["none", "generating", "ready", "failed"]
 # could and nobody has automated it yet; HRP-1198: or people do it and
 # nobody is assigned - any step of people's hours included (HRP-1280).
 GapKind = Literal["no_owner", "not_automated_yet", "unassigned"]
+# HRP-1396: the three lanes of the process screen - AI does the step, AI
+# drafts and a person checks, people do it. A step is drawn in the lane of its
+# mode (``coverage.lane_of``), its hours count in ``coverage.hours_lane_of``.
+Lane = Literal["ai", "review", "people"]
+# HRP-1280: the four To finish items - put people on their steps, name who
+# checks or answers, connect the company's bots, create the bot instructions.
+# The keys of ``coverage_summary["open"]``, and of a row's ``open_items``.
+TodoKey = Literal["people", "checkers", "bots", "instructions"]
 
 
 class CoverageStep(BaseModel):
@@ -719,8 +765,9 @@ class CoverageStep(BaseModel):
     verdict: Verdict
     agent: CoverageAgent | None
     # HRP-1325: the company's bots that could be put on the step - ids of
-    # ``CoverageRead.bots``, in its order - offered while none stands on it
-    # and no person is named to do it; [] otherwise.
+    # ``CoverageRead.bots``, in its order: the bots of its AI role (HRP-1408),
+    # on a step with no role the ones that hold its codes. Offered while none
+    # stands on it and no person is named to do it; [] otherwise.
     fitting_bot_ids: list[uuid.UUID] = []
     # The assigned executor first among ``executors``, or the person the
     # match found when it found one; ``human_backup`` - the match behind an
@@ -733,8 +780,8 @@ class CoverageStep(BaseModel):
     candidates: list[CoverageHuman] = []
     candidates_count: int = 0
     # HRP-1281: on a gap only - people of the step's subject area assessed
-    # below the passing score or on part of it, highest score first: the
-    # first CANDIDATES_SHOWN, and how many. They do not close the step.
+    # at or below the passing score or on part of it, highest score first:
+    # the first CANDIDATES_SHOWN, and how many. They do not close the step.
     developable: list[CoverageHuman] = []
     developable_count: int = 0
     # HRP-1197: everyone the company named to do the step, by name.
@@ -751,6 +798,9 @@ class CoverageStep(BaseModel):
     # second time.
     hire_need: GapHireNeed | None
     skill_status: SkillStatus
+    # HRP-1363: the step's skill in the library, where this reader may open
+    # it; there from the first instruction on, whatever ``skill_status`` says.
+    bot_skill_id: uuid.UUID | None = None
     # HRP-776: the verdict is preliminary while the step is not accepted or
     # rests on a code the model was unsure of and nobody confirmed.
     tentative: bool
@@ -771,6 +821,26 @@ class CoverageStep(BaseModel):
     by_code: bool = False
     code_name: str | None = None
     code_does: bool = False
+    # HRP-1396: what the screen reads of the step instead of working it out
+    # again. ``lane`` - the lane it is drawn in; None for a step nobody
+    # classified. ``hours_lane`` (HRP-1416) - the lane its hours count in: the
+    # same one, but people's while no AI role takes a step of an AI lane; None
+    # for a step nobody classified, which is in no bucket. ``open_items`` - the
+    # To finish items still open on it, in the order the next action is picked;
+    # not the older ``todo``, which is one of three groups. ``ai_step`` - AI
+    # does the step: an AI role takes it, nobody is named to do it and its
+    # mode lets an agent produce the work - a step code does included
+    # (``code_does``).
+    # ``hours.fact_30d.ai_steps`` is not the number of these rows: it counts
+    # the AI steps somebody can report for (``coverage.fact_of``).
+    # ``awaits_role`` (HRP-1417) - put in an AI lane by hand, with nobody named
+    # to do it and no AI role or bot of the company's choice yet; ``agent`` may
+    # still hold a role found by the step's codes.
+    lane: Lane | None
+    hours_lane: Lane | None
+    open_items: list[TodoKey]
+    ai_step: bool
+    awaits_role: bool
 
 
 class CoverageShares(BaseModel):
@@ -781,7 +851,8 @@ class CoverageShares(BaseModel):
 
 class CoverageHours(BaseModel):
     """Yearly hours of the steps that carry an estimate, by bucket (W6;
-    ``coverage.bucket_of`` - a step out of scope is people's, HRP-1280).
+    ``coverage.bucket_of`` - people's are a step out of scope, HRP-1280, and
+    one AI would do while no AI role takes it, HRP-1416).
     ``unestimated`` counts the steps of a bucket without one - they are in
     no figure and no share. A step nobody classified is in neither."""
 
@@ -833,7 +904,8 @@ class CoverageRead(BaseModel):
     mapping_pending: bool
     candidate_step_ids: list[uuid.UUID]
     # Percentages of ``hours`` by bucket; None on a breakdown of fewer than
-    # four steps in a bucket, or while no candidate step carries an estimate.
+    # four steps in a bucket, or while no estimated hours are AI's or to
+    # review (HRP-1416: a step no AI role takes has none there).
     shares: CoverageShares | None
     hours: CoverageHours
     quality: CoverageQuality
@@ -937,6 +1009,10 @@ class SkillRead(BaseModel):
     status: Literal["generating", "ready", "failed"]
     skill_name: str | None
     content: str | None
+    # HRP-1363: the text is a version of the step's skill in the library, so
+    # the next one leaves it in the history - for every reader of the process,
+    # as the text is. Only the read of the skill says it.
+    in_library: bool = False
     error_code: str | None
     error_message: str | None
     prompt_version: str | None

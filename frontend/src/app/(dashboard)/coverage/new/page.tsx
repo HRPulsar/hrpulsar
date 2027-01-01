@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { type ContainerType, workApi } from "@/lib/api/work";
 
 const TYPES: ContainerType[] = ["process", "initiative"];
@@ -33,6 +34,8 @@ function NewContainerForm() {
   const [description, setDescription] = useState("");
   const [goal, setGoal] = useState("");
   const [saving, setSaving] = useState(false);
+  // Sent, the text is the server's; a refused one is unsaved again.
+  useUnsavedChangesGuard(!saving && [title, description, goal].some((text) => text.trim() !== ""));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

@@ -20,7 +20,7 @@ const amberClass = "font-medium text-amber-600 dark:text-amber-500";
 
 export interface AssessmentRoleDivergenceProps {
   assessmentId: string;
-  /** Same gate as the Results card: privileged viewer, results present. */
+  /** The API's `can_view_detailed_results`, from On review onwards. */
   visible: boolean;
   /** Bumped by the parent after a calibration save / cancel — calibrated
    *  indicators change the role averages, so the block has to refetch. */

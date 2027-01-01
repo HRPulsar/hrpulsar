@@ -67,25 +67,15 @@ async def _seed_scale(db: AsyncSession, tenant) -> tuple[AnswerScale, AnswerOpti
 
 
 async def _done_status(db: AsyncSession) -> AssessmentStatus:
-    row = (
+    return (
         await db.execute(select(AssessmentStatus).where(AssessmentStatus.code == "done"))
-    ).scalar_one_or_none()
-    if row is None:
-        row = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(row)
-        await db.commit()
-    return row
+    ).scalar_one()
 
 
 async def _self_type(db: AsyncSession) -> AssessmentType:
-    row = (
+    return (
         await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
-    ).scalar_one_or_none()
-    if row is None:
-        row = AssessmentType(code="self", title="Self")
-        db.add(row)
-        await db.commit()
-    return row
+    ).scalar_one()
 
 
 async def _seed_assessment_with_breakdown(

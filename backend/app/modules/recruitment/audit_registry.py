@@ -108,7 +108,6 @@ AUDITED: dict[str, list[tuple[str, str]]] = {
         # Versions panel can render and revert from a single source —
         # the generic decorator would emit a sibling empty-payload row
         # and confuse the timeline, so these three live in AUDIT_EXEMPT.
-        ("create_assessment_invite", "assessment.invite"),
     ],
     # M-5 split (R4d): interview / consent / report logic was extracted
     # into dedicated modules. Audit entries follow the canonical home of
@@ -141,6 +140,11 @@ AUDITED: dict[str, list[tuple[str, str]]] = {
     # HRP-471: question-set generation runs in the background; the start
     # and a cancel are the recruiter's acts, the worker's writes are not.
     "app.modules.recruitment.question_service": [
+        # HRP-1415: the set's editor - same acts, same action names as the
+        # older per-vacancy questions in ``assessment_service``.
+        ("add_question_to_set", "question.create"),
+        ("update_question_v2", "question.update"),
+        ("soft_delete_question", "question.delete"),
         ("enqueue_question_set_generation", "question_set.generate"),
         ("cancel_question_set_generation", "question_set.generation_cancelled"),
     ],
@@ -164,10 +168,10 @@ AUDITED: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
-# Mutating-but-not-audited functions. Anything that does not write business
-# data (intermediate technical helpers, public-token lookups that should
-# not leak per-request audit rows) lives here so the coverage scanner can
-# tell "declared as exempt" from "forgot to declare".
+# Functions that do not go through the audit wrapper. Either the act is not
+# audited (the reason is on the row), or the function or its caller writes
+# the audit row itself. Listed so the coverage scanner can tell "declared
+# as exempt" from "forgot to declare".
 AUDIT_EXEMPT: set[str] = {
     # The audit writer itself — wrapping it would recurse.
     "app.modules.recruitment.audit_service:record_event",
@@ -199,7 +203,6 @@ AUDIT_EXEMPT: set[str] = {
     # ``audit_service.record_event`` in-body after the tenant is known.
     "app.modules.recruitment.consent_service:sign_consent",
     "app.modules.recruitment.consent_service:revoke_consent",
-    "app.modules.recruitment.assessment_service:record_invite_assessment",
     # HRP-979: demo auto-consent rides on candidate creation, which is
     # audited itself; there is no actor to record but the creator.
     "app.modules.recruitment.consent_service:auto_sign_demo_consent",
@@ -245,9 +248,6 @@ AUDIT_EXEMPT: set[str] = {
     # audited on ``archive_interview``.
     "app.modules.recruitment.interview_service:purge_expired_archived_interviews",
     "app.modules.recruitment.candidate_service:get_resume_download_url",
-    "app.modules.recruitment.assessment_service:get_invite_canvas",
-    "app.modules.recruitment.assessment_service:get_invite_context",
-    "app.modules.recruitment.assessment_service:get_invite_by_token",
     "app.modules.recruitment.consent_service:get_consent_by_token",
     "app.modules.recruitment.consent_service:get_latest_consent",
     "app.modules.recruitment.assessment_service:get_canvas",
@@ -269,6 +269,52 @@ AUDIT_EXEMPT: set[str] = {
     "app.modules.recruitment.share_service:create_share",
     "app.modules.recruitment.share_service:revoke_share",
     "app.modules.recruitment.share_service:open_share",
+    # HRP-1415: housekeeping, logged - no user act of its own, a line in the
+    # service log instead of an audit row. An unknown token names no tenant,
+    # and the audit log is kept per tenant.
+    "app.modules.recruitment.manager_assessment_public:register_invalid_attempt",
+    "app.modules.recruitment.manager_assessment_service:ensure_default_scale",
+    "app.modules.recruitment.manager_assessment_service:recompute_manager_score",
+    # HRP-1384: the functions below live in modules the coverage scan never
+    # read — its module list was hand-written until 2026-12-24. They leave
+    # their own trail, so the generic wrapper would only add a second row
+    # for one act.
+    #
+    # Manager assessment: each writes its own row in-body, on the entity
+    # the act concerns (``assessment_scale.*``, ``vacancy.scale_set``,
+    # ``assessment_round.*``, ``assessment.*``, ``assessment_invite.*``).
+    "app.modules.recruitment.manager_assessment_service:create_scale",
+    "app.modules.recruitment.manager_assessment_service:update_scale",
+    "app.modules.recruitment.manager_assessment_service:archive_scale",
+    "app.modules.recruitment.manager_assessment_service:delete_scale",
+    "app.modules.recruitment.manager_assessment_service:set_vacancy_scale",
+    "app.modules.recruitment.manager_assessment_service:create_round",
+    "app.modules.recruitment.manager_assessment_service:apply_round_action",
+    "app.modules.recruitment.manager_assessment_service:add_evaluator",
+    "app.modules.recruitment.manager_assessment_service:set_competence_score",
+    "app.modules.recruitment.manager_assessment_service:set_indicator_score",
+    "app.modules.recruitment.manager_assessment_service:submit_assessment",
+    "app.modules.recruitment.manager_assessment_service:create_invites",
+    "app.modules.recruitment.manager_assessment_service:revoke_invite",
+    "app.modules.recruitment.manager_assessment_service:resend_invite",
+    "app.modules.recruitment.manager_assessment_service:extend_invite",
+    # The evaluator's public sheet: no tenant in the signature, the row is
+    # written in-body once the invite is resolved (``assessment_invite.*``).
+    "app.modules.recruitment.manager_assessment_public:public_accept_consent",
+    "app.modules.recruitment.manager_assessment_public:public_decline",
+    "app.modules.recruitment.manager_assessment_public:public_update_name",
+    "app.modules.recruitment.manager_assessment_public:public_submit",
+    # ... only when the text changed, and only its length.
+    "app.modules.recruitment.manager_assessment_public:public_save_final_notes",
+    # ... only on a refusal of a known invite (``access_denied``); a link whose
+    # candidate or vacancy is archived is refused, and written, further on.
+    "app.modules.recruitment.manager_assessment_public:resolve_invite_by_token",
+    # Cache hit of an interview analysis: its only caller,
+    # ``enqueue_analyze_or_cached``, writes the ``interview.analyze`` row.
+    "app.modules.recruitment.analysis_cache_service:apply_cached_analysis",
+    # The worker's body of a question-set generation: the recruiter's act
+    # is audited where it starts, on ``enqueue_question_set_generation``.
+    "app.modules.recruitment.question_service:generate_question_set",
 }
 
 
@@ -330,6 +376,8 @@ _ENTITY_ID_FALLBACK_PARAMS = (
     "assessment_id",
     "consent_id",
     "cv_id",
+    # Last on purpose: the order is the priority.
+    "question_id",
 )
 
 

@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum
@@ -43,6 +44,12 @@ from app.modules.assessment.models import (
     PDPVersion,
 )
 from app.modules.assessment.pdp_service import PDP_FINALIZED_STATUSES
+from app.modules.assessment.scope import (
+    AssessmentFacts,
+    AssessmentViewer,
+    assessment_facts_stmt,
+    withheld_from,
+)
 from app.modules.auth.models import User
 from app.modules.company.models import Division, SpecializationDivision
 from app.modules.competence.models import Competence
@@ -249,7 +256,9 @@ async def export_assessments_xlsx(
 
     result = await db.execute(
         select(Assessment)
-        .where(Assessment.tenant_id == tenant_id, *_assessee_scope(visible_employee_ids))
+        .where(
+            Assessment.tenant_id == tenant_id, *_assessee_scope(visible_employee_ids)
+        )
         .order_by(Assessment.created_at.desc())
     )
     assessments = result.scalars().all()
@@ -462,7 +471,9 @@ async def compare_cpa_rounds(
     tenant_id: uuid.UUID,
     cpa_id_1: uuid.UUID,
     cpa_id_2: uuid.UUID,
+    *,
     visible_employee_ids: set[uuid.UUID] | None,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Compare two CPA rounds: per-employee score changes.
 
@@ -470,11 +481,20 @@ async def compare_cpa_rounds(
     by assessee like every other assessment read. It is the assessment
     page's view of one's own people across rounds, so it stays on that
     scope rather than the round's author (HRP-640 fences the round's own
-    routes, ``cpa_scope``).
+    routes, ``cpa_scope``). The caller's own assessment, started by
+    somebody else and not done, stays out of the scores (HRP-1226).
     """
     scope = _assessee_scope(visible_employee_ids)
 
     async def _cpa_scores(cpa_id: uuid.UUID) -> dict:
+        round_rows = await db.execute(
+            assessment_facts_stmt(tenant_id).where(Assessment.cpa_id == cpa_id, *scope)
+        )
+        withheld = [
+            facts.id
+            for facts in (AssessmentFacts(*row) for row in round_rows)
+            if withheld_from(viewer, facts)
+        ]
         result = await db.execute(
             select(
                 Assessment.employee_id,
@@ -484,6 +504,7 @@ async def compare_cpa_rounds(
             .where(
                 Assessment.cpa_id == cpa_id,
                 Assessment.tenant_id == tenant_id,
+                Assessment.id.not_in(withheld),
                 *scope,
             )
             .group_by(Assessment.employee_id)
@@ -614,7 +635,6 @@ DEV_LOOP_DEFAULT_DYNAMICS_DAYS = int(DynamicsPeriod.quarter)
 _FINDING_EMPLOYEE_LIMIT = 5
 
 _passing_bar = issues.passing_bar
-_closed_against_previous = issues.closed_against_previous
 
 
 def _employee_display(emp: Employee) -> dict:
@@ -625,22 +645,6 @@ def _employee_display(emp: Employee) -> dict:
         "name": name,
         "division": emp.division.name if emp.division else None,
     }
-
-
-async def _active_done_results(
-    db: AsyncSession, tenant_id: uuid.UUID
-) -> tuple[dict[uuid.UUID, Employee], Sequence[Row], dict[uuid.UUID, list[Row]]]:
-    """Active employees, the tenant's done assessments (newest first) and
-    per-competence results for the done assessments of active employees.
-
-    Thin wrapper over ``employee.issues`` kept for ``my_loop``, which needs
-    the raw rows rather than the derived cohorts.
-    """
-    facts = await issues.collect_issue_facts(db, tenant_id)
-    return facts.active_by_id, facts.done_rows, facts.results_by_assessment
-
-
-_latest_done_by_employee = issues.latest_done_by_employee
 
 
 async def dev_loop(
@@ -928,9 +932,7 @@ async def _consume_ai_summary_budget(
         logger.warning("ai-summary budget check failed, allowing", exc_info=True)
         return
     if user_count is not None and user_count > _AI_SUMMARY_DAILY_PER_USER:
-        raise AppError(
-            "ai_summary_rate_limited", status.HTTP_429_TOO_MANY_REQUESTS
-        )
+        raise AppError("ai_summary_rate_limited", status.HTTP_429_TOO_MANY_REQUESTS)
     if tenant_count is None:
         return
     active = (
@@ -942,9 +944,7 @@ async def _consume_ai_summary_budget(
     ).scalar_one()
     cap = _AI_SUMMARY_DAILY_BASE + _AI_SUMMARY_DAILY_PER_EMPLOYEE * active
     if tenant_count > cap:
-        raise AppError(
-            "ai_summary_rate_limited", status.HTTP_429_TOO_MANY_REQUESTS
-        )
+        raise AppError("ai_summary_rate_limited", status.HTTP_429_TOO_MANY_REQUESTS)
 
 
 async def generate_dev_loop_summary(
@@ -1074,6 +1074,64 @@ def _dict_item_display(item: DictionaryItem | None) -> dict | None:
     }
 
 
+def _my_standing(rows: Sequence[Row], since: datetime) -> tuple[list[Row], int]:
+    """HRP-1419: the latest result of each competence, best first, and how many
+    of the person's gaps were closed on or after ``since``.
+
+    ``rows`` are one person's scored results, newest first. The ids break ties:
+    the lists built from this feed the payload fingerprint.
+    """
+    standing = sorted(
+        issues.latest_scored(rows).values(),
+        key=lambda r: (-r.percent, str(r.competence_id)),
+    )
+    return standing, len(issues.confirmed_closures(rows, since))
+
+
+async def _skill_holders(
+    db: AsyncSession, tenant_id: uuid.UUID, competence_ids: list[uuid.UUID]
+) -> Counter[uuid.UUID]:
+    """How many active people of the tenant hold each of ``competence_ids``:
+    their latest result of it is above the bar.
+
+    ``DISTINCT ON`` is ``issues.latest_scored`` in SQL: every open of the
+    personal loop runs this, so the history of the tenant stays in the database.
+    """
+    if not competence_ids:
+        return Counter()
+    rows = (
+        await db.execute(
+            select(
+                Assessment.employee_id,
+                AssessmentResult.competence_id,
+                AssessmentResult.percent,
+                Assessment.passing_score,
+            )
+            .join(Assessment, Assessment.id == AssessmentResult.assessment_id)
+            .join(AssessmentStatus, AssessmentStatus.id == Assessment.status_id)
+            .join(Employee, Employee.id == Assessment.employee_id)
+            .where(
+                Assessment.tenant_id == tenant_id,
+                AssessmentStatus.code == "done",
+                Employee.status == "active",
+                AssessmentResult.competence_id.in_(competence_ids),
+                AssessmentResult.percent.is_not(None),
+            )
+            .distinct(Assessment.employee_id, AssessmentResult.competence_id)
+            .order_by(
+                Assessment.employee_id,
+                AssessmentResult.competence_id,
+                *issues.NEWEST_FIRST,
+            )
+        )
+    ).all()
+    return Counter(
+        competence_id
+        for (_, competence_id), row in issues.latest_scored(rows).items()
+        if not issues.is_scored_gap(row)
+    )
+
+
 async def my_loop(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -1132,69 +1190,55 @@ async def my_loop(
                 Assessment.employee_id == employee.id,
                 AssessmentStatus.code == "done",
             )
-            .order_by(
-                Assessment.finished_at.desc().nulls_last(), Assessment.id.desc()
-            )
+            .order_by(*issues.NEWEST_FIRST)
         )
     ).all()
     my_results: dict[uuid.UUID, list[Row]] = {}
+    scored: Sequence[Row] = ()
     if my_done:
-        rows = (
+        scored = (
             await db.execute(
                 select(
                     AssessmentResult.assessment_id,
                     AssessmentResult.competence_id,
                     AssessmentResult.percent,
                     Competence.title,
+                    Assessment.employee_id,
+                    Assessment.passing_score,
+                    Assessment.finished_at,
                 )
+                .join(Assessment, Assessment.id == AssessmentResult.assessment_id)
                 .join(Competence, Competence.id == AssessmentResult.competence_id)
                 .where(
                     AssessmentResult.assessment_id.in_([r.id for r in my_done]),
                     AssessmentResult.percent.is_not(None),
                 )
+                .order_by(*issues.NEWEST_FIRST)
             )
         ).all()
-        for res in rows:
+        for res in scored:
             my_results.setdefault(res.assessment_id, []).append(res)
-        # Deterministic order: the query has no ORDER BY, and these lists
-        # feed the payload whose hash is the AI-summary cache key — a plan
-        # flip or row move must not silently invalidate the cache.
+        # Deterministic order: the query leaves the results of one assessment
+        # unordered, and these lists feed the payload whose hash is the
+        # AI-summary cache key — a plan flip or row move must not silently
+        # invalidate the cache.
         for res_list in my_results.values():
             res_list.sort(key=lambda r: (-r.percent, str(r.competence_id)))
 
     latest = my_done[0] if my_done else None
     latest_results = my_results.get(latest.id, []) if latest is not None else []
-    # Always an int: with no completed assessment ``latest_results`` is
-    # empty, so the bar is never read — and typing it as int keeps the
-    # shared is_gap() rule callable without a None dance at each site.
-    latest_bar = _passing_bar(latest.passing_score if latest else None)
-    latest_by_competence = {r.competence_id: r for r in latest_results}
+    standing, gaps_closed = _my_standing(scored, closed_cutoff)
 
     def _avg(results: list[Row]) -> int | None:
-        return round(sum(r.percent for r in results) / len(results)) if results else None
+        return (
+            round(sum(r.percent for r in results) / len(results)) if results else None
+        )
 
-    # Gaps: below the bar in my latest done assessment.
     gap_items = [
         {"competence_id": str(r.competence_id), "title": r.title, "percent": r.percent}
-        for r in sorted(latest_results, key=lambda r: r.percent)
-        if issues.is_gap(r.percent, latest_bar)
+        for r in sorted(standing, key=lambda r: r.percent)
+        if issues.is_scored_gap(r)
     ]
-
-    # Confirmed closures (same rule as the company loop, one employee).
-    gaps_closed = 0
-    if (
-        latest is not None
-        and latest.finished_at is not None
-        and latest.finished_at >= closed_cutoff
-    ):
-        passed_now = {
-            r.competence_id
-            for r in latest_results
-            if not issues.is_gap(r.percent, latest_bar)
-        }
-        gaps_closed = len(
-            _closed_against_previous(passed_now, my_done[1:], my_results)
-        )
 
     # My PDPs.
     my_pdps = (
@@ -1259,9 +1303,7 @@ async def my_loop(
                 "href": "/development?tab=todo",
             }
         )
-    overdue = [
-        p for p in open_pdps if p.deadline is not None and p.deadline < now
-    ]
+    overdue = [p for p in open_pdps if p.deadline is not None and p.deadline < now]
     if overdue:
         findings.append(
             {
@@ -1309,87 +1351,21 @@ async def my_loop(
             }
         )
 
-    # Strengths: my top competences at/above the bar + rare skills across
+    # Strengths: my top competences above the bar + rare skills across
     # the tenant. The bar filter mirrors gap_items/rare_skills — without it
     # an all-gaps employee would see their weakest scores praised as
     # strengths (and the coach LLM would congratulate them on failing).
+    passed = [r for r in standing if not issues.is_scored_gap(r)]
     top = [
         {"competence_id": str(r.competence_id), "title": r.title, "percent": r.percent}
-        for r in latest_results
-        if not issues.is_gap(r.percent, latest_bar)
-    ][:_STRENGTHS_TOP]
-    rare_skills: list[dict] = []
-    if latest_results:
-        # Lean tenant-wide pass: id-only employees, latest done assessment
-        # per employee, results for those assessments only — the full
-        # ``_active_done_results`` (Employee objects + every historical
-        # result) is dashboard-scale overkill here (review finding).
-        active_ids = set(
-            (
-                await db.execute(
-                    select(Employee.id).where(
-                        Employee.tenant_id == tenant_id,
-                        Employee.status == "active",
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        done_rows = (
-            await db.execute(
-                select(
-                    Assessment.id,
-                    Assessment.employee_id,
-                    Assessment.passing_score,
-                )
-                .join(AssessmentStatus, AssessmentStatus.id == Assessment.status_id)
-                .where(
-                    Assessment.tenant_id == tenant_id,
-                    AssessmentStatus.code == "done",
-                )
-                .order_by(
-                    Assessment.finished_at.desc().nulls_last(),
-                    Assessment.id.desc(),
-                )
-            )
-        ).all()
-        tenant_latest = _latest_done_by_employee(done_rows, active_ids)
-        holders: dict[uuid.UUID, int] = {}
-        if tenant_latest:
-            bar_by_assessment = {
-                row.id: _passing_bar(row.passing_score)
-                for row in tenant_latest.values()
-            }
-            passed_rows = (
-                await db.execute(
-                    select(
-                        AssessmentResult.assessment_id,
-                        AssessmentResult.competence_id,
-                        AssessmentResult.percent,
-                    ).where(
-                        AssessmentResult.assessment_id.in_(bar_by_assessment),
-                        AssessmentResult.percent.is_not(None),
-                    )
-                )
-            ).all()
-            for passed in passed_rows:
-                if not issues.is_gap(
-                    passed.percent, bar_by_assessment[passed.assessment_id]
-                ):
-                    holders[passed.competence_id] = (
-                        holders.get(passed.competence_id, 0) + 1
-                    )
-        rare_skills = [
-            {
-                "competence_id": str(r.competence_id),
-                "title": r.title,
-                "percent": r.percent,
-            }
-            for r in latest_results
-            if not issues.is_gap(r.percent, latest_bar)
-            and holders.get(r.competence_id, 0) <= _RARE_SKILL_MAX_HOLDERS
-        ]
+        for r in passed[:_STRENGTHS_TOP]
+    ]
+    holders = await _skill_holders(db, tenant_id, [r.competence_id for r in passed])
+    rare_skills = [
+        {"competence_id": str(r.competence_id), "title": r.title, "percent": r.percent}
+        for r in passed
+        if holders.get(r.competence_id, 0) <= _RARE_SKILL_MAX_HOLDERS
+    ]
 
     # Growth: the next rung on my specialization ladder and what's missing.
     growth = None
@@ -1429,21 +1405,16 @@ async def my_loop(
                 .all()
             )
             next_bar = _passing_bar(nxt.passing_score)
+            percents = {r.competence_id: r.percent for r in standing}
             missing = [
                 {
                     "competence_id": str(link.competence_id),
                     "title": link.competence.title,
-                    "percent": (
-                        latest_by_competence[link.competence_id].percent
-                        if link.competence_id in latest_by_competence
-                        else None
-                    ),
+                    "percent": percents.get(link.competence_id),
                 }
                 for link in links
-                if link.competence_id not in latest_by_competence
-                or issues.is_gap(
-                    latest_by_competence[link.competence_id].percent, next_bar
-                )
+                if link.competence_id not in percents
+                or issues.is_gap(percents[link.competence_id], next_bar)
             ]
             # Deterministic order for the fingerprint (query has no ORDER BY).
             missing.sort(key=lambda m: (m["title"], m["competence_id"]))
@@ -1561,9 +1532,7 @@ async def generate_my_loop_summary(
         growth = {
             **growth,
             "current_grade": _localized_dict_label(growth["current_grade"], language),
-            "specialization": _localized_dict_label(
-                growth["specialization"], language
-            ),
+            "specialization": _localized_dict_label(growth["specialization"], language),
             "next_grade": _localized_dict_label(growth["next_grade"], language),
         }
     prompt = prompts.MY_LOOP_SUMMARY.format(

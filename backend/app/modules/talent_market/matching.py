@@ -32,6 +32,9 @@ from app.modules.talent_market.models import (
 
 logger = logging.getLogger(__name__)
 
+# Aware, like the ``finished_at`` it stands in for: a naive one does not compare.
+_UNDATED = datetime.min.replace(tzinfo=UTC)
+
 
 async def _fetch_match_inputs(
     db: AsyncSession, card_id: uuid.UUID
@@ -500,7 +503,7 @@ async def _last_passed_percents(
     needed_asmt_ids: set[uuid.UUID] = set()
     for key, lst in candidates.items():
         lst.sort(
-            key=lambda t: (t[1] or datetime.min, str(t[0])),
+            key=lambda t: (t[1] or _UNDATED, str(t[0])),
             reverse=True,
         )
         asmt_id, _, fallback = lst[0]
@@ -701,7 +704,7 @@ async def _employee_qualifies(
     score = _comp_percent_from_map(comp_rows, last_by_comp)
     if score is None:
         return False, None
-    threshold = card.match_percent if card.match_percent is not None else 80
+    threshold = card.match_percent
     return score >= threshold, score
 
 

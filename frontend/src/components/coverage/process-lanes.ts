@@ -1,22 +1,25 @@
-// HRP-1280: the one rule the process screen reads - which lane a step is in,
-// who is on it, what is still open on it, and what the four To finish items
-// count. The map, the table, the step panel and To finish all go through
-// here, so they cannot disagree; the backend's `coverage.summary_of` counts
-// the same four items for the list page.
+// HRP-1280: the one place the process screen reads a step through - which
+// lane it is in, who is on it, what is still open on it, and what the four
+// To finish items count. The map, the table, the step panel and To finish
+// all go through here, so they cannot disagree. HRP-1396: the lane, the open
+// items, whether AI does the step and whether it waits for its AI role are the
+// backend's words, on the row (`lane`, `open_items`, `ai_step`,
+// `awaits_role`) - read here, not worked out again; the list page's counts
+// (`coverage.summary_of`) come off the same rows.
 
 import {
-  CANDIDATE_MODES,
   TODO_KEYS,
   type AutomationMode,
   type Coverage,
-  type CoverageHours,
+  type CoverageListSummary,
   type CoverageHuman,
   type CoverageStep,
+  type Lane,
   type TodoKey,
 } from "@/lib/api/work";
 
-/** The three lanes: AI does it, AI drafts and a person checks, people do it. */
-export type Lane = "ai" | "review" | "people";
+/** The three lanes; the type is the wire's (`CoverageStep.lane`). */
+export type { Lane };
 export const LANES: Lane[] = ["ai", "review", "people"];
 
 /** Catalog keys, written out so the orphan-key guard sees them. */
@@ -40,15 +43,13 @@ const LANE_LABEL_CODE: Record<Exclude<Lane, "people">, string> = {
   review: "laneReviewCode",
 };
 
-/** A step's lane follows the bucket its hours go to (`coverage.bucket_of`):
- * a blocked step and one only a person can be on (out of scope) are
- * people's. A step not classified yet is in no bucket; it is drawn with
- * people, who do it today, and counts in no lane's figures. */
-export function laneOf(row: Pick<CoverageStep, "mode" | "in_scope">): Lane {
-  if (!row.in_scope) return "people";
-  if (row.mode === "automatable") return "ai";
-  if (row.mode === "draft_then_review" || row.mode === "review_required") return "review";
-  return "people";
+/** A step's lane is the backend's word (`coverage.lane_of`): where its mode
+ * puts it - a blocked step and one only a person can be on (out of scope)
+ * are people's. Its hours may count in another (`hours_lane`, HRP-1416). A
+ * step not classified yet has no lane; it is drawn with people, who do it
+ * today, and counts in no lane's figures. */
+export function laneOf(row: Pick<CoverageStep, "lane">): Lane {
+  return row.lane ?? "people";
 }
 
 /** A hand override puts the step in a lane; one mode stands for each. */
@@ -70,43 +71,13 @@ export interface TodoContext {
   botsRequired: boolean;
 }
 
-function agentRow(row: CoverageStep): boolean {
-  return row.verdict === "agent" && !!row.mode && CANDIDATE_MODES.includes(row.mode);
-}
-
-/** What is still open on a step, in the order the next action is picked. A
- * step waiting for its AI role asks for the role - a bot's item, or the
- * people's on a demo, which has no bots item - not for a person
- * (`coverage.summary_of` counts it the same way). HRP-1323: whether the bot
- * instruction is asked for is the backend's word (`needs_instruction`) - a
- * step whose bot already reports its runs does not ask. */
-export function stepTodos(row: CoverageStep, ctx: TodoContext): TodoKey[] {
-  const out: TodoKey[] = [];
-  const noRole = awaitingRole(row) && !row.agent;
-  const waits = row.todo === "no_owner" || row.todo === "unassigned";
-  // On a demo there is no bots item: a step waiting for its role waits with
-  // the people, so it is never open nowhere.
-  if ((waits && !noRole) || (noRole && !ctx.botsRequired)) out.push("people");
-  if (row.needs_accountable) out.push("checkers");
-  // HRP-1324: code needs no bot.
-  if (ctx.botsRequired && ((agentRow(row) && !row.agent?.agent_id && !codeDoes(row)) || noRole)) out.push("bots");
-  if (row.needs_instruction) out.push("instructions");
-  return out;
-}
-
-/** HRP-863 (decision 2026-09-21): the company put the step in an AI lane
- * by hand, nobody is assigned, and it has named no AI role and no bot yet.
- * Until it does, the step makes no claim against its word - no AI quality,
- * no "Nobody yet" - and asks for the role. */
-export function awaitingRole(row: CoverageStep): boolean {
-  return (
-    !!row.mode_manual &&
-    !!row.mode &&
-    CANDIDATE_MODES.includes(row.mode) &&
-    row.executors.length === 0 &&
-    !row.agent?.agent_id &&
-    !row.agent?.pack_manual
-  );
+/** What is still open on a step, in the order the next action is picked -
+ * the backend's word (`coverage.open_items`), which knows the demo: a step
+ * waiting for its AI role asks for the role - a bot's item, or the people's
+ * on a demo, which has no bots item - not for a person, and code needs no
+ * bot (HRP-1324). */
+export function stepTodos(row: CoverageStep): TodoKey[] {
+  return row.open_items;
 }
 
 type NextAction =
@@ -130,12 +101,12 @@ export const NEXT_ACTION_LABEL: Record<NextAction, string> = {
 };
 
 /** The one button a step's row offers: its first open item. */
-export function nextAction(row: CoverageStep, ctx: TodoContext): NextAction | null {
-  const first = stepTodos(row, ctx)[0];
-  if (first === "people" && awaitingRole(row) && !row.agent) return "choose_role";
+export function nextAction(row: CoverageStep): NextAction | null {
+  const first = stepTodos(row)[0];
+  if (first === "people" && row.awaits_role && !row.agent) return "choose_role";
   if (first === "people") return row.verdict === "gap" ? "assign_or_hire" : "assign";
   if (first === "checkers") return laneOf(row) === "review" ? "name_checker" : "name_owner";
-  if (first === "bots") return awaitingRole(row) && !row.agent ? "choose_role" : "connect_bot";
+  if (first === "bots") return row.awaits_role && !row.agent ? "choose_role" : "connect_bot";
   if (first === "instructions") return "create_instruction";
   return null;
 }
@@ -159,7 +130,7 @@ export function toFinish(steps: CoverageStep[], ctx: TodoContext): FinishItem[] 
     .map((key) => ({ key, stepIds: [], roles: 0 }));
   const packs = new Set<string>();
   for (const row of steps)
-    for (const key of stepTodos(row, ctx)) {
+    for (const key of stepTodos(row)) {
       items.find((i) => i.key === key)?.stepIds.push(row.step_id);
       if (key === "bots") packs.add(row.agent?.pack_id ?? row.step_id);
     }
@@ -172,7 +143,20 @@ export function toFinish(steps: CoverageStep[], ctx: TodoContext): FinishItem[] 
  * step is marked so, or its bot is code. The step's chip, card and panel
  * say "Code", not "AI". */
 export function codeDoes(row: CoverageStep): boolean {
-  return !!row.code_does;
+  return row.code_does;
+}
+
+/** A model of an AI role does the step: the backend's word (`ai_step`), and
+ * not code (HRP-1324). Its steps are the role's - in the AI roles guide and in
+ * a series of a bot put on them. */
+export function roleStep(row: CoverageStep): boolean {
+  return row.ai_step && !!row.agent?.pack_code && !codeDoes(row);
+}
+
+/** A step of the role `packId` no bot stands on: the ones a bot of the role is
+ * offered to (the AI roles guide, HRP-1407's question). */
+export function wantsBot(row: CoverageStep, packId: string | null): boolean {
+  return roleStep(row) && row.agent?.pack_id === packId && !row.agent?.agent_id;
 }
 
 /** HRP-1324: the name of the code bot on the step; null without one. */
@@ -204,16 +188,16 @@ export type Who =
 /** The person the match puts first: the sole one, else the best candidate. */
 export function suggestionOf(row: CoverageStep): CoverageHuman | null {
   if (row.human && row.human.label !== "assigned") return row.human;
-  return row.candidates?.[0] ?? null;
+  return row.candidates[0] ?? null;
 }
 
 export function whoOf(row: CoverageStep): Who {
   if (row.executors.length > 0) return { kind: "assigned", people: row.executors };
   if (row.verdict === "unclassified") return { kind: "unclassified" };
-  if (awaitingRole(row) && !row.agent) return { kind: "awaiting_role" };
+  if (row.awaits_role && !row.agent) return { kind: "awaiting_role" };
   // An AI role that matches a step people do (set by hand) does not do it.
   const lane = laneOf(row);
-  if (row.verdict === "agent" && row.agent && lane !== "people")
+  if (row.ai_step && row.agent)
     return row.agent.agent_id && row.agent.agent_name
       ? { kind: "bot", name: row.agent.agent_name }
       : { kind: "role", packCode: row.agent.pack_code };
@@ -225,7 +209,8 @@ export function whoOf(row: CoverageStep): Who {
 interface HoursSummary {
   /** People's yearly hours on the process today. */
   before: number;
-  /** What stays with people once AI takes its part: checking + people-only. */
+  /** What stays with people once AI takes its part: checking, and the
+   * steps people do - one of an AI lane with no AI role too (HRP-1416). */
   after: number;
   checking: number;
   peopleOnly: number;
@@ -233,7 +218,7 @@ interface HoursSummary {
   freedPercent: number | null;
 }
 
-export function hoursSummary(h: CoverageHours): HoursSummary {
+export function hoursSummary(h: CoverageListSummary["hours"]): HoursSummary {
   const after = h.to_review_after + h.stays;
   return {
     before: h.total,
@@ -244,20 +229,22 @@ export function hoursSummary(h: CoverageHours): HoursSummary {
   };
 }
 
-/** A step's yearly hours after AI takes its part; null without an estimate
- * and for a step not classified yet, which no figure counts. */
+/** A step's yearly hours after AI takes its part, by the lane they count in
+ * (`hours_lane`); null without an estimate and for a step not classified
+ * yet, which no figure counts. */
 export function hoursAfter(row: CoverageStep): number | null {
   if (row.hours_per_year === null || row.verdict === "unclassified") return null;
-  const lane = laneOf(row);
-  if (lane === "ai") return 0;
-  if (lane === "review") return (row.hours_per_year * (row.review_human_share ?? 0)) / 100;
+  if (row.hours_lane === "ai") return 0;
+  if (row.hours_lane === "review") return (row.hours_per_year * (row.review_human_share ?? 0)) / 100;
   return row.hours_per_year;
 }
 
-/** Lane totals for the map's lane heads: steps, and hours before → after. */
+/** Lane totals for the map's lane heads: steps, and hours before → after. A
+ * step of an AI lane with no AI role is one of its steps, and its hours are
+ * among the people's (HRP-1416). */
 export function laneTotals(coverage: Coverage): Record<Lane, { steps: number; before: number; after: number }> {
   const h = coverage.hours;
-  // The steps behind the hours: a step not classified yet is in none.
+  // The steps drawn in the lane; one not classified yet is not counted.
   const count = (lane: Lane) =>
     coverage.steps.filter((s) => s.verdict !== "unclassified" && laneOf(s) === lane).length;
   return {
@@ -296,7 +283,7 @@ export function botNames(steps: CoverageStep[]): string[] {
   return [
     ...new Set(
       steps
-        .filter(agentRow)
+        .filter((s) => s.ai_step)
         .flatMap((s) => {
           const name = codeDoes(s) ? codeName(s) : s.agent?.agent_id ? s.agent.agent_name : null;
           return name ? [name] : [];

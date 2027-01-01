@@ -725,7 +725,8 @@ async def list_mass_exam_results(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     mass_exam_id: uuid.UUID,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    *,
+    visible_employee_ids: set[uuid.UUID] | None,
 ) -> list[dict]:
     me = await db.get(MassExam, mass_exam_id)
     if not me or me.tenant_id != tenant_id:
@@ -783,7 +784,8 @@ async def list_my_exams(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     employee_id: uuid.UUID | None = None,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    *,
+    visible_employee_ids: set[uuid.UUID] | None,
     todo_only: bool = False,
 ) -> list[dict]:
     query = (
@@ -931,7 +933,7 @@ async def get_exam_review(
     exam_id: uuid.UUID,
     *,
     acting_employee_id: uuid.UUID | None = None,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
 ) -> dict:
     """HRP-328: submitted-results view — the answer key is revealed.
 

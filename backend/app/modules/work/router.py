@@ -22,9 +22,10 @@ from app.core.sections import matrix_levels, require_section
 from app.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
+from app.modules.bot_skills import service as bot_skills_service
 from app.modules.recruitment.scope import vacancy_scope
 from app.modules.work import access, bundle, coverage, runs_service, service
-from app.modules.work.models import WorkContainer
+from app.modules.work.models import WorkContainer, WorkStepSkill
 from app.modules.work.schemas import (
     AccessOwnerRead,
     ApplyResult,
@@ -362,10 +363,19 @@ async def get_coverage(
     # ``current_user`` - reading its roles afterwards would lazy-load in an
     # async session.
     visible = await get_visible_employee_ids(db, current_user)
+    # HRP-1363: the row links to the skill for whoever may open it. The matrix
+    # alone is asked about the section: ``/auth/me`` still hides it from a
+    # reader whose first skill this is, and the link is what tells the screen
+    # to read the account again.
+    skill_ids: dict[uuid.UUID, uuid.UUID] = {}
+    if (await matrix_levels(db, current_user))["bot-skills"] != "none":
+        skill_ids = await bot_skills_service.visible_step_skills(
+            db, actor, [row["step_id"] for row in result["steps"]]
+        )
     # HRP-862: the list shows these figures without computing anything. Before
     # the redaction on purpose - the summary carries no people to redact.
     await coverage.remember_summary(db, actor.tenant_id, container_id, result)
-    return coverage.redact_people(result, visible=visible)
+    return coverage.redact_people(result, visible=visible, skill_ids=skill_ids)
 
 
 @router.get("/containers/{container_id}/gaps", response_model=list[GapRead])
@@ -497,6 +507,17 @@ async def get_talent_card_origin(
 # --- Step skills (HRP-760) ---------------------------------------------------
 
 
+async def _skill_read(
+    db: AsyncSession, tenant_id: uuid.UUID, skill: WorkStepSkill
+) -> SkillRead:
+    """The one answer about a step's instruction: its generation is the
+    step's, the name and the text are what the platform hands out."""
+    name, content, in_library = await runs_service.delivered(db, tenant_id, skill)
+    return SkillRead.model_validate(skill).model_copy(
+        update={"skill_name": name, "content": content, "in_library": in_library}
+    )
+
+
 @router.post("/steps/{step_id}/skill", response_model=SkillRead, status_code=202)
 async def generate_step_skill(
     step_id: uuid.UUID,
@@ -507,7 +528,7 @@ async def generate_step_skill(
     it. Queued (W6, §5.12): the row comes back ``generating`` and the
     screen polls ``GET`` until it is ready. Prechecked before the row is
     claimed, so a tenant without credits is refused rather than left with
-    a row that blocks the button for three minutes."""
+    a row that blocks the button until it goes stale."""
     action = service.BILLING_ACTION_SKILL
     cost = await billing_hooks.resolve_cost(db, actor.tenant_id, action)
     await billing_hooks.precheck_action(
@@ -552,8 +573,9 @@ async def generate_step_skill(
         # The row is already committed as generating and nothing will run
         # it: the hold was refused (a parallel request took the last of the
         # balance between the precheck and here) or the queue is down. Left
-        # alone it would block the button until it goes stale three minutes
-        # from now, and a hold would sit on the balance until the sweep.
+        # alone it would block the button until it goes stale
+        # (``SKILL_GENERATING_TIMEOUT``), and a hold would sit on the balance
+        # until the sweep.
         await db.rollback()
         await billing_hooks.release_action(
             db,
@@ -576,7 +598,7 @@ async def generate_step_skill(
             code=exc.code if isinstance(exc, AppError) else "service_error",
         )
         raise
-    return row
+    return await _skill_read(db, actor.tenant_id, row)
 
 
 @router.get("/steps/{step_id}/skill", response_model=SkillRead)
@@ -587,12 +609,11 @@ async def get_step_skill(
 ):
     """The step's bot instruction and where its generation stands. HRP-1295:
     as handed out - with "Report each run" once the step's bot has a run
-    key; the stored file is not touched."""
+    key; the stored file is not touched. HRP-1363: the text is the current
+    version of the step's skill in the library, for every reader of the
+    process, whoever may open the skill there."""
     skill = await service.get_step_skill(db, actor.tenant_id, step_id)
-    read = SkillRead.model_validate(skill)
-    return read.model_copy(
-        update={"content": await runs_service.delivered(db, actor.tenant_id, skill)}
-    )
+    return await _skill_read(db, actor.tenant_id, skill)
 
 
 @router.get("/steps/{step_id}/skill/download")
@@ -605,7 +626,7 @@ async def download_step_skill(
     out. The name is fixed ASCII (the Agent Skills format wants
     ``SKILL.md``), so no RFC 5987 encoding is needed."""
     skill = await service.get_step_skill(db, actor.tenant_id, step_id)
-    content = await runs_service.delivered(db, actor.tenant_id, skill)
+    _name, content, _ = await runs_service.delivered(db, actor.tenant_id, skill)
     if content is None:
         raise AppError("work_skill_not_found", 404)
     return Response(

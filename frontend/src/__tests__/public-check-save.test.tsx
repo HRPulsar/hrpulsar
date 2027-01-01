@@ -52,6 +52,15 @@ vi.mock("@/lib/api/public-check", async (importOriginal) => ({
   ...api,
 }));
 
+// jsdom has no layout and no ResizeObserver (the description, HRP-1379).
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
 const { SaveResults, PRIVACY_URL } = await import("@/components/public-check/save-results");
 const { ResultView } = await import("@/components/public-check/result-view");
 const { CheckResultPage } = await import("@/components/public-check/check-result");
@@ -517,7 +526,22 @@ describe("my checks", () => {
         shares: null,
         hours: { total: 0, moves: 0, to_review: 0, stays: 0, to_review_after: 0, freed: 0, unestimated: 0 },
         money: null,
-        buckets: { moves: [], to_review: [], stays: [] },
+        buckets: {
+          moves: [],
+          to_review: [],
+          stays: [
+            {
+              position: 4,
+              title: "Sign the report",
+              description: null,
+              codes: [],
+              hours_per_run: null,
+              runs_per_year: null,
+              hours_per_year: null,
+              reason: { mode: null, codes: [], responsibility: "none", output_type: "draft" },
+            },
+          ],
+        },
         out_of_scope: [],
       },
     });
@@ -527,6 +551,9 @@ describe("my checks", () => {
     await settle();
     expect(api.getSaved).toHaveBeenCalledWith("m-1", "c-2");
     expect(byId("check-result")).not.toBeNull();
+    // HRP-1379: the text and the numbers as on the page of the link.
+    expect(byId("check-description")!.textContent).toBe("Close the month.");
+    expect(byId("check-list-stays")!.querySelector("h3")!.textContent).toBe("4. Sign the report");
     expect(byId("check-save")).toBeNull();
     expect(byId("check-saved-back")!.getAttribute("href")).toBe("/my/m-1");
   });

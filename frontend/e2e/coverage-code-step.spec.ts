@@ -59,9 +59,17 @@ test("a step a code bot does: role, the code's name, Not done by code", async ({
 
   // "Not done by code": an AI step again - the instruction is asked for, the
   // code's name field and the name are gone, the bot is offered back.
+  // Pressed with another name typed and not left: the first press counts, and
+  // that name is not saved - paid for - on the way (HRP-1417).
+  const patches: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PATCH" && r.url().endsWith(`/work/steps/${step.id}`)) patches.push(r.postDataJSON());
+  });
+  await field.fill("Go");
   await page.getByTestId(`coverage-btn-not-code-${step.id}`).click();
   await expect(page.getByTestId(`coverage-btn-get-skill-${step.id}`)).toBeVisible({ timeout: 10000 });
   await expect(page.getByTestId(`coverage-code-name-${step.id}`)).toHaveCount(0);
+  expect(patches).toEqual([{ by_code: false, code_name: null, manual_agent_id: null }]);
   await expect(page.getByTestId(`coverage-match-row-${step.id}`).first()).not.toContainText("Python");
   await expect(page.getByTestId(`coverage-btn-put-bot-${step.id}-${bot}`)).toBeVisible();
 });

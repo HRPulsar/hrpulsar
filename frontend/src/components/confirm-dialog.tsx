@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import {
   Dialog,
@@ -37,6 +37,9 @@ interface ConfirmDialogProps {
   // apply) needs to tell them apart in a spec. Defaults keep the shared ids.
   confirmTestId?: string;
   cancelTestId?: string;
+  // Where the focus goes on close, for a confirm that takes its own button
+  // off the page. By default it is back to that button.
+  finalFocus?: ComponentProps<typeof DialogContent>["finalFocus"];
 }
 
 export function ConfirmDialog({
@@ -53,13 +56,18 @@ export function ConfirmDialog({
   confirmDisabled,
   confirmTestId = "confirm-dialog-btn-confirm",
   cancelTestId = "confirm-dialog-btn-cancel",
+  finalFocus,
 }: ConfirmDialogProps) {
   const t = useTranslations("common");
   const resolvedConfirmLabel = confirmLabel ?? t("delete");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" data-testid="confirm-dialog">
+      <DialogContent
+        className="sm:max-w-md"
+        finalFocus={finalFocus}
+        data-testid="confirm-dialog"
+      >
         <DialogHeader>
           <DialogTitle data-testid="confirm-dialog-title">{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

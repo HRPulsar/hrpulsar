@@ -352,7 +352,11 @@ async def _own_exams(db: AsyncSession, current_user: User, tab: ExamTab) -> list
     if own is None:
         return []
     return await service.list_my_exams(
-        db, current_user.tenant_id, employee_id=own.id, todo_only=tab == "todo"
+        db,
+        current_user.tenant_id,
+        employee_id=own.id,
+        visible_employee_ids=None,
+        todo_only=tab == "todo",
     )
 
 

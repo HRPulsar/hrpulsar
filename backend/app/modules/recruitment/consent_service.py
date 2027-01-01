@@ -612,17 +612,15 @@ async def sign_consent(
             .where(Candidate.id == request.candidate_id)
         )
     ).scalar_one_or_none()
-    candidate_name = None
-    if candidate_obj and candidate_obj.person:
-        p = candidate_obj.person
-        candidate_name = f"{p.first_name} {p.last_name}".strip()
     await _publish_event(
         "recruitment.consent.signed",
         {
             "tenant_id": str(request.tenant_id),
             "consent_request_id": str(request.id),
             "candidate_id": str(request.candidate_id),
-            "candidate_name": candidate_name,
+            "candidate_name": (
+                candidate_display_name(candidate_obj, fallback="") or None
+            ),
             "requested_by": str(request.requested_by) if request.requested_by else None,
             "signed_at": now.isoformat(),
         },

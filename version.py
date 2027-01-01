@@ -1,2 +1,2 @@
-__version__ = "2.8.2"
-__last_commit__ = "8fac8e4d"
+__version__ = "2.9.0"
+__last_commit__ = "dda0c849f"

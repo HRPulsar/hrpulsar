@@ -94,7 +94,7 @@ class TestListAssessmentsGroupedFilters:
         await service.change_status(db, tenant.id, a_cancel["id"], "cancelled")
 
         items, total = await service.list_assessments_grouped(
-            db, tenant.id, status_codes=["cancelled"]
+            db, tenant.id, status_codes=["cancelled"], visible_employee_ids=None
         )
         assert total == 1
         assert len(items) == 1
@@ -117,7 +117,7 @@ class TestListAssessmentsGroupedFilters:
         _360 = await _make_assessment(db, tenant, user, emp2, type_code="360")
 
         items, total = await service.list_assessments_grouped(
-            db, tenant.id, type_codes=["360"]
+            db, tenant.id, type_codes=["360"], visible_employee_ids=None
         )
         assert total == 1
         assert items[0]["assessment"]["type_code"] == "360"
@@ -135,7 +135,9 @@ class TestListAssessmentsGroupedFilters:
         await _make_assessment(db, tenant, user, employee, title="Quarterly Review")
         await _make_assessment(db, tenant, user, emp2, title="Annual Sync")
 
-        items, total = await service.list_assessments_grouped(db, tenant.id, search="quarterly")
+        items, total = await service.list_assessments_grouped(
+            db, tenant.id, search="quarterly", visible_employee_ids=None
+        )
         assert total == 1
         assert items[0]["assessment"]["title"] == "Quarterly Review"
 
@@ -162,7 +164,12 @@ class TestListAssessmentsGroupedFilters:
             await _make_assessment(db, tenant, user, emp, title=f"Draft-{i}")
 
         items, total = await service.list_assessments_grouped(
-            db, tenant.id, skip=0, limit=3, status_codes=["cancelled"]
+            db,
+            tenant.id,
+            skip=0,
+            limit=3,
+            status_codes=["cancelled"],
+            visible_employee_ids=None,
         )
         assert total == 5, "Filtered total must reflect only the cancelled rows"
         assert len(items) == 3, "First page returns at most `limit` rows"

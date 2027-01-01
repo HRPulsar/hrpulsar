@@ -10,14 +10,22 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_PASSING_SCORE } from "@/lib/employee-issues";
+
 const SOURCE = readFileSync(
   resolve(__dirname, "../components/assessment/criteria-sheet.tsx"),
   "utf8",
 );
 
 describe("criteria-sheet passing_score (HRP-183 REDO)", () => {
-  it("declares the default constant at 75", () => {
-    expect(SOURCE).toMatch(/const DEFAULT_PASSING_SCORE = 75;/);
+  // HRP-1387: the sheet keeps no copy of the default - it takes the one the
+  // match chip reads, which a backend test holds to the backend's value.
+  it("takes the default from the shared constant, which is 75", () => {
+    expect(SOURCE).toMatch(
+      /import \{[^}]*\bDEFAULT_PASSING_SCORE\b[^}]*\} from "@\/lib\/employee-issues";/,
+    );
+    expect(SOURCE).not.toMatch(/const DEFAULT_PASSING_SCORE\b/);
+    expect(DEFAULT_PASSING_SCORE).toBe(75);
   });
 
   it("seeds useState from initial.passing_score when present", () => {

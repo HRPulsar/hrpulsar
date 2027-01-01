@@ -257,32 +257,9 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 if not interview.duration_seconds:
                     interview.duration_seconds = 600
                 interview.transcription_status = "completed"
-                interviewer_id = interview.interviewer_id
                 auto_process_requested = bool(interview.auto_process)
                 db.commit()
-                # Mirror the real path: emit N-05 transcript_ready so
-                # the interviewer still gets a notification.
-                try:
-                    from app.modules.recruitment.notifications import (
-                        notify_sync,
-                    )
-
-                    notify_sync(
-                        db,
-                        event="recruitment.interview.transcript_ready",
-                        tenant_id=uuid.UUID(tenant_id),
-                        recipient_ids=[interviewer_id] if interviewer_id else [],
-                        fallback_admins=True,
-                        context={
-                            "interview_id": interview_id,
-                            "candidate_name": None,
-                        },
-                    )
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "killswitch transcript notification failed for %s",
-                        interview_id,
-                    )
+                _notify_transcript_ready(db, interview, interview_id, tenant_id)
                 logger.info(
                     "Interview %s transcribed via demo-killswitch",
                     interview_id,
@@ -444,26 +421,9 @@ def transcribe_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 )
 
             interview.transcription_status = "completed"
-            interviewer_id = interview.interviewer_id
             auto_process_requested = bool(interview.auto_process)
             db.commit()
-            # R4c N-05: notify the interviewer that the transcript is ready.
-            try:
-                from app.modules.recruitment.notifications import notify_sync
-
-                notify_sync(
-                    db,
-                    event="recruitment.interview.transcript_ready",
-                    tenant_id=uuid.UUID(tenant_id),
-                    recipient_ids=[interviewer_id] if interviewer_id else [],
-                    fallback_admins=True,
-                    context={
-                        "interview_id": interview_id,
-                        "candidate_name": None,
-                    },
-                )
-            except Exception:  # noqa: BLE001
-                logger.exception("transcript notification failed for %s", interview_id)
+            _notify_transcript_ready(db, interview, interview_id, tenant_id)
             logger.info(
                 "Interview %s transcribed via %s", interview_id, result.provider
             )
@@ -741,6 +701,35 @@ def _candidate_name_for_cv(db, candidate_vacancy_id) -> str | None:
     return _candidate_name(db.get(Candidate, cv.candidate_id))
 
 
+def _notify_transcript_ready(db, interview, interview_id: str, tenant_id: str) -> None:
+    """R4c N-05: tell the interviewer that the transcript is ready.
+
+    Best-effort: the transcript is stored already. A query that failed here
+    leaves the transaction aborted, and the caller goes on in this session:
+    without the rollback its next query would mark the finished transcript
+    failed and have it recognised, and billed, again (HRP-1422).
+    """
+    try:
+        from app.modules.recruitment.notifications import notify_sync
+
+        notify_sync(
+            db,
+            event="recruitment.interview.transcript_ready",
+            tenant_id=uuid.UUID(tenant_id),
+            recipient_ids=[interview.interviewer_id] if interview.interviewer_id else [],
+            fallback_admins=True,
+            context={
+                "interview_id": interview_id,
+                "candidate_name": _candidate_name_for_cv(
+                    db, interview.candidate_vacancy_id
+                ),
+            },
+        )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("transcript notification failed for %s", interview_id)
+
+
 def _notify_analysis_result(
     db,
     *,
@@ -762,8 +751,10 @@ def _notify_analysis_result(
     turns into an absolute URL for email.
 
     Best effort: a notification failure must never fail the analysis
-    that already succeeded.
+    that already succeeded - hence the rollback, as in
+    ``_notify_transcript_ready``.
     """
+    cv_id = None
     try:
         from app.modules.recruitment.notifications import notify_sync
         from app.modules.recruitment.resume_analysis_service import (
@@ -772,14 +763,14 @@ def _notify_analysis_result(
 
         if cv is None:
             return
+        cv_id = cv.id
         # HRP-494 REDO: ``mode`` is the run's wire value ("resume_only" /
         # "full"), the events are named after the *notification* pair
         # (resume / full). Interpolating the mode straight into the
         # event built "recruitment.candidate.resume_only_analysis_ready",
-        # which is in no mapping, so ``notify_sync`` logged a warning and
-        # returned 0: every resume-only ready *and* failed notice was
-        # dropped silently. Only "full" happened to line up, which is why
-        # QA saw one email of the two.
+        # which is in no mapping, so ``notify_sync`` returned 0: every
+        # resume-only ready *and* failed notice was dropped. Only "full"
+        # happened to line up, which is why QA saw one email of the two.
         event_kind = "resume" if mode == "resume_only" else "full"
         event = (
             f"recruitment.candidate.{event_kind}_analysis_{'ready' if ok else 'failed'}"
@@ -802,9 +793,10 @@ def _notify_analysis_result(
             context=context,
         )
     except Exception:  # noqa: BLE001
-        logger.exception(
-            "analysis notification failed for cv %s", getattr(cv, "id", None)
-        )
+        db.rollback()
+        # Not ``cv.id``: the rollback expired it, and reading it back raises
+        # when the database is the thing that failed.
+        logger.exception("analysis notification failed for cv %s", cv_id)
 
 
 def _current_resume_hash_sync(db, tenant_id, candidate_id):
@@ -1394,18 +1386,14 @@ def analyze_interview_task(self, interview_id: str, tenant_id: str) -> dict:
                 resume_summary=(str(latest_resume)[:4000] if latest_resume else None),
             )
 
-            from app.modules.ai.model_catalog_service import (
-                resolve_dispatch_model_sync,
-            )
-            from app.modules.ai.providers import resolve_generation_target_sync
+            from app.modules.ai import runtime as ai_runtime
 
             # HRP-987: resolved before the stage bump - a model refused
             # with no replacement fails pre-LLM, where cancel still refunds.
-            creds = resolve_generation_target_sync(db, interview.tenant_id, None)
             # HRP-500 (review #5): this worker holds a sync Session, so
             # llm_client cannot run the catalog kill-switch for it —
-            # resolve the dispatched id here instead.
-            model = resolve_dispatch_model_sync(db, creds.model)
+            # the dispatched id is resolved here instead.
+            creds, model = ai_runtime.resolve_dispatch_sync(db, interview.tenant_id)
 
             if pending_run is not None:
                 # HRP-270: ``competences`` is the first LLM-spending
@@ -1880,18 +1868,14 @@ def analyze_resume_only_task(self, run_id: str, tenant_id: str) -> dict:
                 candidate_name=candidate_name,
             )
 
-            from app.modules.ai.model_catalog_service import (
-                resolve_dispatch_model_sync,
-            )
-            from app.modules.ai.providers import resolve_generation_target_sync
+            from app.modules.ai import runtime as ai_runtime
 
             # HRP-987: resolved before the stage bump - a model refused
             # with no replacement fails pre-LLM, where cancel still refunds.
-            creds = resolve_generation_target_sync(db, run.tenant_id, None)
             # HRP-500 (review #5): sync Session — llm_client cannot apply
-            # the catalog kill-switch here, so resolve the dispatched id
-            # up front.
-            model = resolve_dispatch_model_sync(db, creds.model)
+            # the catalog kill-switch here, so the dispatched id is
+            # resolved up front.
+            creds, model = ai_runtime.resolve_dispatch_sync(db, run.tenant_id)
 
             # HRP-270: each stage commit is a checkpoint for the cancel
             # endpoint's refund decision. ``competences`` is the first

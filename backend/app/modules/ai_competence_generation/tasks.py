@@ -13,21 +13,25 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
 from app.core import ai_usage_hooks, billing_hooks
 from app.core.celery_app import celery
 from app.core.llm_sanitize import sanitize_user_refinement
-from app.database import make_async_engine
+
+# The old names stay: the code below calls them, and tests swap them here.
+from app.core.task_runner import run_with_async_session as _run_with_async_session
 from app.modules.ai import model_registry
+from app.modules.ai import runtime as ai_runtime
+from app.modules.ai.runtime import generate_with_retries as _generate_with_retries
 
 if TYPE_CHECKING:
     from app.modules.ai_competence_generation.models import (
@@ -64,7 +68,9 @@ async def _broadcast_session_update(
             payload["payload"]["error_code"] = error_code
         if error_message:
             payload["payload"]["error_message"] = error_message
-        await manager.publish_to_user(str(tenant_id), str(user_id), payload)
+        await manager.publish_to_user(
+            str(tenant_id), str(user_id), payload, heed_pause=False
+        )
     except Exception:
         logger.exception("compgen ws broadcast failed")
 
@@ -103,6 +109,8 @@ async def _broadcast_progress(
             payload["payload"]["total"] = total
         if current is not None:
             payload["payload"]["current"] = current
+        # Heeds the pause: a tree sends hundreds of these, each would wait out
+        # the timeout of a silent Redis.
         await manager.publish_to_user(str(tenant_id), str(user_id), payload)
     except Exception:
         logger.exception("compgen progress broadcast failed")
@@ -164,17 +172,20 @@ async def _stream_progress_after_parse(
         tenant_id, user_id, session_id, "competences", total=comps, current=comps
     )
     if inds > 0:
-        for current in range(1, inds + 1):
-            await _broadcast_progress(
-                tenant_id,
-                user_id,
-                session_id,
-                "indicators",
-                total=inds,
-                current=current,
-            )
-            if current < inds:
-                await asyncio.sleep(PROGRESS_INDICATOR_STEP_DELAY_S)
+        from app.core.websocket import manager
+
+        async with manager.one_client():
+            for current in range(1, inds + 1):
+                await _broadcast_progress(
+                    tenant_id,
+                    user_id,
+                    session_id,
+                    "indicators",
+                    total=inds,
+                    current=current,
+                )
+                if current < inds:
+                    await asyncio.sleep(PROGRESS_INDICATOR_STEP_DELAY_S)
     else:
         await _broadcast_progress(
             tenant_id, user_id, session_id, "indicators", total=0, current=0
@@ -183,30 +194,6 @@ async def _stream_progress_after_parse(
         await _broadcast_progress(
             tenant_id, user_id, session_id, "matrix", total=comps, current=comps
         )
-
-
-def _run_with_async_session(
-    coro_factory: Callable[[async_sessionmaker[AsyncSession]], Awaitable[Any]],
-) -> Any:
-    """Same short-lived-engine pattern used by app.modules.ai.tasks."""
-
-    async def _inner() -> Any:
-        engine = make_async_engine(
-            settings.database_url,
-            pool_size=2,
-            max_overflow=2,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-        session_factory = async_sessionmaker(
-            engine, class_=AsyncSession, expire_on_commit=False
-        )
-        try:
-            return await coro_factory(session_factory)
-        finally:
-            await engine.dispose()
-
-    return asyncio.run(_inner())
 
 
 # ---------------------------------------------------------------------------
@@ -433,94 +420,6 @@ def _annotate_group_augment_snapshot(
     for top_group in payload.get("groups", []) or []:
         title = (top_group.get("title") or "").strip().lower()
         walk_group(top_group, snap_top_by_title.get(title))
-
-
-# ---------------------------------------------------------------------------
-# Retry helper — local to CR11 because we want explicit error_code mapping
-# ---------------------------------------------------------------------------
-
-
-async def _generate_with_retries(
-    *,
-    user_prompt: str,
-    system: str | Sequence[str],
-    schema: type[BaseModel],
-    tenant_settings: Any,
-    max_attempts: int,
-    max_tokens: int | None = None,
-    credentials: Any = None,
-    model: str | None = None,
-    **generation: Any,
-) -> tuple[BaseModel, str | None]:
-    """Returns (model_instance, error_code_or_None). Bounded exponential backoff.
-
-    Distinguishes parse/validation errors (deterministic — no point hammering
-    the same prompt) from transient provider errors (worth a delay).
-
-    ``max_tokens`` overrides the LLM output budget. HRP-122: tree-shaped
-    payloads (whole_base, group, matrix) truncate at the SDK default 8192
-    and surface as ``parse_error`` because the partial JSON fails schema
-    validation. Callers derive a scope-aware budget via
-    ``_max_tokens_for_scope`` and forward it here.
-
-    ``system`` as a block list and the sampling parameters in
-    ``**generation`` (``temperature``, ``top_p``, ``seed``) go to
-    ``llm_client.generate_json`` as they are (HRP-951, HRP-921).
-    """
-    from app.modules.ai import llm_client
-
-    last_exc: Exception | None = None
-    last_code: str | None = None
-    generate_kwargs: dict[str, Any] = {
-        "system": system,
-        "tenant_settings": tenant_settings,
-        "schema": schema,
-        "credentials": credentials,
-        # HRP-500 (review #5): resolved through the catalog by the caller,
-        # which holds the session — passing ``credentials`` alone left the
-        # kill-switch unapplied on this Celery path while billing already
-        # priced the substitute.
-        "model": model,
-        **generation,
-    }
-    if max_tokens is not None:
-        generate_kwargs["max_tokens"] = max_tokens
-    for attempt in range(max_attempts):
-        try:
-            result = await llm_client.generate_json(user_prompt, **generate_kwargs)
-            assert isinstance(result, BaseModel)
-            return result, None
-        except llm_client.LLMOutputTruncatedError as exc:
-            # Truncation is deterministic for a given prompt+budget, and the
-            # budget is already at the per-model ceiling — retrying can only
-            # burn the same tokens again. Fail fast with a dedicated code so
-            # the UI can suggest narrowing the scope instead of "try later".
-            raise RuntimeError("output_truncated") from exc
-        except (ValidationError, ValueError) as exc:
-            last_exc = exc
-            last_code = "parse_error"
-            logger.warning(
-                "compgen LLM parse failed (attempt %d/%d): %s",
-                attempt + 1,
-                max_attempts,
-                exc,
-            )
-            # A pinned request (HRP-921) would come back malformed the same
-            # way: the retry lets the model sample, which is what fixes it.
-            for key in ("seed", "temperature", "top_p"):
-                generate_kwargs.pop(key, None)
-        except Exception as exc:  # provider/network/etc  # noqa: BLE001
-            last_exc = exc
-            last_code = "service_error"
-            logger.warning(
-                "compgen LLM call failed (attempt %d/%d): %s",
-                attempt + 1,
-                max_attempts,
-                exc,
-            )
-            await asyncio.sleep(min(2**attempt, 30))
-
-    raise RuntimeError(last_code or "service_error") from last_exc
 
 
 # HRP-122: output-token budget per scope. The SDK default 8192 truncates
@@ -1472,8 +1371,10 @@ async def _flip_ready_and_bill(
     sess: CompetenceGenerationSession,
     payload_dict: dict[str, Any],
     selection: dict[str, bool],
+    calls: Sequence[ai_usage_hooks.CallRecord],
 ) -> None:
-    """Persist the payload, flip to `ready` and consume credits in ONE commit.
+    """Persist the payload and the usage, flip to `ready` and consume credits
+    in ONE commit.
 
     CR14: if consume_action raises (e.g. tenant_credits row vanished —
     should be impossible after precheck, but guard anyway), the rollback
@@ -1488,6 +1389,8 @@ async def _flip_ready_and_bill(
     sess.selection_state = selection
     sess.status = "ready"
     sess.finished_at = datetime.now(UTC)
+    for column, value in _usage_columns(calls).items():
+        setattr(sess, column, value)
     billing_action = (sess.params or {}).get(
         "billing_action"
     ) or start_action_for_scope(sess.scope)
@@ -1500,6 +1403,97 @@ async def _flip_ready_and_bill(
         amount_override=billing_cost,
     )
     await db.commit()
+
+
+def _usage_columns(calls: Sequence[ai_usage_hooks.CallRecord]) -> dict[str, Any]:
+    """What the run's calls reported, every attempt counted. Empty when no call
+    was made; ``tokens_used`` stays None when the provider named no tokens."""
+    from app.modules.ai import llm_client
+
+    if not calls:
+        return {}
+    # The model that answered, not the one asked for: a processor substitute
+    # (HRP-1005) is what the tokens were spent on.
+    return {
+        "tokens_used": llm_client.tokens_used(calls),
+        "llm_model": llm_client.answered_by(calls),
+    }
+
+
+async def _keep_usage(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    calls: Sequence[ai_usage_hooks.CallRecord],
+) -> None:
+    """A run cancelled or reaped under its call spent what the call reported:
+    the usage goes on the row whatever its status. By id: after a rollback the
+    loaded row is expired."""
+    from app.modules.ai_competence_generation.models import (
+        CompetenceGenerationSession,
+    )
+
+    if usage := _usage_columns(calls):
+        await db.execute(
+            update(CompetenceGenerationSession)
+            .where(CompetenceGenerationSession.id == session_id)
+            .values(**usage)
+        )
+        await db.commit()
+
+
+async def _generate_counted(
+    calls: list[ai_usage_hooks.CallRecord], **request: Any
+) -> BaseModel:
+    """``_generate_with_retries`` with every provider call of it added to
+    ``calls``, also when it raises."""
+    from app.modules.ai import llm_client
+
+    with llm_client.collect_usage() as made:
+        try:
+            model_instance, _ = await _generate_with_retries(**request)
+        finally:
+            calls.extend(made)
+    return model_instance
+
+
+async def _fail_generation(
+    db: AsyncSession,
+    sess: CompetenceGenerationSession,
+    exc: RuntimeError,
+    calls: Sequence[ai_usage_hooks.CallRecord],
+    *,
+    max_attempts: int,
+    notification_service: Any,
+) -> dict[str, Any]:
+    """End a run whose attempts all failed."""
+    await _keep_usage(db, sess.id, calls)
+    await db.refresh(sess, attribute_names=["status"])
+    if sess.status != "running":
+        # Cancelled or reaped while the model was failing: that outcome stays.
+        return {"status": sess.status, "session_id": str(sess.id)}
+    code = str(exc) or "service_error"
+    # HRP-33: surface the underlying cause in the user-visible
+    # message — without it, every flavour (JSON truncated, schema
+    # mismatch, provider 5xx) collapses into the same generic
+    # "failed after N attempts" line.
+    underlying = exc.__cause__
+    detail = ""
+    if underlying is not None:
+        detail_text = str(underlying)[:200]
+        detail = f" ({type(underlying).__name__}: {detail_text})"
+    if code == "output_truncated":
+        # Fail-fast path — "after N attempts" would be a lie, and
+        # the remedy is narrowing the scope, not retrying.
+        message = f"Model output exceeded the output-token budget{detail}"
+    else:
+        message = f"LLM generation failed after {max_attempts} attempts{detail}"
+    return await _terminate(
+        db,
+        sess,
+        error_code=code,
+        message=message,
+        notification_service=notification_service,
+    )
 
 
 async def _send_ready_notification(
@@ -1548,6 +1542,8 @@ async def execute_session(
     heartbeat sits queued behind us under ``worker_prefetch_multiplier=1``
     and would let ``/health/celery`` flip to 503 mid-run.
     """
+    from app.modules.ai import llm_client
+
     heartbeat_stop = asyncio.Event()
     heartbeat_task = asyncio.create_task(
         _heartbeat_pulse(
@@ -1559,7 +1555,9 @@ async def execute_session(
     )
     cancelled = False
     try:
-        return await _execute_session_body(session_factory, session_id)
+        # Every call of the run, for a crash that skips the body's own exits.
+        with llm_client.collect_usage() as calls:
+            return await _execute_session_body(session_factory, session_id)
     except asyncio.CancelledError:
         cancelled = True
         raise
@@ -1576,7 +1574,13 @@ async def execute_session(
             session_id,
         )
         try:
-            await _force_terminate_running(session_factory, session_id, exc)
+            await _force_terminate_running(
+                session_factory,
+                session_id,
+                exc,
+                tokens_used=llm_client.tokens_used(calls),
+                llm_model=llm_client.answered_by(calls),
+            )
         except Exception:
             logger.exception(
                 "compgen session %s: failed to mark as error after crash",
@@ -1720,9 +1724,7 @@ async def _execute_session_body(
         # HRP-465: resolve the tenant's BYOK/local credentials while the
         # session connection is still ours — the LLM phase below runs
         # without an open transaction.
-        from app.modules.ai import providers as ai_providers
-
-        credentials = await ai_providers.resolve_generation_target(
+        credentials = await ai_runtime.resolve_credentials(
             db, sess.tenant_id, effective_model
         )
 
@@ -1749,8 +1751,10 @@ async def _execute_session_body(
         # last also restates the verbatim carve-out that keeps machine-
         # readable values (skill-level titles) untranslated.
         user_prompt = f"{built.user_prompt}\n\n{language_directive}"
+        calls: list[ai_usage_hooks.CallRecord] = []
         try:
-            model_instance, _ = await _generate_with_retries(
+            model_instance = await _generate_counted(
+                calls,
                 user_prompt=user_prompt,
                 system=system,
                 schema=built.schema_cls,
@@ -1762,27 +1766,12 @@ async def _execute_session_body(
                 model=effective_model,
             )
         except RuntimeError as exc:
-            code = str(exc) or "service_error"
-            # HRP-33: surface the underlying cause in the user-visible
-            # message — without it, every flavour (JSON truncated, schema
-            # mismatch, provider 5xx) collapses into the same generic
-            # "failed after N attempts" line.
-            underlying = exc.__cause__
-            detail = ""
-            if underlying is not None:
-                detail_text = str(underlying)[:200]
-                detail = f" ({type(underlying).__name__}: {detail_text})"
-            if code == "output_truncated":
-                # Fail-fast path — "after N attempts" would be a lie, and
-                # the remedy is narrowing the scope, not retrying.
-                message = f"Model output exceeded the output-token budget{detail}"
-            else:
-                message = f"LLM generation failed after {max_attempts} attempts{detail}"
-            return await _terminate(
+            return await _fail_generation(
                 db,
                 sess,
-                error_code=code,
-                message=message,
+                exc,
+                calls,
+                max_attempts=max_attempts,
                 notification_service=notification_service,
             )
 
@@ -1796,6 +1785,7 @@ async def _execute_session_body(
                 "compgen session %s cancelled during LLM call; not billing",
                 sess.id,
             )
+            await _keep_usage(db, sess.id, calls)
             return {"status": "cancelled", "session_id": str(sess.id)}
 
         # --- Normalise & persist ------------------------------------
@@ -1828,11 +1818,12 @@ async def _execute_session_body(
                 sess.id,
                 sess.status,
             )
+            await _keep_usage(db, sess.id, calls)
             return {"status": sess.status, "session_id": str(sess.id)}
 
         # CR14: consume credits in the same commit as the payload+ready flip
         # — see _flip_ready_and_bill.
-        await _flip_ready_and_bill(db, sess, payload_dict, selection)
+        await _flip_ready_and_bill(db, sess, payload_dict, selection, calls)
         await _broadcast_session_update(tenant_id, user_id, sess.id, "ready")
 
         # --- Notify -------------------------------------------------
@@ -1921,6 +1912,9 @@ async def _force_terminate_running(
     session_factory: async_sessionmaker[AsyncSession],
     session_id: uuid.UUID,
     exc: BaseException,
+    *,
+    tokens_used: int | None = None,
+    llm_model: str | None = None,
 ) -> None:
     """HRP-33: rescue stuck-as-running rows after an unexpected crash.
 
@@ -1929,6 +1923,9 @@ async def _force_terminate_running(
     `running`/`pending` — anything terminal stays put. Notification is
     skipped: the LLM didn't produce output worth describing, and we don't
     want a 500 in the mailer to hide the original error in logs.
+
+    ``tokens_used`` and ``llm_model``: what the run's calls reported before it
+    crashed. They go on the row whatever its status.
     """
     from app.modules.ai_competence_generation.models import (
         CompetenceGenerationSession,
@@ -1936,19 +1933,21 @@ async def _force_terminate_running(
 
     async with session_factory() as db:
         sess = await db.get(CompetenceGenerationSession, session_id)
-        if sess is None or sess.status not in ("pending", "running"):
+        if sess is None:
             return
-        from app.core.errors import AppError
-
+        if tokens_used is not None:
+            sess.tokens_used = tokens_used
+        if llm_model is not None:
+            sess.llm_model = llm_model
+        if sess.status not in ("pending", "running"):
+            await db.commit()
+            return
         sess.status = "error"
-        if isinstance(exc, AppError) and exc.code in (
-            "ai_no_allowed_processor",
-            "ai_model_unavailable",
-        ):
+        if ai_runtime.is_refusal(exc):
             # A refusal with a reason (HRP-1005; HRP-987 - the model is gone
             # with no replacement): "crashed" would send the reader to try
-            # again, which changes nothing. One code covers both refusals.
-            sess.error_code = "no_allowed_processor"
+            # again, which changes nothing.
+            sess.error_code = exc.code
             sess.error_message = str(exc.detail)
         else:
             sess.error_code = "service_error"

@@ -6,11 +6,10 @@
 // and the Steps tab to edit them. The To do tab and the "What's next" popup
 // are folded into To finish; an old `?tab=gaps` link opens the Map.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { toast } from "sonner";
 import { ChevronRight, Sparkles } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -25,23 +24,23 @@ import { ContainerActions } from "@/components/coverage/container-actions";
 import { ProcessView, useCoverage } from "@/components/coverage/coverage-tab";
 import { generationErrorText } from "@/components/coverage/generation-errors";
 import { GenerationProgress } from "@/components/coverage/generation-progress";
+import { type Process, ProcessProvider, useStepChanges } from "@/components/coverage/process-context";
 import { ProcessHours } from "@/components/coverage/process-hours";
 import { type TodoContext, toFinish } from "@/components/coverage/process-lanes";
 import { SkillDialog } from "@/components/coverage/skill-dialog";
 import { usePackLabel } from "@/components/coverage/step-meta";
 import { StepsEditor } from "@/components/coverage/steps-editor";
 import { ToFinish } from "@/components/coverage/to-finish";
+import { useDecomposition } from "@/components/coverage/use-decomposition";
 import { useSkillWatch } from "@/components/coverage/use-skill-watch";
 import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
 import { CONTAINER_STATUS_COLOR } from "@/lib/coverage-status";
 import { formatDate } from "@/lib/date-format";
-import { newClientId } from "@/lib/utils";
 import { mainSubjectArea, useSubjectAreaLabel } from "@/lib/subject-areas";
 import { ApiError } from "@/lib/api";
 import {
-  APPLY_WOULD_DISCARD,
   type CoverageStep,
   DECOMPOSITION_ACTION,
   type DecompositionSession,
@@ -53,8 +52,6 @@ import {
   isSessionRunning,
   workApi,
 } from "@/lib/api/work";
-
-const POLL_INTERVAL_MS = 5_000;
 
 /** HRP-1255: about how many characters of the goal the heading shows before
  * "Read more". */
@@ -152,24 +149,17 @@ function ContainerView({ id }: { id: string }) {
   const [failed, setFailed] = useState(false);
   // HRP-853: a 404 - hidden by the access rules or deleted - is "not found".
   const [notFound, setNotFound] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [confirmGenerate, setConfirmGenerate] = useState(false);
-  // M3: the apply came back 409 - the draft would throw away steps that
-  // carry a generated instruction or the company's edits.
-  const [confirmForceApply, setConfirmForceApply] = useState(false);
-  // HRP-1295: what it would replace - that work (`detail.work`; an older
-  // backend does not say, so it counts as yes) and the steps with run
-  // reports (`detail.run_steps`).
-  const [discard, setDiscard] = useState({ work: true, runSteps: 0 });
   const [aboutOpen, setAboutOpen] = useState(false);
   const [hoursOpen, setHoursOpen] = useState(false);
   const [guideSkill, setGuideSkill] = useState<CoverageStep | null>(null);
-  // One key per session: a retried Apply must not create the steps twice.
-  const applyKeys = useRef<Map<string, string>>(new Map());
-  // W6 (§5.5): the first generation applies itself, once per session.
-  const autoApplied = useRef<string | null>(null);
 
-  const { coverage, failed: coverageFailed, load: reloadCoverage, refining } = useCoverage(id, skillWatch);
+  const changes = useStepChanges();
+  const {
+    coverage,
+    failed: coverageFailed,
+    load: reloadCoverage,
+    refining,
+  } = useCoverage(id, skillWatch, changes.rowsRead);
   // HRP-1281: where most of the process's hours sit, by the steps' areas.
   const areaLabel = useSubjectAreaLabel();
   const mainArea = mainSubjectArea(coverage?.steps ?? []);
@@ -216,34 +206,10 @@ function ContainerView({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    // The state writes happen after the await, not in the effect body.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
-
-  // The banner follows the run by polling: WS delivery is best-effort. A
-  // run that ends elsewhere (another admin applied or cancelled it) is
-  // followed by a full reload so the steps match the record.
-  const sessionId = session?.id;
-  const sessionStatus = session?.status;
-  useEffect(() => {
-    if (!sessionId || !sessionStatus || !["pending", "running"].includes(sessionStatus)) {
-      return;
-    }
-    let stale = false;
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await workApi.latestDecomposition(id);
-        if (stale) return;
-        setSession(next);
-        if (next && !isSessionRunning(next) && next.status !== "ready") void load();
-      } catch {
-        // keep the last snapshot; the next tick retries
-      }
-    }, POLL_INTERVAL_MS);
-    return () => {
-      stale = true;
-      window.clearInterval(timer);
-    };
-  }, [id, sessionId, sessionStatus, load]);
 
   // HRP-810: the process says what this caller may do with it.
   const access = container?.my_access ?? "read";
@@ -254,104 +220,68 @@ function ContainerView({ id }: { id: string }) {
   // The bot registry and the hire handoff stay with the section's roles.
   const canManageSection = access === "manage";
 
-  // §5.5: on the first generation there is nothing to replace, so the
-  // Apply gate is a question with one answer: it applies itself. The gate
-  // survives only on a regeneration, where the steps are about to go.
-  const readyId = session?.status === "ready" ? session.id : null;
-  useEffect(() => {
-    if (readyId === null) return;
-    // Decided once, when the run becomes ready - not re-evaluated as the
-    // step list changes, or deleting the last step would apply a draft
-    // behind the user.
-    if (autoApplied.current === readyId) return;
-    autoApplied.current = readyId;
-    if (steps.length > 0 || !canEdit) return;
-    void applyGeneration();
-    // ``applyGeneration`` is re-created on every render; the ref above
-    // already makes this fire once per session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readyId, steps.length, canEdit]);
-
-  async function generate() {
-    setConfirmGenerate(false);
-    setBusy(true);
-    try {
-      setSession(await workApi.startDecomposition(id));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** Asks first when steps would be replaced or the run costs credits -
-   * the price is said there and nowhere else on the screen. */
-  function askToGenerate() {
-    if (steps.length > 0 || generationCost !== null) setConfirmGenerate(true);
-    else void generate();
-  }
-
-  async function applyGeneration(force = false) {
-    if (!session) return;
-    setBusy(true);
-    try {
-      let key = applyKeys.current.get(session.id);
-      if (!key) {
-        key = newClientId();
-        applyKeys.current.set(session.id, key);
-      }
-      await workApi.applyDecomposition(session.id, key, force);
-      const [c, s, latest] = await Promise.all([
-        workApi.getContainer(id),
-        workApi.listSteps(id),
-        workApi.latestDecomposition(id),
-      ]);
+  // HRP-1398: the breakdown run - its poll, start, apply and discard.
+  const {
+    busy,
+    setBusy,
+    confirmGenerate,
+    setConfirmGenerate,
+    confirmForceApply,
+    setConfirmForceApply,
+    discard,
+    generate,
+    askToGenerate,
+    applyGeneration,
+    discardGeneration,
+  } = useDecomposition({
+    id,
+    session,
+    setSession,
+    stepCount: steps.length,
+    canEdit,
+    generationCost,
+    load,
+    onApplied: (c, s, latest) => {
       setContainer(c);
       setSteps(s);
       setSession(latest);
       setSelected(null);
       void reloadCoverage();
-      setConfirmForceApply(false);
-      toast.success(t("appliedToast", { count: s.length }));
-    } catch (err) {
-      // Not an error to report: the steps about to be lost are worth a
-      // question, and the answer comes back as ``force``.
-      if (err instanceof ApiError && err.code === APPLY_WOULD_DISCARD) {
-        const detail = err.detail as { run_steps?: unknown; work?: unknown } | null;
-        setDiscard({
-          work: typeof detail?.work === "boolean" ? detail.work : true,
-          runSteps: typeof detail?.run_steps === "number" ? detail.run_steps : 0,
-        });
-        setConfirmForceApply(true);
-      } else {
-        toast.error(err instanceof Error ? err.message : t("saveFailed"));
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
+    },
+  });
 
-  async function discardGeneration() {
-    if (!session) return;
-    setBusy(true);
-    try {
-      setSession(await workApi.cancelDecomposition(session.id));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const ctx: TodoContext | null = useMemo(
-    () => coverage && { botsRequired: !isDemo },
-    [coverage, isDemo],
+  const todoCtx: TodoContext = useMemo(() => ({ botsRequired: !isDemo }), [isDemo]);
+  const items = useMemo(() => (coverage ? toFinish(coverage.steps, todoCtx) : []), [coverage, todoCtx]);
+  // HRP-1398: what the parts of the page read about the process (`useProcess`)
+  // instead of taking it as props from one another.
+  const reload = useCallback(() => void reloadCoverage(), [reloadCoverage]);
+  const stepsSaved = useCallback(
+    (saved: WorkStep[]) => {
+      setSteps((prev) => prev.map((s) => saved.find((n) => n.id === s.id) ?? s));
+      void reloadCoverage();
+    },
+    [reloadCoverage],
   );
-  const items = useMemo(() => (coverage && ctx ? toFinish(coverage.steps, ctx) : []), [coverage, ctx]);
+  const processFacts: Process = useMemo(
+    () => ({
+      containerId: id,
+      canEdit,
+      canOpenHireNeed: canEdit && canManageSection && canRunHiring,
+      canRegisterAgent: canEdit && canManageSection,
+      archived,
+      reload,
+      stepsSaved,
+      changes,
+    }),
+    [id, canEdit, canManageSection, canRunHiring, archived, reload, stepsSaved, changes],
+  );
   // An item closed while it is lit lights nothing: the focus goes with it,
   // in the address too, or every card would stay faded.
   const activeFocus = items.find((i) => i.key === focus)?.stepIds.length ? focus : null;
   useEffect(() => {
+    // The focus is a state and a query parameter at once: both are cleared
+    // here, when the coverage read again closes the item it names.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (coverage && focus && !activeFocus) setFocus(null);
   }, [coverage, focus, activeFocus, setFocus]);
 
@@ -382,7 +312,7 @@ function ContainerView({ id }: { id: string }) {
   const showBanner =
     session !== null && ["pending", "running", "ready", "error"].includes(session.status);
   const draftedCount = session?.payload?.steps.length ?? 0;
-  const hasCoverage = !!coverage && coverage.steps.length > 0 && !!ctx;
+  const hasCoverage = !!coverage && coverage.steps.length > 0;
   const openItems = items.reduce((sum, i) => sum + i.stepIds.length, 0);
   // What the bot kit holds (`bundle.build`): the ready instructions of the
   // steps AI takes - one of a step given to a person, or left without an AI
@@ -409,11 +339,11 @@ function ContainerView({ id }: { id: string }) {
   ].filter(Boolean);
 
   const view = (kind: "map" | "table") =>
-    coverageFailed ? (
+    coverageFailed && !hasCoverage ? (
       <LoadErrorState onRetry={reloadCoverage} testIdPrefix="coverage-coverage" />
     ) : !coverage ? (
       <div className="py-12 text-center text-muted-foreground">{tc("loading")}</div>
-    ) : !hasCoverage || !ctx ? (
+    ) : !hasCoverage ? (
       <div className="rounded-lg border border-dashed p-8 text-center" data-testid="coverage-coverage-empty">
         <p className="font-medium">{t("noStepsTitle")}</p>
         {/* How to get steps is not said of an archived process. */}
@@ -429,37 +359,28 @@ function ContainerView({ id }: { id: string }) {
       <div className="space-y-4">
         <ProcessView
           view={kind}
-          containerId={id}
           coverage={coverage}
-          ctx={ctx}
           steps={steps}
           primitives={primitives}
-          canEdit={canEdit}
-          canOpenHireNeed={canEdit && canManageSection && canRunHiring}
-          canRegisterAgent={canEdit && canManageSection}
           focus={activeFocus}
           openItems={openItems}
           selected={selected}
           onSelect={setSelected}
-          onStepsChanged={setSteps}
-          onReload={() => void reloadCoverage()}
           hoursOpen={hoursOpen}
           onHoursOpen={setHoursOpen}
-          archived={archived}
+          // HRP-1417: what was read before stays, with the window open over it
+          // and what is typed there.
+          notice={
+            coverageFailed && (
+              <LoadErrorState onRetry={reloadCoverage} testIdPrefix="coverage-coverage" staleText={t("coverageStale")} />
+            )
+          }
         />
-        <AgentGuide
-          steps={coverage.steps}
-          canEdit={canEdit}
-          archived={archived}
-          canRegisterAgent={canEdit && canManageSection}
-          packLabel={packLabel}
-          onSkill={setGuideSkill}
-          onChanged={() => void reloadCoverage()}
-        />
+        <AgentGuide steps={coverage.steps} packLabel={packLabel} onSkill={setGuideSkill} />
       </div>
     );
 
-  return (
+  const page = (
     <div className="space-y-6" data-testid="coverage-detail">
       <div className="space-y-1.5">
         <div className="flex items-start gap-3">
@@ -643,14 +564,11 @@ function ContainerView({ id }: { id: string }) {
             }
           />
           <ToFinish
-            containerId={id}
             items={items}
             focus={activeFocus}
             onFocus={setFocus}
             readyInstructions={readyInstructions}
             pendingInstructions={canEdit ? pendingInstructions : []}
-            onQueued={() => void reloadCoverage()}
-            archived={archived}
           />
         </div>
       )}
@@ -732,13 +650,7 @@ function ContainerView({ id }: { id: string }) {
       )}
 
       {guideSkill && (
-        <SkillDialog
-          key={guideSkill.step_id}
-          step={guideSkill}
-          canEdit={canEdit}
-          onClose={() => setGuideSkill(null)}
-          onChanged={() => void reloadCoverage()}
-        />
+        <SkillDialog key={guideSkill.step_id} step={guideSkill} onClose={() => setGuideSkill(null)} />
       )}
 
       <ConfirmDialog
@@ -780,6 +692,7 @@ function ContainerView({ id }: { id: string }) {
       />
     </div>
   );
+  return <ProcessProvider value={processFacts}>{page}</ProcessProvider>;
 }
 
 function DraftColumn({ title, titles, testId }: { title: string; titles: string[]; testId: string }) {

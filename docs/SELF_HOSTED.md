@@ -178,6 +178,30 @@ cloud load balancer, Cloudflare):
   in `TRUSTED_PROXIES` (see [Environment Variables](#environment-variables)),
   otherwise per-IP rate limits see the proxy instead of your users.
 
+### The MCP address
+
+The bundled Caddyfile also serves the MCP server at the short address `/mcp`.
+If you
+replaced or edited the Caddyfile, or run your own proxy in place of Caddy, use
+`/api/mcp`: it goes wherever `/api/*` goes. The API keys page shows `/api/mcp`
+for this reason.
+
+### Secrets in the proxy log
+
+The bundled Caddyfile keeps API keys, the tokens of public links and the
+signatures of file links out of what Caddy logs. A `log` block of your own is
+not covered until it imports the same filter:
+
+```
+log {
+	output file /var/log/caddy/access.log
+	import log_without_secrets
+}
+```
+
+A proxy of your own logs by its own rules: check that it does not write down
+the `X-API-Key` header and the full addresses.
+
 ## Running Without Docker Compose
 
 The compose file passes `DEPLOYMENT_MODE` to both the backend and the
@@ -223,7 +247,7 @@ the hosted-product entry surface.
 | `S3_SECRET_KEY` | No | — | S3 secret key |
 | `S3_BUCKET` | No | `hrpulsar` | S3 bucket name |
 | `S3_PUBLIC_ENDPOINT` | No | `FRONTEND_URL` | Public base URL for file links when `S3_ENDPOINT` is internal-only (bundled MinIO). Set it only when storage is served from another origin than the app. File URLs are signed path-style (`<endpoint>/<S3_BUCKET>/<key>`), so give the bare storage host — if your provider serves buckets as subdomains, do **not** paste `https://<bucket>.<host>` here or every download fails with `NoSuchKey` |
-| `MAX_UPLOAD_MB` | No | `10` | Hard size cap on a single generic upload (`POST /files/upload`, avatars). Domain-specific ceilings (resume, interview attachment) stay stricter |
+| `MAX_UPLOAD_MB` | No | `10` | Hard size cap on a single generic upload (`POST /files/upload`, avatars, vacancy attachments). Domain-specific ceilings (resume, interview attachment) stay stricter |
 | `BRAND_NAME` | No | `HRPulsar` | Installation name in outgoing emails and the API title |
 | `BRAND_LOGO_URL` | No | Stock logo | Absolute URL of the email-header logo |
 | `BRAND_ACCENT_COLOR` | No | `#0066FF` | Accent color for email buttons and links |
@@ -391,7 +415,11 @@ cd hrpulsar
 git pull
 docker compose -f docker-compose.self-hosted.yml build
 docker compose -f docker-compose.self-hosted.yml up -d
+docker compose -f docker-compose.self-hosted.yml restart caddy
 ```
+
+The last command is for the Caddyfile: `up -d` does not notice a change in it,
+and Caddy keeps the old routes and the old log filter until a restart.
 
 Third-party images (Caddy, PostgreSQL, Redis, MinIO) are pinned to fixed
 versions in the compose file; when a release moves a pin, `up -d` pulls the

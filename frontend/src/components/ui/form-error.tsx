@@ -13,9 +13,12 @@ import { useEffect, useRef } from "react";
 export function FormErrorBanner({
   message,
   testId,
+  id,
 }: {
   message: string | null;
   testId: string;
+  /** For the `aria-describedby` of the field the message is about. */
+  id?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -29,6 +32,7 @@ export function FormErrorBanner({
   return (
     <div
       ref={ref}
+      id={id}
       role="alert"
       data-testid={testId}
       className="whitespace-pre-wrap break-words rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"

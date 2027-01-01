@@ -811,10 +811,13 @@ async def get_me(db: AsyncSession, user_id: uuid.UUID) -> dict[str, Any]:
     # HRP-820: every section the caller opens and how far; hidden and
     # ``none`` are absent. Imported here - auth sits under every module.
     from app.core.sections import levels_for
+    from app.modules.bot_skills import access as bot_skills_access
 
-    payload["sections"] = {
-        code: level for code, level in (await levels_for(db, user)).items() if level != "none"
-    }
+    levels = await levels_for(db, user)
+    # HRP-1360: narrowed here, not in ``levels_for``: core takes on no new
+    # feature module.
+    levels["bot-skills"] = await bot_skills_access.section_level(db, user, levels["bot-skills"])
+    payload["sections"] = {code: level for code, level in levels.items() if level != "none"}
 
     # Demo-session metadata so the SPA can render <DemoBanner/> without
     # a second /tenant lookup. Cheap: tenant id is on the user already.

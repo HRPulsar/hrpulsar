@@ -1147,9 +1147,8 @@ class AssessmentInvite(BaseModel, TenantMixin):
         index=True,
     )
     token: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    # HRP-186: only the hash should live in the DB long-term; ``token`` stays
-    # populated for the existing R3-era invite flow but new invites issued
-    # through the manager-assessment path clear ``token`` after first use.
+    # HRP-186: the SHA-256 of ``token``. The plain token stays next to it for
+    # good: ``resend_invite`` mails the same link again.
     token_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     evaluator_name: Mapped[str | None] = mapped_column(String(255), nullable=True)

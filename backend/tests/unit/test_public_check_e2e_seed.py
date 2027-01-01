@@ -5,6 +5,7 @@ spent per-IP budget that the real intake then refuses."""
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from unittest.mock import patch
 
@@ -32,9 +33,12 @@ def _body() -> dict:
 
 
 def _visitor() -> dict[str, str]:
-    # A fresh documentation address per test: the throttle counts in Redis,
-    # which outlives a run.
-    return {"X-Forwarded-For": f"203.0.113.{uuid.uuid4().int % 250 + 1}"}
+    # Never the same address twice, in this run or the next: the throttle counts
+    # in Redis, which outlives both. The IPv4 documentation ranges hold 254
+    # addresses each, so a random one met a budget already spent; the IPv6 one
+    # (2001:db8::/32) has room for a UUID.
+    address = ipaddress.IPv6Address(0x20010DB8 << 96 | uuid.uuid4().int >> 32)
+    return {"X-Forwarded-For": str(address)}
 
 
 @pytest.fixture(autouse=True)

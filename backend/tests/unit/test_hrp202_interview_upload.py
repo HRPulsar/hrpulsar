@@ -7,10 +7,12 @@ URL TTL and antivirus verdict handling.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import pytest_asyncio
 from app.modules.recruitment import interview_service, service
 from app.modules.recruitment.models import (
     Interview,
@@ -18,8 +20,10 @@ from app.modules.recruitment.models import (
     UploadSession,
 )
 from app.modules.recruitment.schemas import (
+    AbortUploadRequest,
     CandidateCreate,
     CandidateVacancyCreate,
+    CompleteUploadRequest,
     InitUploadRequest,
     InterviewArchiveRequest,
     InterviewCreate,
@@ -29,9 +33,11 @@ from app.modules.recruitment.schemas import (
     VacancyCreate,
 )
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
+from tests.conftest import TEST_DB_URL
 from tests.unit._consent import sign_consent
 
 
@@ -357,6 +363,379 @@ class TestUploadSessions:
             )
         ).scalar_one()
         assert row.status == "expired"
+
+
+class TestOrphanSweep:
+    """HRP-1423: the hourly sweep of uploads abandoned past their 24 hours."""
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _empty_queue(self, db):
+        """The sweep is installation-wide: start with nothing in its queue."""
+        await db.execute(delete(UploadSession))
+        await db.commit()
+
+    @pytest.fixture
+    def aborts(self, monkeypatch) -> list[str]:
+        calls: list[str] = []
+        monkeypatch.setattr(
+            "app.core.s3.abort_multipart_upload",
+            lambda _key, upload_id: calls.append(upload_id) or True,
+        )
+        return calls
+
+    async def _uploading(self, db, tenant, user) -> Interview:
+        ctx = await _setup_cv(db, tenant, user)
+        interview = await _consent_interview(db, tenant, user, ctx["cv"])
+        interview.status = "uploading"
+        await db.commit()
+        return interview
+
+    async def _session(
+        self, db, interview, upload_id: str, *, hours: float, status: str = "active"
+    ) -> UploadSession:
+        """A session that expired ``hours`` ago (negative: still has time)."""
+        row = UploadSession(
+            tenant_id=interview.tenant_id,
+            interview_id=interview.id,
+            filename="rec.mp3",
+            mime_type="audio/mpeg",
+            kind="audio",
+            total_size=1024,
+            part_size=8 * 1024 * 1024,
+            s3_upload_id=upload_id,
+            s3_key=f"{interview.tenant_id}/interviews/{interview.id}/upload",
+            status=status,
+            expires_at=datetime.now(UTC) - timedelta(hours=hours),
+        )
+        db.add(row)
+        await db.commit()
+        return row
+
+    async def _statuses(self, db, interview) -> tuple[str, dict[str, str]]:
+        """(interview status, session status by upload id), from the database."""
+        sessions = await db.execute(
+            select(UploadSession.s3_upload_id, UploadSession.status).where(
+                UploadSession.interview_id == interview.id
+            )
+        )
+        status = await db.scalar(
+            select(Interview.status).where(Interview.id == interview.id)
+        )
+        return status, dict(sessions.tuples().all())
+
+    async def test_an_abandoned_upload_fails_its_interview_once(
+        self, db, tenant, user, aborts
+    ):
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "gone", hours=1)
+        version = interview.version
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert aborts == ["gone"]
+        assert await self._statuses(db, interview) == (
+            "upload_failed",
+            {"gone": "expired"},
+        )
+        await db.refresh(interview)
+        assert interview.version == version
+
+        # The next run finds nothing.
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 0
+        assert aborts == ["gone"]
+
+    async def test_a_session_with_time_left_is_untouched(
+        self, db, tenant, user, aborts
+    ):
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "live", hours=-1)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 0
+        assert aborts == []
+        assert await self._statuses(db, interview) == ("uploading", {"live": "active"})
+
+    async def test_an_interview_with_a_live_session_keeps_uploading(
+        self, db, tenant, user, aborts
+    ):
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "stale", hours=1)
+        await self._session(db, interview, "live", hours=-1)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert aborts == ["stale"]
+        assert await self._statuses(db, interview) == (
+            "uploading",
+            {"stale": "expired", "live": "active"},
+        )
+
+    async def test_only_an_uploading_interview_is_failed(
+        self, db, tenant, user, aborts
+    ):
+        interview = await self._uploading(db, tenant, user)
+        interview.status = "uploaded"
+        await db.commit()
+        await self._session(db, interview, "stale", hours=1)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert await self._statuses(db, interview) == (
+            "uploaded",
+            {"stale": "expired"},
+        )
+
+    async def test_the_oldest_go_first_and_the_rest_wait(
+        self, db, tenant, user, aborts, monkeypatch
+    ):
+        """The interview with a second stale session waits for it too."""
+        assert interview_service._ORPHAN_SWEEP_LIMIT == 200
+        monkeypatch.setattr(interview_service, "_ORPHAN_SWEEP_LIMIT", 2)
+        both = await self._uploading(db, tenant, user)
+        other = await self._uploading(db, tenant, user)
+        await self._session(db, both, "newest", hours=1)
+        await self._session(db, both, "oldest", hours=3)
+        await self._session(db, other, "middle", hours=2)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 2
+        assert aborts == ["oldest", "middle"]
+        assert await self._statuses(db, both) == (
+            "uploading",
+            {"oldest": "expired", "newest": "active"},
+        )
+        assert (await self._statuses(db, other))[0] == "upload_failed"
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert (await self._statuses(db, both))[0] == "upload_failed"
+
+    async def test_a_hanging_storage_does_not_hold_the_worker(
+        self, db, tenant, user, aborts, monkeypatch
+    ):
+        """Out of time, the sweep settles what it reached; the rest waits."""
+        monkeypatch.setattr(interview_service, "_ORPHAN_SWEEP_SECONDS", 0)
+        reached = await self._uploading(db, tenant, user)
+        waiting = await self._uploading(db, tenant, user)
+        await self._session(db, reached, "first", hours=2)
+        await self._session(db, waiting, "second", hours=1)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert aborts == ["first"]
+        assert await self._statuses(db, reached) == (
+            "upload_failed",
+            {"first": "expired"},
+        )
+        assert await self._statuses(db, waiting) == ("uploading", {"second": "active"})
+
+    async def test_no_transaction_is_open_during_the_storage_calls(
+        self, db, tenant, user, monkeypatch
+    ):
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "a", hours=2)
+        await self._session(db, interview, "b", hours=1)
+        open_: list[bool] = []
+        monkeypatch.setattr(
+            "app.core.s3.abort_multipart_upload",
+            lambda *_a: open_.append(db.in_transaction()),
+        )
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 2
+        assert open_ == [False, False]
+
+    async def test_an_upload_finished_during_the_sweep_is_kept(
+        self, db, tenant, user, monkeypatch
+    ):
+        interview = await self._uploading(db, tenant, user)
+        row = await self._session(db, interview, "late", hours=1)
+        released: list = []
+
+        async def _release(_db, _tenant_id, **kwargs):
+            released.append(kwargs)
+            return 0
+
+        monkeypatch.setattr(interview_service.billing_hooks, "release_action", _release)
+        engine = create_engine(TEST_DB_URL.replace("+asyncpg", "+psycopg2"))
+
+        def _client_finishes(*_a):
+            with Session(engine) as other:
+                other.get(Interview, interview.id).status = "uploaded"
+                other.get(UploadSession, row.id).status = "completed"
+                other.commit()
+
+        monkeypatch.setattr("app.core.s3.abort_multipart_upload", _client_finishes)
+        try:
+            assert await interview_service.cleanup_orphan_upload_sessions(db) == 0
+        finally:
+            engine.dispose()
+        assert await self._statuses(db, interview) == (
+            "uploaded",
+            {"late": "completed"},
+        )
+        assert released == []
+
+    async def test_an_interview_being_completed_waits_for_the_next_run(
+        self, db, tenant, user, aborts
+    ):
+        """``complete_interview_upload`` holds the interview's row lock while
+        it works; the sweep neither waits for it nor deadlocks with it."""
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "busy", hours=1)
+        engine = create_engine(TEST_DB_URL.replace("+asyncpg", "+psycopg2"))
+        try:
+            with Session(engine) as other:
+                other.get(Interview, interview.id, with_for_update=True)
+                swept = await asyncio.wait_for(
+                    interview_service.cleanup_orphan_upload_sessions(db), 10
+                )
+        finally:
+            engine.dispose()
+        assert swept == 0
+        assert await self._statuses(db, interview) == ("uploading", {"busy": "active"})
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+
+    @pytest.mark.parametrize("failure", ["raises", "refused", "not_configured"])
+    async def test_a_failed_abort_still_retires_the_session(
+        self, db, tenant, user, monkeypatch, failure
+    ):
+        if failure == "not_configured":
+            monkeypatch.setattr("app.config.settings.s3_endpoint", "")
+        else:
+
+            def _abort(*_a):
+                if failure == "raises":
+                    raise RuntimeError("storage is down")
+                return False
+
+            monkeypatch.setattr("app.core.s3.abort_multipart_upload", _abort)
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "gone", hours=1)
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 1
+        assert await self._statuses(db, interview) == (
+            "upload_failed",
+            {"gone": "expired"},
+        )
+
+    async def test_a_session_the_client_was_told_expired_is_not_swept(
+        self, db, tenant, user, aborts
+    ):
+        """A known gap, not a rule to keep (HRP-1423 review): PATCH marked the
+        session on its 410, the sweep reads ``active`` only, so an upload
+        dropped after that keeps its parts and its ``uploading`` interview.
+        Dropping the PATCH mark is no fix: it is what keeps an upload still
+        running at its 24th hour out of the sweep."""
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "told", hours=1, status="expired")
+
+        assert await interview_service.cleanup_orphan_upload_sessions(db) == 0
+        assert aborts == []
+        assert (await self._statuses(db, interview))[0] == "uploading"
+
+    async def test_aborting_a_swept_upload_says_it_expired(
+        self, db, tenant, user, aborts
+    ):
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "gone", hours=1)
+        await self._session(db, interview, "live", hours=-1)
+        await interview_service.cleanup_orphan_upload_sessions(db)
+
+        async def _abort(upload_id: str) -> dict:
+            return await interview_service.abort_interview_upload(
+                db, tenant.id, interview.id, AbortUploadRequest(upload_id=upload_id)
+            )
+
+        assert await _abort("live") == {"status": "aborted"}
+        assert await _abort("gone") == {"status": "expired"}
+        assert await _abort("unknown") == {"status": "aborted"}
+        assert (await self._statuses(db, interview))[0] == "upload_failed"
+
+    async def test_a_retry_after_a_failed_upload_reads_as_uploading(
+        self, db, tenant, user, aborts, monkeypatch
+    ):
+        monkeypatch.setattr("app.core.s3.init_multipart_upload", lambda *_a: "again")
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "gone", hours=1)
+        await interview_service.cleanup_orphan_upload_sessions(db)
+
+        await interview_service.init_interview_upload(
+            db,
+            tenant.id,
+            interview.id,
+            InitUploadRequest(
+                filename="rec.mp3",
+                mime_type="audio/mpeg",
+                size_bytes=1024,
+                kind="audio",
+            ),
+            user_id=user.id,
+        )
+        assert await self._statuses(db, interview) == (
+            "uploading",
+            {"gone": "expired", "again": "active"},
+        )
+
+    @pytest.mark.parametrize("multipart_survived", [False, True])
+    async def test_completing_after_the_sweep(
+        self, db, tenant, user, aborts, monkeypatch, multipart_survived
+    ):
+        """An aborted multipart cannot be finished; one the storage refused
+        to abort still can, and the recording is attached as usual."""
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "late", hours=1)
+        await interview_service.cleanup_orphan_upload_sessions(db)
+
+        monkeypatch.setattr(
+            "app.core.s3.complete_multipart_upload",
+            lambda *_a: "http://s3.test/rec" if multipart_survived else None,
+        )
+        monkeypatch.setattr(
+            "app.core.s3.head_object", lambda *_a: {"ContentLength": 1024}
+        )
+        monkeypatch.setattr(
+            "app.modules.recruitment.media_duration.probe_s3_audio_duration",
+            lambda *_a: None,
+        )
+        complete = interview_service.complete_interview_upload(
+            db,
+            tenant.id,
+            user.id,
+            interview.id,
+            CompleteUploadRequest(
+                upload_id="late", parts=[{"part_number": 1, "etag": "e"}]
+            ),
+            filename="rec.mp3",
+            mime_type="audio/mpeg",
+        )
+        if multipart_survived:
+            result = await complete
+            assert result["status"] == "uploaded"
+            assert result["audio_file_id"] is not None
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await complete
+            assert exc.value.status_code == 503
+            assert exc.value.code == "object_storage_not_configured"
+
+    async def test_the_task_reports_what_is_left(
+        self, db, tenant, user, aborts, monkeypatch
+    ):
+        from app.modules.recruitment.tasks import cleanup_orphan_upload_sessions_task
+
+        monkeypatch.setattr(interview_service, "_ORPHAN_SWEEP_LIMIT", 1)
+        interview = await self._uploading(db, tenant, user)
+        await self._session(db, interview, "old", hours=2)
+        await self._session(db, interview, "new", hours=1)
+        await self._session(db, interview, "live", hours=-1)
+
+        # A thread, because the task starts an event loop of its own.
+        first = await asyncio.to_thread(cleanup_orphan_upload_sessions_task)
+        assert first == {"status": "ok", "aborted": 1, "remaining": 1}
+        second = await asyncio.to_thread(cleanup_orphan_upload_sessions_task)
+        assert second == {"status": "ok", "aborted": 1, "remaining": 0}
+        assert aborts == ["old", "new"]
+
+    def test_the_task_is_scheduled_hourly(self):
+        from app.core.celery_app import celery
+        from app.modules.recruitment.tasks import cleanup_orphan_upload_sessions_task
+
+        entry = celery.conf.beat_schedule["cleanup-orphan-upload-sessions"]
+        assert entry["task"] == cleanup_orphan_upload_sessions_task.name
+        assert entry["schedule"] == 3600.0
 
 
 class TestTextTranscript:

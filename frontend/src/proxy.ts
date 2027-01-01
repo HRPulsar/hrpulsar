@@ -53,6 +53,11 @@ const TOKEN_AUTH_PATHS = [
   "/reset-password",
 ];
 
+// Where an MCP client looks for a login server once its key is refused
+// (HRP-1365). There is none, and only a 404 says so: a redirect to /login ends
+// in an HTML page the client fails to parse as JSON.
+const OAUTH_DISCOVERY_PATH = /^\/\.well-known\/(?:oauth-|openid-configuration(?:\/|$))/;
+
 function isMarketingPath(pathname: string): boolean {
   if (MARKETING_PATHS.includes(pathname)) return true;
   return MARKETING_PREFIXES.some((p) => pathname.startsWith(p));
@@ -76,7 +81,6 @@ function isAuthPath(pathname: string): boolean {
 }
 
 const TOKEN_PUBLIC_PREFIXES = [
-  "/recruitment/invite/",
   "/recruitment/consent/",
   "/reports/share/",
   // HRP-186 invited evaluator form — token in URL, no JWT.
@@ -280,6 +284,25 @@ function consumeLocaleParam(request: NextRequest): NextResponse | null {
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (OAUTH_DISCOVERY_PATH.test(pathname)) {
+    return new NextResponse(null, { status: 404 });
+  }
+  // Its next step after those: to register itself at POST /register, where the
+  // sign-up page would answer 200 with HTML. The client shows the description.
+  if (
+    request.method === "POST" &&
+    pathname === "/register" &&
+    !request.headers.has("next-action")
+  ) {
+    return new NextResponse(
+      JSON.stringify({
+        error: "access_denied",
+        error_description:
+          "OAuth is not supported here. Send a valid library key in the Authorization header: Bearer hrps_...",
+      }),
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    );
+  }
   const host =
     request.headers.get("x-forwarded-host") ||
     request.headers.get("host") ||

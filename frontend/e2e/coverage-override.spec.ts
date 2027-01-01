@@ -7,45 +7,52 @@ import { API_BASE, openCoverageStep, provisionTenantMember, registerUser, setAut
  * step, from the step's panel (HRP-1280: every per-step action lives there).
  *
  * Five estimated steps, 900 h a year. Moving a judgement step (200 h) to
- * "AI does it" by hand moves its card to the AI lane and takes its hours off
- * people's time after AI, and makes it a step a bot instruction can be
- * written for; "Return to computed" undoes all of it. A step no single AI
- * role covers becomes an agent's once the company names the role.
+ * "AI does it" by hand moves its card to the AI lane; its hours leave
+ * people's time after AI once the company names an AI role for it (HRP-1416),
+ * which also makes it a step a bot instruction can be written for. "Return to
+ * computed" takes the card and the hours back. A step no single AI role
+ * covers (100 h) is people's time too until the role is named - a test of its
+ * own, so that neither runs near the time limit.
  */
 const hours = async (page: Page, side: "before" | "after") =>
   Number(await page.getByTestId("coverage-hours").getAttribute(`data-${side}`));
 const count = async (page: Page, key: string) =>
   Number(await page.getByTestId(`coverage-to-finish-${key}`).getAttribute("data-count"));
 
-test.describe("Coverage — manual mode and agent type", () => {
-  test("override, return to computed, name an agent type", async ({ page }) => {
-    const admin = await registerUser(page);
-    await setAuthTokens(page, admin.accessToken, admin.refreshToken);
-    const headers = { Authorization: `Bearer ${admin.accessToken}` };
+/** The process of five steps, open on the screen by its admin. */
+async function openMonthEndClose(page: Page) {
+  const admin = await registerUser(page);
+  await setAuthTokens(page, admin.accessToken, admin.refreshToken);
+  const headers = { Authorization: `Bearer ${admin.accessToken}` };
 
-    const container = await (
-      await page.request.post(`${API_BASE}/work/containers`, {
+  const container = await (
+    await page.request.post(`${API_BASE}/work/containers`, {
+      headers,
+      data: { type: "process", description: "E2E fixture", title: `Month-end close ${Date.now()}` },
+    })
+  ).json();
+  const step = async (title: string, codes: string[], hours: number, runs: number) =>
+    (
+      await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
         headers,
-        data: { type: "process", description: "E2E fixture", title: `Month-end close ${Date.now()}` },
+        data: { title, primitive_codes: codes, hours_per_run: hours, runs_per_year: runs },
       })
     ).json();
-    const step = async (title: string, codes: string[], hours: number, runs: number) =>
-      (
-        await page.request.post(`${API_BASE}/work/containers/${container.id}/steps`, {
-          headers,
-          data: { title, primitive_codes: codes, hours_per_run: hours, runs_per_year: runs },
-        })
-      ).json();
-    await step("Extract the invoice data", ["P1"], 8, 50);
-    await step("Draft the summary", ["P1", "P5"], 2, 50);
-    const judged = await step("Decide on the exceptions", ["P6"], 4, 50);
-    await step("Approve the payment", ["P6"], 2, 50);
-    const uncovered = await step("Build and word the report", ["P5", "P9"], 1, 100);
+  await step("Extract the invoice data", ["P1"], 8, 50);
+  await step("Draft the summary", ["P1", "P5"], 2, 50);
+  const judged = await step("Decide on the exceptions", ["P6"], 4, 50);
+  await step("Approve the payment", ["P6"], 2, 50);
+  const uncovered = await step("Build and word the report", ["P5", "P9"], 1, 100);
 
-    await page.goto(`/coverage/${container.id}`);
-    await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "900");
-    const afterComputed = await hours(page, "after");
+  await page.goto(`/coverage/${container.id}`);
+  await expect(page.getByTestId("coverage-map")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "900");
+  return { judged, uncovered, afterComputed: await hours(page, "after") };
+}
+
+test.describe("Coverage — manual mode and agent type", () => {
+  test("override the mode, name the role, return to computed", async ({ page }) => {
+    const { judged, afterComputed } = await openMonthEndClose(page);
     await expect(page.getByTestId("coverage-lane-ai")).toHaveAttribute("data-steps", "1");
     const card = page.getByTestId(`coverage-match-row-${judged.id}`);
     await expect(card).toHaveAttribute("data-lane", "people");
@@ -63,8 +70,10 @@ test.describe("Coverage — manual mode and agent type", () => {
     await page.getByTestId(`coverage-btn-change-mode-${judged.id}-option-automatable`).click();
     await expect(card).toHaveAttribute("data-lane", "ai", { timeout: 10000 });
     await expect(page.getByTestId("coverage-lane-ai")).toHaveAttribute("data-steps", "2");
-    // An automatable step is freed whole: its 200 h leave people's time.
-    await expect.poll(() => hours(page, "after")).toBe(afterComputed - 200);
+    // HRP-1416: no AI role takes it yet, so its 200 h stay people's time.
+    const stepHours = page.getByTestId(`coverage-step-hours-${judged.id}`);
+    await expect(stepHours).toHaveText("200 h a year");
+    expect(await hours(page, "after")).toBe(afterComputed);
     await expect(page.getByTestId("coverage-hours")).toHaveAttribute("data-before", "900");
     // No AI role covers P6: the step waits for one (HRP-863). The panel does
     // not argue with the company meanwhile - no quality light on an AI nobody
@@ -73,7 +82,12 @@ test.describe("Coverage — manual mode and agent type", () => {
     await expect(page.getByTestId(`coverage-quality-${judged.id}`)).toHaveCount(0);
     await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toHaveCount(0);
     await expect(card).toHaveAttribute("data-todo", /\bbots\b/);
-    await expect(page.getByTestId(`coverage-btn-change-pack-${judged.id}`)).toBeVisible();
+    await page.getByTestId(`coverage-btn-change-pack-${judged.id}`).click();
+    await page.getByTestId(`coverage-btn-change-pack-${judged.id}-option-drafting`).click();
+    // An automatable step a role takes is freed whole.
+    await expect.poll(() => hours(page, "after"), { timeout: 10000 }).toBe(afterComputed - 200);
+    await expect(stepHours).toHaveText("200 h → 0 h a year");
+    await expect(card).toHaveAttribute("data-lane", "ai");
 
     // Back to what the catalog says.
     await changeMode.click();
@@ -82,8 +96,10 @@ test.describe("Coverage — manual mode and agent type", () => {
     await expect.poll(() => hours(page, "after")).toBe(afterComputed);
     await expect(page.getByTestId(`coverage-btn-get-skill-${judged.id}`)).toHaveCount(0);
     await expect(page.getByTestId(`coverage-quality-${judged.id}`)).toHaveAttribute("data-quality", "no");
+  });
 
-    // The AI role, where no single one covered the step.
+  test("name the AI role of a step no single one covers", async ({ page }) => {
+    const { uncovered, afterComputed } = await openMonthEndClose(page);
     const uncoveredCard = page.getByTestId(`coverage-match-row-${uncovered.id}`);
     await expect(uncoveredCard).toHaveAttribute("data-verdict", "gap");
     await expect(uncoveredCard).toHaveAttribute("data-todo", /\bpeople\b/);
@@ -92,6 +108,8 @@ test.describe("Coverage — manual mode and agent type", () => {
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}`).click();
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}-option-drafting`).click();
     await expect(uncoveredCard).toHaveAttribute("data-verdict", "agent", { timeout: 10000 });
+    // HRP-1416: its 100 h go to review with the role, half of them the checker's.
+    await expect.poll(() => hours(page, "after")).toBe(afterComputed - 50);
     // Set by hand: its menu offers the computed value back.
     await page.getByTestId(`coverage-btn-change-pack-${uncovered.id}`).click();
     await expect(page.getByTestId(`coverage-btn-change-pack-${uncovered.id}-reset`)).toBeVisible();

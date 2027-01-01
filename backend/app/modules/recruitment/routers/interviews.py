@@ -433,8 +433,8 @@ async def _tenant_allows_invited_evaluator_playback(
 ) -> bool:
     """Read the tenant flag controlling invited-evaluator playback.
 
-    Defaults to ``False`` — invited evaluators get the AI canvas, never
-    the raw recording, unless the tenant has explicitly opted in via the
+    Defaults to ``False`` — invited evaluators never get the raw
+    recording, unless the tenant has explicitly opted in via the
     recruitment-settings hub.
     """
 

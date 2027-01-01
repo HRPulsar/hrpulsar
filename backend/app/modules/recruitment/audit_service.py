@@ -34,6 +34,7 @@ async def record_event(
     entity_id: uuid.UUID | None = None,
     payload_diff: dict[str, Any] | None = None,
     request: Request | None = None,
+    ip: str | None = None,
 ) -> RecruitmentAuditLog | None:
     """Record an audit event. Failure is logged but never re-raised.
 
@@ -43,12 +44,17 @@ async def record_event(
     pending in the session. The decorator in ``audit_registry`` honours
     this by running ``record_event`` AFTER ``await func(...)`` — by then
     the wrapped service has already committed its mutation.
+
+    ``ip`` is for callers that hold the address but not the request (the
+    public token endpoints); it wins over the one read off ``request``, and
+    an empty string counts as no address.
     """
 
-    ip = None
+    ip = ip or None
     user_agent = None
     if request is not None:
-        ip = request.client.host if request.client and request.client.host else None
+        if ip is None and request.client and request.client.host:
+            ip = request.client.host
         user_agent = request.headers.get("user-agent")
     try:
         entry = RecruitmentAuditLog(

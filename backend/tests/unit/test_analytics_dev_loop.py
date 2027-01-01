@@ -34,7 +34,7 @@ from app.modules.employee import issues
 from app.modules.employee.models import Employee
 from app.modules.grade_system.models import GradeCompetenceLink, GradeSpecialization
 from app.modules.position.models import Position
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Any UUID works as the AI-summary caller identity — it only scopes the
@@ -47,31 +47,13 @@ _CALLER = uuid.UUID("00000000-0000-0000-0000-000000000ca1")
 
 
 @pytest_asyncio.fixture
-async def status_done(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "done")
-    )
-    s = result.scalar_one_or_none()
-    if not s:
-        s = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(s)
-        await db.commit()
-        await db.refresh(s)
-    return s
+async def status_done(assessment_statuses):
+    return assessment_statuses["done"]
 
 
 @pytest_asyncio.fixture
-async def type_self(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentType).where(AssessmentType.code == "self")
-    )
-    t = result.scalar_one_or_none()
-    if not t:
-        t = AssessmentType(code="self", title="Self assessment")
-        db.add(t)
-        await db.commit()
-        await db.refresh(t)
-    return t
+async def type_self(assessment_types):
+    return assessment_types["self"]
 
 
 @pytest_asyncio.fixture
@@ -133,7 +115,7 @@ async def _make_done_assessment(
     type_self: AssessmentType,
     *,
     percent: int | None = None,
-    finished_days_ago: int = 3,
+    finished_days_ago: int | None = 3,
     competence: Competence | None = None,
     passing_score: int | None = None,
 ) -> Assessment:
@@ -144,7 +126,11 @@ async def _make_done_assessment(
         type_id=type_self.id,
         status_id=status_done.id,
         initiator_id=emp.user_id,
-        finished_at=datetime.now(UTC) - timedelta(days=finished_days_ago),
+        finished_at=(
+            None
+            if finished_days_ago is None
+            else datetime.now(UTC) - timedelta(days=finished_days_ago)
+        ),
         passing_score=passing_score,
     )
     db.add(a)
@@ -876,30 +862,16 @@ async def test_my_loop_stages_and_gap_finding(
 
 @pytest.mark.asyncio
 async def test_my_loop_stale_and_survey_pending(
-    db: AsyncSession, tenant, status_done, type_self
+    db: AsyncSession, tenant, assessment_statuses, type_self
 ):
     emp = await _make_employee(db, tenant)
     # in_progress assessment with an incomplete participation for me
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "in_progress")
-    )
-    in_progress = result.scalar_one_or_none()
-    if not in_progress:
-        # sequence must match conftest's assessment_statuses fixture (and the
-        # production seed): a higher number poisons the shared lookup table
-        # and breaks in_progress -> on_review transitions in assessment tests
-        # that land in the same pytest session.
-        in_progress = AssessmentStatus(
-            code="in_progress", title="In progress", sequence=2
-        )
-        db.add(in_progress)
-        await db.flush()
     a = Assessment(
         tenant_id=tenant.id,
         title=f"Survey {uuid.uuid4().hex[:6]}",
         employee_id=emp.id,
         type_id=type_self.id,
-        status_id=in_progress.id,
+        status_id=assessment_statuses["in_progress"].id,
         initiator_id=emp.user_id,
     )
     db.add(a)
@@ -1088,6 +1060,13 @@ async def test_my_loop_growth_next_grade(
     missing_ids = {m["competence_id"] for m in growth["missing"]}
     assert missing_ids == {str(missing_comp.id)}
 
+    # HRP-1419: a later assessment of something else changes nothing here.
+    await _make_done_assessment(
+        db, tenant, emp, status_done, type_self, percent=90, finished_days_ago=1
+    )
+    payload = await analytics_service.my_loop(db, tenant.id, emp.user_id)
+    assert payload["growth"] == growth
+
 
 @pytest.mark.asyncio
 async def test_my_loop_no_position_hides_growth(
@@ -1173,24 +1152,15 @@ async def test_reclosure_not_recounted_on_next_assessment(
 
 @pytest.mark.asyncio
 async def test_my_loop_survey_pending_sees_sent_assessment(
-    db: AsyncSession, tenant, type_self
+    db: AsyncSession, tenant, assessment_statuses, type_self
 ):
     emp = await _make_employee(db, tenant)
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "sent")
-    )
-    sent = result.scalar_one_or_none()
-    if not sent:
-        # sequence matches conftest's assessment_statuses fixture (see above).
-        sent = AssessmentStatus(code="sent", title="Sent", sequence=1)
-        db.add(sent)
-        await db.flush()
     a = Assessment(
         tenant_id=tenant.id,
         title=f"Survey {uuid.uuid4().hex[:6]}",
         employee_id=emp.id,
         type_id=type_self.id,
-        status_id=sent.id,
+        status_id=assessment_statuses["sent"].id,
         initiator_id=emp.user_id,
     )
     db.add(a)
@@ -1940,7 +1910,10 @@ async def test_prompt_payload_carries_no_issue_codes(
     # cohort and is not in ISSUE_CODES; the payload must not carry it either.
     leaked += [code for code in ("assessment_coverage",) if code in prompt]
     assert not leaked, f"issue codes reached the prompt: {leaked}"
-    assert "employees below the grade bar with no development plan" in prompt
+    # HRP-1419: the words of the tile - a result on the bar is a gap too, and
+    # the bar is that of the assessment, not of the grade.
+    assert "employees at or below the passing bar with no development plan" in prompt
+    assert "at or below the passing bar" in captured_prompt["system"]
 
 
 @pytest.mark.asyncio
@@ -2065,7 +2038,10 @@ async def test_my_loop_prompt_carries_no_issue_codes(
     leaked = [code for code in codes if code in prompt]
     assert not leaked, f"issue codes reached the personal prompt: {leaked}"
     # And the model was given something to call them instead.
-    assert "no development plan" in prompt
+    # HRP-1419: the finding and the field notes both count a result on the bar.
+    words = " ".join(prompt.split())
+    assert "your competences at or below the passing bar with no development" in words
+    assert "competence gaps at or below the bar" in words
 
 
 @pytest.mark.asyncio
@@ -2118,3 +2094,209 @@ async def test_the_loop_names_the_scope_the_dashboard_picks_its_view_by(
     # The division's first person makes it a team.
     await _person(db, tenant, "employee", division_id=empty.id)
     assert await scopes(alone.h) == ("subtree", "subtree")
+
+
+# ---------------------------------------------------------------------------
+# HRP-1419: gaps are read off the latest result of each competence
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_narrow_assessment_hides_no_gap_from_the_loop(
+    db: AsyncSession, tenant, status_done, type_self
+):
+    """Two gaps from an older assessment and one from the latest: the tile
+    counts three, while the assessed stage stays about the latest one."""
+    emp = await _make_employee(db, tenant, last_name="Narrow")
+    for percent, days in ((40, 300), (60, 200), (90, 100), (70, 3)):
+        await _make_done_assessment(
+            db,
+            tenant,
+            emp,
+            status_done,
+            type_self,
+            percent=percent,
+            finished_days_ago=days,
+        )
+
+    payload = await analytics_service.dev_loop(db, tenant.id, None)
+    assert payload["stages"]["gaps"] == {
+        "employees": 1,
+        "competences": 3,
+        "without_plan": 1,
+    }
+    assert payload["stages"]["assessed"]["covered"] == 1
+    assert _finding(payload, "gaps_without_plan")["count"] == 1
+
+    personal = await analytics_service.my_loop(db, tenant.id, emp.user_id)
+    gaps = personal["stages"]["gaps"]
+    assert [i["percent"] for i in gaps["items"]] == [40, 60, 70]
+    assert personal["stages"]["assessed"]["avg_percent"] == 70
+    assert [s["percent"] for s in personal["strengths"]["top"]] == [90]
+
+
+# (percent, days since it finished or None, the bar) of one competence, oldest
+# first, and whether the 90-day window counts a closed gap.
+_CLOSURES = [
+    pytest.param([(60, 80, None), (85, 3, None)], 1, id="closed in the window"),
+    pytest.param([(60, 80, None), (75, 3, None)], 0, id="only reached the bar"),
+    pytest.param(
+        [(60, 80, None), (None, 40, None), (85, 3, None)],
+        1,
+        id="an unscored result in between",
+    ),
+    pytest.param(
+        [(60, 80, None), (85, 5, None), (None, 3, None)],
+        1,
+        id="an unscored result after",
+    ),
+    pytest.param([(80, 80, 85), (80, 3, 70)], 1, id="each result by its own bar"),
+    pytest.param([(80, 80, 70), (80, 3, 70)], 0, id="was never a gap"),
+    pytest.param([(85, None, None), (60, 3, None)], 0, id="the pass has no date"),
+    pytest.param([(85, None, None)], 0, id="a single undated pass"),
+    pytest.param([(60, None, None), (85, 3, None)], 1, id="the gap has no date"),
+    pytest.param([(60, 200, None), (85, 100, None)], 0, id="closed before the window"),
+]
+
+
+@pytest.mark.parametrize(("results", "closed"), _CLOSURES)
+async def test_a_closed_gap_is_a_pair_of_results_of_one_competence(
+    db: AsyncSession, tenant, status_done, type_self, results, closed
+):
+    """An assessment of something else finishes last in every case: the closure
+    is dated by the result that closed the gap, not by the latest assessment."""
+    emp = await _make_employee(db, tenant)
+    comp = await _make_competence(db, tenant)
+    for percent, days, bar in results:
+        a = await _make_done_assessment(
+            db,
+            tenant,
+            emp,
+            status_done,
+            type_self,
+            percent=0 if percent is None else percent,
+            finished_days_ago=days,
+            competence=comp,
+            passing_score=bar,
+        )
+        if percent is None:
+            await db.execute(
+                update(AssessmentResult)
+                .where(AssessmentResult.assessment_id == a.id)
+                .values(percent=None)
+            )
+            await db.commit()
+    await _make_done_assessment(
+        db, tenant, emp, status_done, type_self, percent=90, finished_days_ago=1
+    )
+
+    company = await analytics_service.dev_loop(db, tenant.id, None)
+    assert company["stages"]["closed"]["gaps_closed"] == closed
+    personal = await analytics_service.my_loop(db, tenant.id, emp.user_id)
+    assert personal["stages"]["closed"]["gaps_closed"] == closed
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
+    assert facts.gaps_closed == closed
+
+
+@pytest.mark.asyncio
+async def test_rare_skill_holders_are_counted_by_their_latest_result_of_it(
+    db: AsyncSession, tenant, status_done, type_self
+):
+    """Two colleagues hold the skill by an older assessment, so with me it has
+    three holders and is not rare. One of them failing it later, or leaving,
+    makes it rare again."""
+    comp = await _make_competence(db, tenant)
+
+    async def _assessed(emp, percent, days, competence=None):
+        await _make_done_assessment(
+            db,
+            tenant,
+            emp,
+            status_done,
+            type_self,
+            percent=percent,
+            finished_days_ago=days,
+            competence=competence,
+        )
+
+    async def _rare() -> list[str]:
+        loop = await analytics_service.my_loop(db, tenant.id, me.user_id)
+        return [s["competence_id"] for s in loop["strengths"]["rare_skills"]]
+
+    me = await _make_employee(db, tenant, last_name="Me")
+    colleagues = [
+        await _make_employee(db, tenant, last_name=f"Holder{i}") for i in range(2)
+    ]
+    await _assessed(me, 90, 3, comp)
+    for colleague in colleagues:
+        await _assessed(colleague, 90, 60, comp)
+        await _assessed(colleague, 90, 5)
+    assert await _rare() == []
+
+    await _assessed(colleagues[0], 40, 2, comp)
+    assert await _rare() == [str(comp.id)]
+
+    await _assessed(colleagues[0], 90, 1, comp)
+    assert await _rare() == []
+    colleagues[1].status = "terminated"
+    await db.commit()
+    assert await _rare() == [str(comp.id)]
+
+
+# A colleague's results of the skill as (percent, days ago), and whether the
+# colleague holds it.
+_HOLDER_RESULTS = {
+    "passed later": ([(40, 60), (90, 5)], True),
+    "failed later": ([(90, 60), (40, 5)], False),
+    "exactly on the bar": ([(75, 5)], False),
+    "unscored after a pass": ([(90, 60), (None, 5)], True),
+    "unscored after a gap": ([(40, 60), (None, 5)], False),
+    "only unscored": ([(None, 5)], False),
+    "the pass has no date": ([(90, None), (40, 60)], False),
+    "the gap has no date": ([(40, None), (90, 60)], True),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("results", "holds"), _HOLDER_RESULTS.values(), ids=_HOLDER_RESULTS.keys()
+)
+async def test_a_skill_holder_is_read_off_one_row_per_competence(
+    db: AsyncSession, tenant, status_done, type_self, monkeypatch, results, holds
+):
+    """The same answer as ``latest_scored`` gives over the whole history, without
+    the history leaving the database."""
+    comp = await _make_competence(db, tenant)
+    colleague = await _make_employee(db, tenant, last_name="Holder")
+    for percent, days in results:
+        a = await _make_done_assessment(
+            db,
+            tenant,
+            colleague,
+            status_done,
+            type_self,
+            percent=percent or 0,
+            finished_days_ago=days,
+            competence=comp,
+        )
+        if percent is None:
+            await db.execute(
+                update(AssessmentResult)
+                .where(AssessmentResult.assessment_id == a.id)
+                .values(percent=None)
+            )
+            await db.commit()
+
+    read: list[int] = []
+    latest_scored = issues.latest_scored
+
+    def _counting(rows):
+        rows = list(rows)
+        read.append(len(rows))
+        return latest_scored(rows)
+
+    monkeypatch.setattr(issues, "latest_scored", _counting)
+    holders = await analytics_service._skill_holders(db, tenant.id, [comp.id])
+
+    assert holders[comp.id] == int(holds)
+    assert read == [0 if results == [(None, 5)] else 1]

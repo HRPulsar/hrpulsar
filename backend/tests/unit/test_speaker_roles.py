@@ -57,6 +57,8 @@ def llm(monkeypatch):
     async def _fake_generate(**kwargs):
         captured["prompt"] = kwargs["prompt"]
         captured["max_tokens"] = kwargs["max_tokens"]
+        captured["model"] = kwargs["model"]
+        captured["credentials"] = kwargs["credentials"]
         return captured["answer"]
 
     monkeypatch.setattr(providers, "resolve_generation_target_sync", _fake_resolve)
@@ -117,6 +119,38 @@ def test_the_pass_gets_the_recruitment_output_budget(llm):
     label_speakers_sync(DB, None, _segments("Question?", "Answer."))
 
     assert llm["max_tokens"] == RECRUITMENT_MAX_TOKENS == 32768
+
+
+def test_the_call_gets_the_credentials_as_resolved_and_the_model_after_the_catalog(
+    llm, monkeypatch
+):
+    """HRP-1401: the sync rule answers ``(credentials, model)``, credentials
+    first. Unpacked the other way round, the call would be made with the two
+    swapped - so each is checked under its own name."""
+    from app.modules.recruitment.speaker_roles import _InterviewerTurns
+
+    target = providers.GenerationTarget(provider="openai", model="byok-model")
+    asked: list[tuple] = []
+
+    def _credentials(db, tenant_id, model):
+        asked.append(("credentials", tenant_id, model))
+        return target
+
+    def _catalog(db, model):
+        asked.append(("catalog", model))
+        return "model-after-the-catalog"
+
+    monkeypatch.setattr(providers, "resolve_generation_target_sync", _credentials)
+    monkeypatch.setattr(model_catalog_service, "resolve_dispatch_model_sync", _catalog)
+    llm["answer"] = _InterviewerTurns(interviewer_turns=[0])
+    tenant_id = uuid.uuid4()
+
+    result = label_speakers_sync(DB, tenant_id, _segments("Question?", "Answer."))
+
+    assert result is not None
+    assert asked == [("credentials", tenant_id, None), ("catalog", "byok-model")]
+    assert llm["credentials"] is target
+    assert llm["model"] == "model-after-the-catalog"
 
 
 # --- Jev first (HRP-991) -----------------------------------------------------

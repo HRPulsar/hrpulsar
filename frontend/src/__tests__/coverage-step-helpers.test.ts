@@ -6,37 +6,12 @@
 
 import { expect, it } from "vitest";
 
-import { hoursOutOfRange } from "@/components/coverage/hours-fields";
+import { makeWorkStep } from "./coverage-step-factory";
+import { hoursOutOfRange, parseHours, parseRate } from "@/components/coverage/hours-fields";
 import { mergeReordered } from "@/components/coverage/steps-editor";
 import type { WorkStep } from "@/lib/api/work";
 
-const STEP: WorkStep = {
-  id: "s-1",
-  container_id: "c-1",
-  position: 1,
-  title: "Draft the offer",
-  description: null,
-  phase: null,
-  subject_area: null,
-  responsibility: "none",
-  reversibility: null,
-  hours_per_run: null,
-  runs_per_year: null,
-  output_type: "draft",
-  state: "system_suggested",
-  gap_label: null,
-  notes: null,
-  executor_employee_ids: [],
-  accountable_employee_id: null,
-  review_human_share: null,
-  manual_mode: null,
-  manual_pack_id: null,
-  hourly_rate: null,
-  primitive_codes: [],
-  capabilities: [],
-  created_at: "2026-01-01T00:00:00Z",
-  updated_at: "2026-01-01T00:00:00Z",
-};
+const STEP: WorkStep = makeWorkStep();
 
 it("accepts an empty, a typical and a boundary estimate", () => {
   expect(hoursOutOfRange({ hours: "", runs: "" })).toBe(false);
@@ -44,6 +19,15 @@ it("accepts an empty, a typical and a boundary estimate", () => {
   // The backend's own bounds: 0.01 h and one run a year are legal.
   expect(hoursOutOfRange({ hours: "0.01", runs: "1" })).toBe(false);
   expect(hoursOutOfRange({ hours: "200", runs: "1000000" })).toBe(false);
+});
+
+it("reads hours and rates as the database keeps them, two decimals", () => {
+  expect(parseHours({ hours: "0.333", runs: "3" })).toEqual({ hours_per_run: 0.33, runs_per_year: 3 });
+  expect(parseHours({ hours: "1.5", runs: "" })).toEqual({ hours_per_run: 1.5, runs_per_year: null });
+  expect(parseRate("49.999")).toBe(50);
+  expect(parseRate("")).toBeNull();
+  // Less than half a hundredth is no time at all.
+  expect(hoursOutOfRange({ hours: "0.004", runs: "" })).toBe(true);
 });
 
 it("refuses a number the backend would refuse", () => {

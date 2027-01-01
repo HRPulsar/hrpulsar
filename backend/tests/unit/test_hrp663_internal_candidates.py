@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from datetime import UTC, date, datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from app.core.errors import AppError
@@ -21,7 +21,7 @@ from app.core.security import hash_password
 from app.models import Person
 from app.modules.auth.models import User
 from app.modules.employee.models import Employee
-from app.modules.recruitment import service
+from app.modules.recruitment import candidate_service, service
 from app.modules.recruitment.models import Candidate, VacancyCompetence
 from app.modules.recruitment.schemas import (
     CandidateCanonicalPatch,
@@ -1038,14 +1038,20 @@ class TestAddInternalCandidateToVacancy:
     """HRP-711: the Add action under the Internal candidates block."""
 
     async def test_roster_employee_lands_in_the_pipeline_with_the_chip(
-        self, db: AsyncSession, tenant, user
+        self, db: AsyncSession, tenant, user, monkeypatch
     ):
         employee = await _employee_with_profile(db, tenant.id)
         vacancy, _ = await _posted_vacancy_with_roster(db, tenant.id, user.id, employee)
 
+        published = AsyncMock()
+        monkeypatch.setattr(candidate_service, "_publish_event", published)
         added = await service.add_internal_candidate_to_vacancy(
             db, tenant.id, user.id, vacancy["id"], employee.id
         )
+        # HRP-1422: announced as any other candidate is.
+        assert [c.args[0] for c in published.await_args_list] == [
+            "recruitment.candidate.attached"
+        ]
         assert added["is_employee"] is True
         assert added["source"] == "internal"
         assert added["candidate_vacancy_id"] is not None
@@ -1059,6 +1065,10 @@ class TestAddInternalCandidateToVacancy:
         assert [r["is_employee"] for r in rows if r["candidate_id"] == added["id"]] == [
             True
         ]
+        # HRP-1381: the list names the employee's position.
+        assert [
+            r["last_position"] for r in rows if r["candidate_id"] == added["id"]
+        ] == ["Sales Development Representative"]
         card = await service.get_candidate_full_card(db, tenant.id, added["id"])
         assert card["is_employee"] is True
 
@@ -1069,6 +1079,34 @@ class TestAddInternalCandidateToVacancy:
         )
         mine = [i for i in block["items"] if i["employee_id"] == employee.id]
         assert [i["candidate_id"] for i in mine] == [added["id"]]
+
+    async def test_the_position_held_here_wins_over_a_newer_entry_elsewhere(
+        self, db: AsyncSession, tenant, user
+    ):
+        """HRP-1381: an import takes the newest entry of the list, an employee
+        keeps the position of the profile."""
+        from datetime import date
+
+        from app.modules.employee.models import PreviousEmployment
+
+        employee = await _employee_with_profile(db, tenant.id)
+        db.add(
+            PreviousEmployment(
+                tenant_id=tenant.id,
+                employee_id=employee.id,
+                company_name="Side Job",
+                position="Lecturer",
+                start_date=date(2025, 1, 1),
+            )
+        )
+        await db.commit()
+        vacancy, _ = await _posted_vacancy_with_roster(db, tenant.id, user.id, employee)
+        added = await service.add_internal_candidate_to_vacancy(
+            db, tenant.id, user.id, vacancy["id"], employee.id
+        )
+        newest = added["parsed_resume_jsonb"]["experience"][0]
+        assert newest["position"] == "Lecturer"
+        assert added["current_position"] == "Sales Development Representative"
 
     async def test_the_profile_becomes_the_resume(self, db: AsyncSession, tenant, user):
         """The ticket's mapping table, section by section."""

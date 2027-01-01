@@ -164,7 +164,7 @@ class TestStageMoveAuthor:
         ((event, payload),) = [p for p in published if p[0].endswith("stage_changed")]
         assert payload["actor_id"] == str(mover.id)
         assert payload["actor_name"] == "Mona Mover"
-        # Recipients are unchanged: the owner and whoever attached them.
+        # Whoever attached them is named: the notification goes to them too.
         assert payload["attached_by_id"] == str(user.id)
 
 
@@ -304,10 +304,26 @@ class TestWorkerChainAuthor:
             analysis_cache_service, "compute_cache_key_for_interview", key
         )
         monkeypatch.setattr(analysis_cache_service, "lookup_cached_analysis", lookup)
+        published: list[tuple[str, dict]] = []
+
+        async def publish(event, payload, **_kw):
+            published.append((event, payload))
+
+        monkeypatch.setattr(
+            "app.modules.recruitment.common._publish_event", publish
+        )
         out = await interview_service.enqueue_analyze_or_cached(
             db, tenant.id, interview_id
         )
         assert out == {"status": "completed", "cached": True}
+        # HRP-1422: the notice names the candidate, not just "analysis ready".
+        ((event, payload),) = published
+        interview = await db.get(Interview, interview_id)
+        assert event == "recruitment.interview.analysis_ready"
+        assert (
+            payload["candidate_name"]
+            == interview.candidate_vacancy.candidate.full_name
+        )
 
         items, _ = await audit_service.list_events(
             db, tenant.id, action="interview.analyze", entity_id=interview_id

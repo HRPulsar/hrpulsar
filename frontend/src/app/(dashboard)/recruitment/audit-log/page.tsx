@@ -43,6 +43,7 @@ const ENTITY_TYPE_OPTIONS = [
   "consent",
   "report",
   "assessment",
+  "assessment_invite",
   "question",
   "stage",
   "scale",
@@ -136,7 +137,9 @@ export default function AuditLogPage() {
               <option value="">{t("auditEntityTypeAll")}</option>
               {ENTITY_TYPE_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
-                  {opt}
+                  {opt === "assessment_invite"
+                    ? t("auditEntityAssessmentInvite")
+                    : opt}
                 </option>
               ))}
             </select>

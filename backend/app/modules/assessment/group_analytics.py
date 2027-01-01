@@ -39,6 +39,7 @@ from app.modules.assessment.recommendation import (
     compute_grade_percents,
     load_grade_matrix_prefetch,
 )
+from app.modules.assessment.scope import is_own_assessment
 from app.modules.assessment.service import (
     apply_assessment_scope,
     compute_overall_percent,
@@ -142,12 +143,36 @@ def _split_highlights(averages: list[dict]) -> tuple[list[dict], list[dict]]:
     return growth, top
 
 
+def _own_children(
+    children: list[Assessment], user_id: uuid.UUID | None
+) -> list[Assessment]:
+    """What a respondent's aggregation is built from: their own row.
+
+    HRP-243 parity. ``apply_assessment_scope`` admits a child on either arm:
+    the assessee is inside the caller's subtree OR the caller is one of the
+    respondents. The second arm is what lets a rank-and-file employee open a
+    colleague's 360 questionnaire — it must not also hand them that
+    colleague's numbers. HRP-826: own, not "inside the caller's scope" - a
+    respondent heading a division reads no subordinate's results either.
+    The "once done" half of ``scope.assessment_access`` is already covered:
+    only ``done`` children are aggregated at all, which is also why a reader
+    of the section keeps their own row here (HRP-1226).
+    """
+    return [
+        a
+        for a in children
+        if user_id is not None
+        and a.employee is not None
+        and is_own_assessment(a.employee.user_id, user_id)
+    ]
+
+
 async def get_group_analytics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     group_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
     hide_results_for_employee: bool = False,
@@ -185,30 +210,11 @@ async def get_group_analytics(
     if (visible_employee_ids is not None or restrict_to_active) and not children:
         raise AppError("assessment_group_not_found", status.HTTP_404_NOT_FOUND)
 
-    # HRP-243 parity. ``apply_assessment_scope`` admits a child on either arm:
-    # the assessee is inside the caller's subtree OR the caller is one of the
-    # respondents. The second arm is what lets a rank-and-file employee open a
-    # colleague's 360 questionnaire — it must not also hand them that
-    # colleague's numbers. ``get_results`` refuses exactly this case (employee
-    # sees results only for their own, closed assessment), so the aggregation
-    # here drops every child but the caller's own. The "closed" half of the
-    # ``get_results`` gate is already covered — only ``done`` children are
-    # aggregated at all. HRP-826: own, not "inside the caller's scope" - a
-    # respondent heading a division (a manager lowered to ``view``) reads no
-    # subordinate's results on the detail or ``/results``, and must not read
-    # them here either.
-    #
     # Dropping the rows before anything else is computed keeps ``done_count`` /
     # ``excluded_count`` and every derived list (competences, grades,
     # divisions, highlights) from re-exposing what the employee row hides.
     if hide_results_for_employee:
-        children = [
-            a
-            for a in children
-            if participant_user_id is not None
-            and a.employee is not None
-            and a.employee.user_id == participant_user_id
-        ]
+        children = _own_children(children, participant_user_id)
 
     done = [a for a in children if a.status is not None and a.status.code == "done"]
     is_all_grades = group.criteria_type == "target_position" and group.grade_id is None

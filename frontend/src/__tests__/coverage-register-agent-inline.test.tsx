@@ -29,6 +29,7 @@ vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }
 vi.mock("@/hooks/use-cost-confirmation", () => ({ useCostConfirmation: () => ({ cost: null }) }));
 
 const { RegisterAgentInline } = await import("@/components/coverage/register-agent-inline");
+const { InProcess } = await import("./coverage-process-harness");
 
 const CHATGPT: RegisteredAgent = {
   id: "a-1",
@@ -47,11 +48,13 @@ const CURSOR: RegisteredAgent = {
   pack_id: "pack-drafting",
   primitive_overrides: [],
   effective_primitive_codes: ["P1", "P5"],
+  pack_code: null,
 };
 
 let container: HTMLDivElement;
 let root: Root;
 const onRegistered = vi.fn();
+const stepsSaved = vi.fn();
 
 beforeEach(() => {
   for (const fn of [
@@ -62,6 +65,7 @@ beforeEach(() => {
     toastSuccess,
     toastError,
     onRegistered,
+    stepsSaved,
   ]) {
     fn.mockReset();
   }
@@ -83,13 +87,15 @@ async function open(packManual = false) {
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <RegisterAgentInline
-          packId="pack-drafting"
-          stepIds={["s1"]}
-          packManual={packManual}
-          testId="use"
-          onRegistered={onRegistered}
-        />
+        <InProcess canEdit canRegisterAgent stepsSaved={stepsSaved}>
+          <RegisterAgentInline
+            packId="pack-drafting"
+            stepIds={["s1"]}
+            packManual={packManual}
+            testId="use"
+            onRegistered={onRegistered}
+          />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });
@@ -121,6 +127,16 @@ it("opens the form in a window, not inline", async () => {
   expect(container.contains(byId("use-input"))).toBe(false);
 });
 
+it("asks for the name alone while no bot is named yet", async () => {
+  listAgents.mockResolvedValue({ items: [], total: 0 });
+  await open();
+
+  expect(byId("use-dialog")!.textContent).toContain(enMessages.coverage.botUseTitle);
+  expect(byId("use-dialog")!.textContent).not.toContain(enMessages.coverage.botPickExisting);
+  expect(byId("use-known")).toBeNull();
+  expect(byId("use-input")).not.toBeNull();
+});
+
 it("offers the agents named before and puts the picked one on the step", async () => {
   await open();
 
@@ -132,6 +148,10 @@ it("offers the agents named before and puts the picked one on the step", async (
     byId("use-agent-a-1")!.click();
   });
   // HRP-1331: a role change is asked first.
+  // The second press of a double click lands on the question: not an answer.
+  await act(async () => {
+    byId("use-role-change-confirm")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  });
   expect(updateStep).not.toHaveBeenCalled();
   await act(async () => {
     byId("use-role-change-confirm")!.click();
@@ -141,7 +161,9 @@ it("offers the agents named before and puts the picked one on the step", async (
   expect(updateStep).toHaveBeenCalledWith("s1", { manual_agent_id: "a-1", manual_pack_id: "pack-extraction" });
   expect(registerAgent).not.toHaveBeenCalled();
   expect(toastSuccess).toHaveBeenCalledWith(enMessages.coverage.botLinked);
-  expect(onRegistered).toHaveBeenCalled();
+  // The page takes the step as saved, and reads itself again for that alone.
+  expect(stepsSaved).toHaveBeenCalledExactlyOnceWith([{ id: "s1" }]);
+  expect(onRegistered).not.toHaveBeenCalled();
   expect(byId("use-dialog")).toBeNull();
 });
 
@@ -151,7 +173,9 @@ it("puts an agent typed again by name on the step instead of registering a twin"
 
   expect(updateStep).toHaveBeenCalledWith("s1", { manual_agent_id: "a-2" });
   expect(registerAgent).not.toHaveBeenCalled();
-  expect(onRegistered).toHaveBeenCalled();
+  // The page takes the step as saved, and reads itself again for that alone.
+  expect(stepsSaved).toHaveBeenCalledExactlyOnceWith([{ id: "s1" }]);
+  expect(onRegistered).not.toHaveBeenCalled();
 });
 
 it("registers a new name and puts the bot on the step", async () => {

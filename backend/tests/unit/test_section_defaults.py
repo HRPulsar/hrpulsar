@@ -12,6 +12,7 @@ EXPECTED = {
     "exams": ("manage", "view", "manage", "view", "view", "view"),
     "competences": ("manage", "manage", "view", "none", "none", "none"),
     "coverage": ("manage", "manage", "view", "view", "view", "view"),
+    "bot-skills": ("manage", "view", "view", "view", "view", "view"),
     "talent-market": ("manage", "view", "manage", "view", "view", "view"),
     "recruitment": ("manage", "manage", "view", "manage", "view", "none"),
     "analytics": ("manage", "manage", "manage", "none", "none", "none"),

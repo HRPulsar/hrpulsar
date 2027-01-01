@@ -5,9 +5,11 @@ rendering, and the email-log webhook update path. Templates are global rows
 on the shared test DB, so every test creates its own uniquely-coded template.
 """
 
+import logging
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 import pytest_asyncio
 from app.modules.notification import service as notification_service
 from app.modules.notification.models import (
@@ -109,7 +111,46 @@ class TestSendNotification:
         assert len(notifs) == 1
         assert notifs[0].status == "sent"
         assert notifs[0].sent_at is not None
-        assert notifs[0].context == {"name": "Alice"}
+        # HRP-1422: neither title nor message - named by the letter's subject.
+        assert notifs[0].context == {"name": "Alice", "title": "Hello Alice"}
+
+    @pytest.mark.parametrize(
+        ("context", "title"),
+        [
+            ({"title": "Own title"}, "Own title"),
+            ({"message": "Own message"}, None),
+            ({"title": "", "message": None}, "Hello "),
+        ],
+    )
+    async def test_the_title_is_added_only_when_the_bell_has_nothing_to_show(
+        self, db: AsyncSession, tenant, user, template, sent_emails, context, title
+    ):
+        given = dict(context)
+        await notification_service.send_notification(
+            db, tenant.id, template.code, user.id, user.email, context
+        )
+        (notif,) = await _notifications_for(db, tenant.id, user.id)
+        assert notif.context.get("title") == title
+        if title != "Hello ":
+            assert notif.context == given
+        assert context == given
+
+    async def test_an_empty_address_is_not_mailed(
+        self, db: AsyncSession, tenant, user, template, sent_emails
+    ):
+        reached = await notification_service.send_notification(
+            db, tenant.id, template.code, user.id, "", {"name": "H"}
+        )
+        assert reached == 1
+        assert sent_emails == []
+        (notif,) = await _notifications_for(db, tenant.id, user.id)
+        assert notif.status == "sent"
+
+        await _set_preference(db, user.id, "general", "in_app", enabled=False)
+        reached = await notification_service.send_notification(
+            db, tenant.id, template.code, user.id, "", {"name": "H"}
+        )
+        assert reached == 0
 
     async def test_email_disabled_still_records_in_app(
         self, db: AsyncSession, tenant, user, template, sent_emails
@@ -186,6 +227,57 @@ class TestSendNotification:
         assert len(sent_emails) == 1
         notifs = await _notifications_for(db, tenant.id, user.id)
         assert len(notifs) == 1
+
+    async def test_missing_template_returns_zero_and_logs_an_error(
+        self, db: AsyncSession, tenant, user, sent_emails, caplog
+    ):
+        """HRP-1402: a code nobody seeded is an error in the log, not silence."""
+        code = f"missing.{uuid.uuid4().hex[:8]}"
+
+        with caplog.at_level(logging.ERROR, logger=notification_service.__name__):
+            reached = await notification_service.send_notification(
+                db, tenant.id, code, user.id, user.email, {"name": "X"}, locale="de"
+            )
+
+        assert reached == 0
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert [r.getMessage() for r in errors] == [
+            f"notification template not found: {code} (locale de, tenant {tenant.id})"
+        ]
+        # The line names the code, the locale and the tenant - never the recipient.
+        assert user.email not in caplog.text
+        assert str(user.id) not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("in_app", "email", "expected"),
+        [(True, True, 1), (True, False, 1), (False, True, 1), (False, False, 0)],
+    )
+    async def test_returns_how_many_recipients_it_reached(
+        self,
+        db: AsyncSession,
+        tenant,
+        user,
+        template,
+        sent_emails,
+        caplog,
+        in_app: bool,
+        email: bool,
+        expected: int,
+    ):
+        """HRP-1402: either channel counts, both count once; a recipient who
+        switched both off is 0 without an error - that is their choice."""
+        await _set_preference(db, user.id, "general", "in_app", enabled=in_app)
+        await _set_preference(db, user.id, "general", "email", enabled=email)
+
+        with caplog.at_level(logging.ERROR, logger=notification_service.__name__):
+            reached = await notification_service.send_notification(
+                db, tenant.id, template.code, user.id, user.email, {"name": "G"}
+            )
+
+        assert reached == expected
+        assert len(sent_emails) == int(email)
+        assert len(await _notifications_for(db, tenant.id, user.id)) == int(in_app)
+        assert "template not found" not in caplog.text
 
 
 class TestEmailLogWebhookUpdate:
@@ -343,4 +435,7 @@ class TestBrandPlaceholder:
         notifs = await _notifications_for(db, tenant.id, user.id)
         assert len(notifs) == 1
         # The injected key must not leak into the persisted context.
-        assert notifs[0].context == {"company_name": "Acme"}
+        assert notifs[0].context == {
+            "company_name": "Acme",
+            "title": "Welcome to HRPulsar",
+        }

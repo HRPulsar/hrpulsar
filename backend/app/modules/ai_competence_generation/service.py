@@ -21,6 +21,7 @@ from app.modules.ai_competence_generation.models import (
     ACTIVE_STATUSES,
     CompetenceGenerationSession,
 )
+from app.modules.ai_competence_generation.prompts import PROMPT_VERSION
 from app.modules.ai_competence_generation.schemas import (
     SessionCreate,
     SessionRefine,
@@ -1216,6 +1217,7 @@ async def create_session(
         base_snapshot=snapshot,
         selection_state={},
         status="pending",
+        prompt_version=PROMPT_VERSION,
     )
     db.add(sess)
     try:
@@ -1596,6 +1598,7 @@ async def refine_session(
         base_snapshot=parent.base_snapshot,
         selection_state={},
         status="pending",
+        prompt_version=PROMPT_VERSION,
         parent_session_id=parent.id,
     )
     db.add(child)
@@ -1661,6 +1664,7 @@ async def regenerate_session(
         base_snapshot=parent.base_snapshot,
         selection_state={},
         status="pending",
+        prompt_version=PROMPT_VERSION,
         parent_session_id=parent.id,
     )
     db.add(child)

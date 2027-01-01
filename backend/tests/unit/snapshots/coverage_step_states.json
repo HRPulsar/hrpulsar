@@ -1,0 +1,392 @@
+{
+  "ai-by-hand/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "ai-by-hand/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=bots                       hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=bots                       hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "ai/no-role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "ai/no-role/no-bot/code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "ai/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "ai/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "ai/no-role/no-bot/no-code/matched": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1"
+  },
+  "ai/no-role/no-bot/no-code/matched-busy": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=1/1",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=1/1",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1"
+  },
+  "ai/role/bot-off/code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/bot-off/no-code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/bot-other-role/no-code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/bot/code/assigned": {
+    "company/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/bot/code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "company/archived": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/active": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100"
+  },
+  "ai/role/bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=100",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=100",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=100",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=100"
+  },
+  "ai/role/bot/no-code/free/instruction": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=100"
+  },
+  "ai/role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/no-bot/code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "company/archived": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/active": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=yes todo=-                 left=-                          hours=100/0/0   after=0   automated=100"
+  },
+  "ai/role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/no-bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/no-bot/no-code/free/instruction": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots                       hours=100/0/0   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots                       hours=100/0/0   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=-                 left=-                          hours=100/0/0   after=0   automated=0"
+  },
+  "ai/role/no-bot/no-code/matched": {
+    "company/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0   load=0/0",
+    "company/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=bots+instructions          hours=100/0/0   after=0   automated=0   load=0/0",
+    "demo/active": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0   load=0/0",
+    "demo/archived": "verdict=agent  bucket=moves     code_does=no  todo=not_automated_yet left=instructions               hours=100/0/0   after=0   automated=0   load=0/0"
+  },
+  "no-capability/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "out-of-scope/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "out-of-scope/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=out_of_scope bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/no-role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/no-role/no-bot/code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/no-role/no-bot/no-code/matched": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1"
+  },
+  "people/role/bot/code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/bot/code/free": {
+    "company/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/no-bot/code/free": {
+    "company/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "people/role/no-bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=agent  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "physical/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "physical/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "review-by-hand/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=bots                       hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=bots                       hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "review-required/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people+checkers            hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people+checkers            hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people+checkers            hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people+checkers            hours=0/0/100   after=0   automated=0"
+  },
+  "review-required/role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0"
+  },
+  "review-required/role/no-bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0"
+  },
+  "review/no-role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "review/no-role/no-bot/code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "review/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=-                 left=-                          hours=0/0/100   after=0   automated=0"
+  },
+  "review/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "company/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/active": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0",
+    "demo/archived": "verdict=gap    bucket=stays     code_does=no  todo=no_owner          left=people                     hours=0/0/100   after=0   automated=0"
+  },
+  "review/no-role/no-bot/no-code/matched": {
+    "company/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "company/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/active": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1",
+    "demo/archived": "verdict=human  bucket=stays     code_does=no  todo=unassigned        left=people                     hours=0/0/100   after=0   automated=0   load=0/1"
+  },
+  "review/role/bot-off/no-code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/bot-other-role/no-code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/bot/code/assigned": {
+    "company/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/bot/code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "company/archived": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/active": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100"
+  },
+  "review/role/bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=100",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=100",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=100",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=100"
+  },
+  "review/role/bot/no-code/free/checker": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=100",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=100",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=100",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=100"
+  },
+  "review/role/bot/no-code/free/instruction": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100"
+  },
+  "review/role/no-bot/code/assigned": {
+    "company/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/no-bot/code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "company/archived": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/active": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=yes todo=-                 left=checkers                   hours=0/100/0   after=50  automated=100"
+  },
+  "review/role/no-bot/no-code/assigned": {
+    "company/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=human  bucket=to_review code_does=no  todo=-                 left=-                          hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/no-bot/no-code/free": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots+instructions hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+instructions      hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/no-bot/no-code/free/checker": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=bots+instructions          hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=bots+instructions          hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=instructions               hours=0/100/0   after=50  automated=0"
+  },
+  "review/role/no-bot/no-code/free/instruction": {
+    "company/active": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots              hours=0/100/0   after=50  automated=0",
+    "company/archived": "verdict=agent  bucket=to_review code_does=no  todo=not_automated_yet left=checkers+bots              hours=0/100/0   after=50  automated=0",
+    "demo/active": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0",
+    "demo/archived": "verdict=agent  bucket=to_review code_does=no  todo=-                 left=checkers                   hours=0/100/0   after=50  automated=0"
+  },
+  "unclassified/no-role/no-bot/no-code/assigned": {
+    "company/active": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "company/archived": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "demo/active": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "demo/archived": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0"
+  },
+  "unclassified/no-role/no-bot/no-code/free": {
+    "company/active": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "company/archived": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "demo/active": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0",
+    "demo/archived": "verdict=unclassified bucket=None      code_does=no  todo=-                 left=-                          hours=0/0/0     after=0   automated=0"
+  }
+}

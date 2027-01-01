@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeWorkStep } from "./coverage-step-factory";
 import type { WorkStep } from "@/lib/api/work";
 
 vi.mock("@/lib/api/work", async (importOriginal) => ({
@@ -21,34 +22,9 @@ vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const { StepsEditor } = await import("@/components/coverage/steps-editor");
+const { InProcess } = await import("./coverage-process-harness");
 
-const STEP: WorkStep = {
-  id: "s-1",
-  container_id: "c-1",
-  position: 1,
-  title: "Draft the offer",
-  description: "The first draft",
-  phase: null,
-  subject_area: null,
-  responsibility: "none",
-  reversibility: null,
-  hours_per_run: null,
-  runs_per_year: null,
-  output_type: "draft",
-  state: "system_suggested",
-  gap_label: null,
-  notes: null,
-  executor_employee_ids: [],
-  accountable_employee_id: null,
-  review_human_share: null,
-  manual_mode: null,
-  manual_pack_id: null,
-  hourly_rate: null,
-  primitive_codes: [],
-  capabilities: [],
-  created_at: "2026-01-01T00:00:00Z",
-  updated_at: "2026-01-01T00:00:00Z",
-};
+const STEP: WorkStep = makeWorkStep({ description: "The first draft" });
 
 let container: HTMLDivElement;
 let root: Root;
@@ -68,15 +44,17 @@ async function render(step: WorkStep) {
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <StepsEditor
-          containerId="c-1"
-          steps={[step]}
-          primitives={[]}
-          canEdit
-          canAccept
-          onStepsChange={() => {}}
-          onAccepted={() => {}}
-        />
+        <InProcess canEdit>
+          <StepsEditor
+            containerId="c-1"
+            steps={[step]}
+            primitives={[]}
+            canEdit
+            canAccept
+            onStepsChange={() => {}}
+            onAccepted={() => {}}
+          />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });

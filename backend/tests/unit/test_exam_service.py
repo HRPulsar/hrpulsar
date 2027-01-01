@@ -481,7 +481,9 @@ class TestListMassExamResults:
         await service.add_question(db, tenant.id, me["id"], _question_data(weight=10))
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
 
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert len(results) == 1
         assert results[0]["employee_id"] == employee.id
         assert results[0]["status"] == "assigned"
@@ -489,12 +491,16 @@ class TestListMassExamResults:
 
     async def test_empty_when_no_assignments(self, db: AsyncSession, tenant, user):
         me = await service.create_mass_exam(db, tenant.id, user.id, _mass_exam_data())
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert results == []
 
     async def test_not_found_raises_404(self, db: AsyncSession, tenant):
         with pytest.raises(HTTPException) as exc:
-            await service.list_mass_exam_results(db, tenant.id, uuid.uuid4())
+            await service.list_mass_exam_results(
+                db, tenant.id, uuid.uuid4(), visible_employee_ids=None
+            )
         assert exc.value.status_code == 404
 
 
@@ -510,7 +516,9 @@ class TestListMyExams:
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
         await service.change_mass_exam_status(db, tenant.id, me["id"], "sent")
 
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         assert len(my_exams) >= 1
         assert my_exams[0]["employee_id"] == employee.id
         assert my_exams[0]["mass_exam_title"] == me["title"]
@@ -523,7 +531,9 @@ class TestListMyExams:
         await service.add_question(db, tenant.id, me["id"], _question_data(weight=5))
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
 
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         assert my_exams == []
 
     async def test_drafts_hidden_from_visible_scope_too(
@@ -545,7 +555,9 @@ class TestListMyExams:
     async def test_empty_for_unassigned_employee(
         self, db: AsyncSession, tenant, employee
     ):
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         assert my_exams == []
 
 
@@ -606,7 +618,9 @@ class TestSubmitAnswer:
         await service.submit_answer(db, tenant.id, exam["id"], data)
 
         # Verify status changed
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         this_exam = next(e for e in my_exams if e["id"] == exam["id"])
         assert this_exam["status"] == "in_progress"
         assert this_exam["started_at"] is not None
@@ -733,7 +747,9 @@ class TestFinishExam:
         assert result["exam_id"] == exams[0]["id"]
 
         # Verify via list
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         this_exam = next(e for e in my_exams if e["id"] == exams[0]["id"])
         assert this_exam["status"] == "done"
         assert this_exam["finished_at"] is not None
@@ -784,7 +800,9 @@ class TestFinishExam:
         )
         await service.finish_exam(db, tenant.id, exams[0]["id"])
 
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert len(results) == 1
         assert results[0]["status"] == "done"
         assert results[0]["score"] == 10

@@ -111,7 +111,9 @@ class TestEmployeeRolesDoNotAddQueriesPerRow:
         bind = db.bind
         event.listen(bind.sync_engine, "before_execute", _on_execute)
         try:
-            items, _ = await employee_service.list_employees(db, tenant.id, limit=100)
+            items, _ = await employee_service.list_employees(
+                db, tenant.id, limit=100, visible_employee_ids=None
+            )
         finally:
             event.remove(bind.sync_engine, "before_execute", _on_execute)
 

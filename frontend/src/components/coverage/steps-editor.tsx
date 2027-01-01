@@ -55,6 +55,8 @@ import {
   hoursOutOfRange,
   parseHours,
 } from "@/components/coverage/hours-fields";
+import { useSaveStep } from "@/components/coverage/process-context";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { BADGE_COLOR } from "@/lib/badge-tones";
 import { EECreditCostBadge } from "@/lib/ee-hooks";
 import {
@@ -127,6 +129,12 @@ function phaseCaptions(steps: WorkStep[]): (string | null)[] {
   });
 }
 
+/** A draft that says something else than the stored text; the spaces around it
+ * are trimmed on save. */
+function edited(draft: string, stored: string | null): boolean {
+  return draft.trim() !== (stored ?? "").trim();
+}
+
 interface StepsEditorProps {
   containerId: string;
   steps: WorkStep[];
@@ -151,6 +159,7 @@ export function StepsEditor({
   const t = useTranslations("coverage");
   const tRef = useTranslations("reference");
   const [newTitle, setNewTitle] = useState("");
+  useUnsavedChangesGuard(edited(newTitle, null));
   const [adding, setAdding] = useState(false);
   const [accepting, setAccepting] = useState(false);
   const labelOf = useMemo(() => {
@@ -359,6 +368,15 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
     setHours((prev) => ({ ...prev, runs: draftOf(step).runs }));
     sentHours.current = { ...sentHours.current, runs_per_year: step.runs_per_year };
   }
+  const drafted = parseHours(hours);
+  useUnsavedChangesGuard(
+    edited(title, step.title) ||
+      edited(description, step.description) ||
+      edited(phase, step.phase) ||
+      drafted.hours_per_run !== step.hours_per_run ||
+      drafted.runs_per_year !== step.runs_per_year,
+  );
+  const saveStep = useSaveStep();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reclassifyOpen, setReclassifyOpen] = useState(false);
@@ -379,15 +397,10 @@ function StepRow({ step, index, canEdit, primitives, labelOf, t, onChange, onDel
   const testId = `coverage-step-row-${step.id}`;
 
   async function patch(body: StepPatch): Promise<boolean> {
-    try {
-      onChange(await workApi.updateStep(step.id, body));
-      // Only a saved edit counts: a refused PATCH changed nothing.
-      if (CLASSIFIED_FROM.some((field) => field in body)) markStale(true);
-      return true;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"));
-      return false;
-    }
+    const saved = await saveStep(step.id, body);
+    // Only a saved edit counts: a refused PATCH changed nothing.
+    if (saved && CLASSIFIED_FROM.some((field) => field in body)) markStale(true);
+    return saved;
   }
 
   // One PATCH for both numbers, on blur: the update is a billed action.
@@ -849,6 +862,9 @@ function CapabilityPicker({
   onSaved: (step: WorkStep) => void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set(step.primitive_codes));
+  useUnsavedChangesGuard(
+    selected.size !== step.primitive_codes.length || step.primitive_codes.some((code) => !selected.has(code)),
+  );
   const [saving, setSaving] = useState(false);
   const groups: Array<{ kind: Primitive["kind"]; key: string }> = [
     { kind: "cognitive", key: "capabilitiesCognitive" },
@@ -875,7 +891,7 @@ function CapabilityPicker({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent data-testid="coverage-modal-capabilities">
         <DialogHeader>
           <DialogTitle>{t("capabilitiesTitle")}</DialogTitle>
@@ -891,6 +907,7 @@ function CapabilityPicker({
                   <label key={p.code} className="flex cursor-pointer items-center gap-2 text-sm">
                     <Checkbox
                       checked={selected.has(p.code)}
+                      disabled={saving}
                       onCheckedChange={() => toggle(p.code)}
                       data-testid={`coverage-capability-option-${p.code}`}
                     />
@@ -901,7 +918,7 @@ function CapabilityPicker({
           ))}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={saving} onClick={onClose}>
             {t("cancel")}
           </Button>
           <Button onClick={save} disabled={saving} data-testid="coverage-btn-capabilities-save">
@@ -928,6 +945,7 @@ function ReclassifyDialog({
   onSaved: (step: WorkStep) => void;
 }) {
   const [comment, setComment] = useState("");
+  useUnsavedChangesGuard(comment.trim() !== "");
   const [saving, setSaving] = useState(false);
 
   async function submit(e: React.FormEvent) {

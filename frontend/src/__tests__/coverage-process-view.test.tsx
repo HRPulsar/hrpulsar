@@ -9,6 +9,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { InProcess } from "./coverage-process-harness";
+import { makeStep } from "./coverage-step-factory";
 import { escClosesPanel } from "@/components/coverage/coverage-tab";
 import { ProcessTable } from "@/components/coverage/process-table";
 import type { Coverage, CoverageStep } from "@/lib/api/work";
@@ -76,31 +78,22 @@ describe("escClosesPanel", () => {
   });
 });
 
-const step = (id: string): CoverageStep => ({
-  step_id: id,
-  position: 1,
-  title: "Approve the payment",
-  state: "accepted",
-  codes: ["P6"],
-  required_codes: ["P6"],
-  in_scope: true,
-  mode: "blocked_judgment",
-  quality: "no",
-  verdict: "gap",
-  agent: null,
-  human: null,
-  human_backup: false,
-  executors: [],
-  accountable: null,
-  needs_accountable: false,
-  gap_label: null,
-  hours_per_year: null,
-  hire_need: null,
-  skill_status: "none",
-  tentative: false,
-  review_human_share: null,
-  todo: "no_owner",
-});
+const step = (id: string): CoverageStep =>
+  makeStep({
+    step_id: id,
+    title: "Approve the payment",
+    codes: ["P6"],
+    required_codes: ["P6"],
+    mode: "blocked_judgment",
+    lane: "people",
+    hours_lane: "people",
+    quality: "no",
+    verdict: "gap",
+    ai_step: false,
+    agent: null,
+    todo: "no_owner",
+    open_items: ["people"],
+  });
 
 describe("the table's next-action button", () => {
   it("opens its step without toggling it, where the row's click toggles", async () => {
@@ -110,12 +103,13 @@ describe("the table's next-action button", () => {
       mapping_pending: false,
       candidate_step_ids: [],
       shares: { moves: 0, to_review: 0, stays: 0 },
-      hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0 },
+      hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0, fact_30d: null },
       quality: { no: 0, draft: 0, strong: 0, better_than_human: 0 },
       hourly_rate: null,
       hourly_rate_currency: null,
       money: null,
       review_human_share_default: 50,
+      bots: [],
       steps: [step("s1")],
     } satisfies Coverage;
     const onSelect = vi.fn();
@@ -123,15 +117,16 @@ describe("the table's next-action button", () => {
     await act(async () => {
       root.render(
         <NextIntlClientProvider locale="en" messages={enMessages}>
-          <ProcessTable
-            coverage={coverage}
-            ctx={{ botsRequired: true }}
-            focus={null}
-            selected="s1"
-            openItems={1}
-            onSelect={onSelect}
-            onOpen={onOpen}
-          />
+          <InProcess>
+            <ProcessTable
+              coverage={coverage}
+              focus={null}
+              selected="s1"
+              openItems={1}
+              onSelect={onSelect}
+              onOpen={onOpen}
+            />
+          </InProcess>
         </NextIntlClientProvider>,
       );
     });

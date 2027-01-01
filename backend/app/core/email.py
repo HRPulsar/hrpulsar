@@ -116,7 +116,9 @@ def _send_via_resend(to: str, subject: str, html_body: str) -> tuple[bool, str |
             if isinstance(result, dict)
             else getattr(result, "id", None)
         )
-        logger.info("Email sent via Resend to %s: %s (id=%s)", to, subject, message_id)
+        # Not the subject: it may name a candidate, and GDPR erasure does not
+        # reach the log.
+        logger.info("Email sent via Resend to %s (id=%s)", to, message_id)
         return True, message_id
     except Exception:
         logger.exception("Failed to send email via Resend to %s", to)
@@ -169,7 +171,7 @@ def _send_via_smtp(to: str, subject: str, html_body: str) -> tuple[bool, str | N
                 server.login(settings.smtp_user, settings.smtp_password)
             server.sendmail(settings.email_from, to, msg.as_string())
 
-        logger.info("Email sent via SMTP to %s: %s (id=%s)", to, subject, message_id)
+        logger.info("Email sent via SMTP to %s (id=%s)", to, message_id)
         return True, message_id
     except Exception:
         logger.exception(

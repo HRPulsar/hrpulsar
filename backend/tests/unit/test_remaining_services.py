@@ -2,6 +2,8 @@
 
 import uuid
 
+import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -61,6 +63,19 @@ class TestPublicApiService:
         keys = await service.list_api_keys(db, tenant.id)
         revoked = next(k for k in keys if k["id"] == created["id"])
         assert revoked["is_active"] is False
+
+    async def test_revoke_api_key_does_not_see_a_library_key(
+        self, db: AsyncSession, tenant, user
+    ):
+        """HRP-1364: neither does the list of the same page."""
+        from app.modules.public_api import service
+
+        key, _raw = await service.create_library_key(db, tenant.id, user.id, "Lib")
+        with pytest.raises(HTTPException) as refused:
+            await service.revoke_api_key(db, tenant.id, key.id)
+        assert refused.value.status_code == 404
+        await db.refresh(key)
+        assert key.is_active is True
 
     async def test_authenticate_api_key(self, db: AsyncSession, tenant, user):
         from app.modules.public_api import service

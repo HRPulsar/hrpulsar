@@ -454,6 +454,28 @@ async def _link_candidate(
     return cv
 
 
+async def _publish_attached(cv: CandidateVacancy, user_id: uuid.UUID) -> None:
+    """Tell the vacancy owner, unless it is ``user_id`` who added the
+    candidate. After the commit, with ``candidate`` and ``vacancy`` loaded."""
+    await _publish_event(
+        "recruitment.candidate.attached",
+        {
+            "tenant_id": str(cv.tenant_id),
+            "cv_id": str(cv.id),
+            "candidate_id": str(cv.candidate_id),
+            "vacancy_id": str(cv.vacancy_id),
+            "vacancy_title": cv.vacancy.title if cv.vacancy else None,
+            "candidate_name": (
+                candidate_display_name(cv.candidate, fallback="") or None
+            ),
+            "owner_id": (
+                str(cv.vacancy.owner_id) if cv.vacancy and cv.vacancy.owner_id else None
+            ),
+            "actor_id": str(user_id),
+        },
+    )
+
+
 async def attach_candidate(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -503,25 +525,7 @@ async def attach_candidate(
     await db.commit()
     await db.refresh(cv, ["candidate", "vacancy", "stage"])
 
-    candidate_name = None
-    if cv.candidate and cv.candidate.person:
-        person = cv.candidate.person
-        candidate_name = f"{person.first_name} {person.last_name}".strip()
-    await _publish_event(
-        "recruitment.candidate.attached",
-        {
-            "tenant_id": str(tenant_id),
-            "cv_id": str(cv.id),
-            "candidate_id": str(cv.candidate_id),
-            "vacancy_id": str(cv.vacancy_id),
-            "vacancy_title": cv.vacancy.title if cv.vacancy else None,
-            "candidate_name": candidate_name,
-            "owner_id": (
-                str(cv.vacancy.owner_id) if cv.vacancy and cv.vacancy.owner_id else None
-            ),
-            "actor_id": str(user_id),
-        },
-    )
+    await _publish_attached(cv, user_id)
     return _cv_to_read(cv)
 
 
@@ -555,6 +559,43 @@ def _note_stage_move(old: VacancyStage | None, new: VacancyStage) -> None:
     from app.modules.recruitment.audit_registry import annotate
 
     annotate(payload_diff=_stage_move_diff(old, new))
+
+
+async def _publish_stage_changed(
+    db: AsyncSession, cv: CandidateVacancy, user_id: uuid.UUID | None
+) -> None:
+    """Tell the vacancy owner and whoever attached the candidate, except the
+    one who moves them. After the commit, with ``candidate``, ``vacancy`` and
+    the new ``stage`` loaded."""
+    actor = await db.get(User, user_id) if user_id else None
+    await _publish_event(
+        "recruitment.candidate.stage_changed",
+        {
+            "tenant_id": str(cv.tenant_id),
+            "cv_id": str(cv.id),
+            "candidate_id": str(cv.candidate_id),
+            "vacancy_id": str(cv.vacancy_id),
+            "candidate_name": (
+                candidate_display_name(cv.candidate, fallback="") or None
+            ),
+            "vacancy_title": cv.vacancy.title if cv.vacancy else None,
+            # HRP-1357: stored name + code; the dispatcher names the
+            # stage in each recipient's language.
+            "stage_name": cv.stage.name if cv.stage else None,
+            "stage_code": cv.stage.code if cv.stage else None,
+            "owner_id": (
+                str(cv.vacancy.owner_id)
+                if cv.vacancy and cv.vacancy.owner_id
+                else None
+            ),
+            # HRP-982: the author is whoever moved the candidate.
+            "actor_id": str(user_id) if user_id else None,
+            "actor_name": (
+                f"{actor.first_name} {actor.last_name}".strip() if actor else None
+            ),
+            "attached_by_id": str(cv.attached_by) if cv.attached_by else None,
+        },
+    )
 
 
 async def change_candidate_status(
@@ -611,38 +652,7 @@ async def change_candidate_status(
     stage_changed = str(old_stage_id) != str(data.stage_id)
     if stage_changed:
         _note_stage_move(old_stage, target)
-        candidate_name = None
-        if cv.candidate and cv.candidate.person:
-            person = cv.candidate.person
-            candidate_name = f"{person.first_name} {person.last_name}".strip()
-        actor = await db.get(User, user_id) if user_id else None
-        await _publish_event(
-            "recruitment.candidate.stage_changed",
-            {
-                "tenant_id": str(tenant_id),
-                "cv_id": str(cv.id),
-                "candidate_id": str(cv.candidate_id),
-                "vacancy_id": str(cv.vacancy_id),
-                "candidate_name": candidate_name,
-                "vacancy_title": cv.vacancy.title if cv.vacancy else None,
-                # HRP-1357: stored name + code; the dispatcher names the
-                # stage in each recipient's language.
-                "stage_name": cv.stage.name if cv.stage else None,
-                "stage_code": cv.stage.code if cv.stage else None,
-                "owner_id": (
-                    str(cv.vacancy.owner_id)
-                    if cv.vacancy and cv.vacancy.owner_id
-                    else None
-                ),
-                # HRP-982: the author is whoever moved the candidate. The
-                # recruiter who attached them stays a recipient, as before.
-                "actor_id": str(user_id) if user_id else None,
-                "actor_name": (
-                    f"{actor.first_name} {actor.last_name}".strip() if actor else None
-                ),
-                "attached_by_id": str(cv.attached_by) if cv.attached_by else None,
-            },
-        )
+        await _publish_stage_changed(db, cv, user_id)
     return _cv_to_read(cv)
 
 
@@ -993,8 +1003,9 @@ def _last_position_from_parsed(parsed: dict | None) -> str | None:
     """Pull the most recent role title off the LLM payload.
 
     ``parsed_resume_jsonb.experience`` is a list ordered newest-first by
-    the parser; the first entry's ``position`` (or legacy ``title``) is
-    what the table column displays.
+    the parser; the first entry's ``position`` (or legacy ``title`` /
+    ``role``) is what :func:`candidate_position` falls back to. Trimmed, as
+    the resume editor saves it: a space is not a new role.
     """
     if not parsed:
         return None
@@ -1004,7 +1015,22 @@ def _last_position_from_parsed(parsed: dict | None) -> str | None:
     head = exp[0]
     if not isinstance(head, dict):
         return None
-    return head.get("position") or head.get("title")
+    for key in ("position", "title", "role"):
+        value = head.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def candidate_position(candidate: Candidate) -> str | None:
+    """The candidate's position as every list and report shows it (HRP-1381).
+
+    The "Current position" field of the card first: a recruiter's correction
+    wins over the resume, whose own answer is :func:`_denorm_from_parsed`.
+    """
+    return candidate.current_position or _denorm_from_parsed(
+        candidate.parsed_resume_jsonb
+    ).get("current_position")
 
 
 def _candidate_vacancy_enriched_dict(cv: CandidateVacancy) -> dict:
@@ -1017,10 +1043,6 @@ def _candidate_vacancy_enriched_dict(cv: CandidateVacancy) -> dict:
     """
     candidate = cv.candidate
     full_name = candidate.full_name if candidate else ""
-    parsed = candidate.parsed_resume_jsonb if candidate else None
-    last_position = _last_position_from_parsed(parsed)
-    if last_position is None and candidate is not None:
-        last_position = candidate.current_position
 
     return {
         "id": cv.id,
@@ -1030,7 +1052,7 @@ def _candidate_vacancy_enriched_dict(cv: CandidateVacancy) -> dict:
         # HRP-663: default False; filled in bulk by the list route (and
         # per-row by the PATCH route) so a page costs one lookup.
         "is_employee": False,
-        "last_position": last_position,
+        "last_position": candidate_position(candidate) if candidate else None,
         "years_of_experience": (candidate.years_of_experience if candidate else None),
         "stage_id": cv.stage_id,
         "stage": _stage_to_read_dict(cv.stage),
@@ -1387,20 +1409,23 @@ def _denorm_from_parsed(parsed: dict | None) -> dict:
     """Derive denormalised Candidate columns from ``parsed_resume_jsonb``.
 
     Used by ``finalize_candidates_from_parsed`` at import time and by
-    ``patch_candidate`` whenever the recruiter edits the resume payload —
-    so the vacancy candidates table 'Last position' / 'Years exp.' /
-    location / linkedin columns stay in sync with the source of truth.
+    ``patch_candidate`` when the recruiter edits the resume payload — so
+    the vacancy candidates table 'Last position' / 'Years exp.' / location
+    / linkedin columns follow what the edit changed in the resume.
     Returns only the keys that could be populated; the caller decides
     whether to clear or keep an existing column on a miss.
     """
     if not isinstance(parsed, dict):
         return {}
     out: dict = {}
-    current_position = parsed.get("current_position")
-    if not current_position:
-        current_position = _last_position_from_parsed(parsed)
+    # The newest role first: the parser's top-level ``current_position`` may
+    # disagree with its own list, and the resume editor does not update it.
+    current_position = (
+        _last_position_from_parsed(parsed)
+        or str(parsed.get("current_position") or "").strip()
+    )
     if current_position:
-        out["current_position"] = str(current_position)[:255]
+        out["current_position"] = current_position[:255]
     yoe = parsed.get("years_of_experience")
     if isinstance(yoe, (int, float)) and 0 <= yoe <= 80:
         out["years_of_experience"] = int(yoe)
@@ -1514,6 +1539,7 @@ async def add_candidate_to_vacancy_manual(
     await db.commit()
     await db.refresh(candidate, ["files"])
     await db.refresh(cv, ["candidate", "vacancy", "stage"])
+    await _publish_attached(cv, user_id)
 
     payload = _candidate_canonical_to_read(
         candidate,
@@ -1807,6 +1833,11 @@ async def add_internal_candidate_to_vacancy(
 
     if candidate is None:
         parsed = await _employee_parsed_resume(db, tenant_id, employee, person)
+        denorm = _denorm_from_parsed(parsed)
+        # The position the employee holds here; the newest entry of the list
+        # may be another employer's.
+        if employee.position_title:
+            denorm["current_position"] = employee.position_title[:255]
         candidate = Candidate(
             tenant_id=tenant_id,
             person_id=person.id,
@@ -1815,7 +1846,7 @@ async def add_internal_candidate_to_vacancy(
             phone=person.phone,
             source="internal",
             parsed_resume_jsonb=parsed,
-            **_denorm_from_parsed(parsed),
+            **denorm,
         )
         await _add_candidate(
             db, tenant_id, candidate, is_demo=await is_demo_tenant(db, tenant_id)
@@ -1861,6 +1892,7 @@ async def add_internal_candidate_to_vacancy(
     # be a lazy load outside the greenlet.
     await db.refresh(candidate, ["files", "updated_at"])
     await db.refresh(cv, ["candidate", "vacancy", "stage"])
+    await _publish_attached(cv, user_id)
 
     # Computed, not asserted: when the reused row kept a Person of its
     # own (one that does belong to another user), the lists resolve the
@@ -1872,6 +1904,31 @@ async def add_internal_candidate_to_vacancy(
     payload["candidate_vacancy_id"] = cv.id
     payload["etag"] = candidate_vacancy_etag(cv)
     return payload
+
+
+async def _publish_imported(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    cv_ids: list[uuid.UUID],
+    user_id: uuid.UUID,
+) -> None:
+    """Tell the vacancy owner about each candidate of an import. Read in one
+    go: a candidate somebody removes meanwhile must not fail the import."""
+    rows = await db.scalars(
+        select(CandidateVacancy)
+        .options(
+            selectinload(CandidateVacancy.candidate),
+            selectinload(CandidateVacancy.vacancy),
+        )
+        .where(
+            CandidateVacancy.tenant_id == tenant_id,
+            CandidateVacancy.id.in_(cv_ids),
+        )
+        .execution_options(populate_existing=True)
+    )
+    # In the order of the files.
+    for cv in sorted(rows, key=lambda cv: cv_ids.index(cv.id)):
+        await _publish_attached(cv, user_id)
 
 
 async def finalize_candidates_from_parsed(
@@ -1926,6 +1983,7 @@ async def finalize_candidates_from_parsed(
     # ``ux_candidates_tenant_email_active`` at commit time and roll back
     # the entire batch.
     batch_emails_seen: dict[str, uuid.UUID] = {}
+    attached: list[uuid.UUID] = []
 
     for item in data.files:
         cf = files_by_id.get(item.file_id)
@@ -2051,6 +2109,7 @@ async def finalize_candidates_from_parsed(
                 user_id=user_id,
             )
             await db.flush()
+            attached.append(cv.id)
         else:
             cv = already
 
@@ -2066,6 +2125,7 @@ async def finalize_candidates_from_parsed(
             created.append(summary)
 
     await db.commit()
+    await _publish_imported(db, tenant_id, attached, user_id)
 
     return {"created": created, "linked": linked, "skipped": skipped}
 
@@ -2231,6 +2291,7 @@ async def patch_candidate_vacancy(
             diff["manager_score"] = {"before": cv.manager_score, "after": score}
 
     new_stage_id = updates.pop("stage_id", None)
+    stage_changed = False
     if new_stage_id is not None and new_stage_id != cv.stage_id:
         # Validate the target stage exists and belongs to the same tenant /
         # vacancy effective list.
@@ -2245,6 +2306,7 @@ async def patch_candidate_vacancy(
         cv.status_history = history
         cv.stage_id = new_stage_id
         cv.stage = target
+        stage_changed = True
 
     if "status" in updates and updates["status"] is not None:
         cv.status = updates["status"]
@@ -2259,6 +2321,8 @@ async def patch_candidate_vacancy(
     cv.version = cv.version + 1
     await db.commit()
     await db.refresh(cv, ["candidate", "vacancy", "stage"])
+    if stage_changed:
+        await _publish_stage_changed(db, cv, user_id)
 
     payload = _candidate_vacancy_enriched_dict(cv)
     # HRP-663: the table swaps the row in place from this body, so the
@@ -2505,6 +2569,7 @@ async def patch_candidate(
                 detail_extra={"existing_candidate_id": str(existing.id)},
             )
 
+    old_resume = _normalised_parsed_resume(candidate.parsed_resume_jsonb)
     for field, value in updates.items():
         setattr(candidate, field, value)
 
@@ -2512,11 +2577,28 @@ async def patch_candidate(
     # recruiter edits ``parsed_resume_jsonb``. Without this the table
     # 'Last position' / 'Years exp.' / location / linkedin columns keep
     # the finalize-time values forever, even after the resume is fixed.
+    # HRP-1381: only what the edit changed in the resume, or a column that is
+    # still empty - fixing the skills must not undo a field the recruiter
+    # corrected on the card (a 0 typed there is a value, not an empty one).
+    # Both sides are normalised: the editor sends back the normalised payload,
+    # and a legacy key renamed on the way is not an edit.
     if "parsed_resume_jsonb" in updates:
-        derived = _denorm_from_parsed(updates["parsed_resume_jsonb"])
-        for field, value in derived.items():
+        new_resume = _normalised_parsed_resume(updates["parsed_resume_jsonb"])
+        before = _denorm_from_parsed(old_resume)
+        derived = _denorm_from_parsed(new_resume)
+        changed = {k: v for k, v in derived.items() if v != before.get(k)}
+        # The newest role of the list alone says whether the position changed:
+        # a list emptied by the edit must not bring the parser's top-level
+        # ``current_position`` back.
+        changed.pop("current_position", None)
+        new_position = _last_position_from_parsed(new_resume)
+        if new_position and new_position != _last_position_from_parsed(old_resume):
+            changed["current_position"] = new_position[:255]
+        for field, value in {**derived, **changed}.items():
             # Don't trample an explicit override sent in the same PATCH.
-            if field not in updates:
+            if field in updates:
+                continue
+            if field in changed or getattr(candidate, field) is None:
                 setattr(candidate, field, value)
 
     await db.commit()

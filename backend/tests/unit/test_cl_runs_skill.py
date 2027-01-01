@@ -41,7 +41,7 @@ def _skill(construction: str) -> str:
 async def _setup(db, tenant, user):
     """The company's Drafting bot on a step of its role and on one of
     another role (P1 gives Extraction): there it stands with its role named,
-    and the instruction is the one written for that role."""
+    and the instruction calls itself a pipeline - a person changed it."""
     bot = await _agent(db, tenant, user, "drafting", name="Alpha")
     c = await _container(db, tenant, user)
     draft = await _step(db, tenant, c, ["P5"], title="Draft")
@@ -124,9 +124,10 @@ class TestWithKey:
         assert "`handed_over`" in section and "`done`" not in section
         assert "`escalated`" in section and "`failed`" in section
 
-        pipeline = _skill_in(archive, "pull")
-        assert "`done`" in pipeline and "`handed_over`" not in pipeline
-        assert str(pull["id"]) in pipeline
+        # By the role, whatever the text says of itself.
+        other = _skill_in(archive, "pull")
+        assert "`handed_over`" in other and "`done`" not in other
+        assert str(pull["id"]) in other
 
         readme = archive.read("README.md").decode()
         assert "## " + translate("work_bundle.runs_heading", "en") in readme
@@ -239,7 +240,7 @@ class TestWithKey:
 
 class TestUrl:
     def test_the_instruction_sends_the_bot_where_the_route_is(self):
-        section = runs_service.report_section(uuid.uuid4(), _skill("pipeline"), "en")
+        section = runs_service.report_section(uuid.uuid4(), "pipeline", "en")
         assert f"{frontend_url()}{URL}" in section
         assert any(
             getattr(route, "path", None) == URL and "POST" in route.methods

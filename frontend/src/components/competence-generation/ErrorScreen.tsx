@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 
 /** HRP-476: error_code → key pair in the `competences` i18n namespace. The
  *  map owns the code → key relation only; the wording lives in the catalog. */
-const MESSAGE_KEYS: Record<string, { titleKey: string; bodyKey: string }> = {
+export const MESSAGE_KEYS: Record<string, { titleKey: string; bodyKey: string }> = {
   parse_error: {
     titleKey: "genErrorParseTitle",
     bodyKey: "genErrorParseBody",
@@ -27,11 +27,31 @@ const MESSAGE_KEYS: Record<string, { titleKey: string; bodyKey: string }> = {
     titleKey: "genErrorTruncatedTitle",
     bodyKey: "genErrorTruncatedBody",
   },
+  ai_no_allowed_processor: {
+    titleKey: "genErrorNoProviderTitle",
+    bodyKey: "genErrorNoProviderBody",
+  },
+  ai_model_unavailable: {
+    titleKey: "genErrorModelUnavailableTitle",
+    bodyKey: "genErrorModelUnavailableBody",
+  },
+  // Either of the two, on sessions from before HRP-1424.
   no_allowed_processor: {
     titleKey: "genErrorNoProcessorTitle",
     bodyKey: "genErrorNoProcessorBody",
   },
 };
+
+// Retrying a truncated generation re-runs the same over-budget request; the
+// remedy is a narrower scope. Nor does a retry help while the AI settings
+// refuse the call: no provider is allowed, or the model is gone with no
+// replacement (HRP-987).
+const NOT_RETRYABLE = [
+  "output_truncated",
+  "ai_no_allowed_processor",
+  "ai_model_unavailable",
+  "no_allowed_processor",
+];
 
 export interface ErrorScreenProps {
   errorCode: string | null;
@@ -55,12 +75,7 @@ export function ErrorScreen({
         title: t("genErrorFallbackTitle"),
         body: errorMessage || t("genErrorFallbackBody"),
       };
-  // Retrying a truncated generation re-runs the same over-budget request;
-  // the remedy is a narrower scope, so the retry button is hidden. Nor does
-  // a retry help a workspace whose processor list allows no provider, or
-  // whose model is gone with no replacement (HRP-987, the same code).
-  const retryable =
-    errorCode !== "output_truncated" && errorCode !== "no_allowed_processor";
+  const retryable = !errorCode || !NOT_RETRYABLE.includes(errorCode);
   return (
     <div
       data-testid="compgen-error-screen"

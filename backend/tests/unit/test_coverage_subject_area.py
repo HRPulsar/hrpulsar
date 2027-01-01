@@ -1,7 +1,7 @@
 """HRP-1281: a step is offered only people whose division works in the
 step's business function - qualifying a lead went to developers. Either
 side without an area filters nobody, so the day it ships nothing changes.
-People of the step's area below the passing score show as developable and
+People of the step's area at or below the passing score show as developable and
 close nothing."""
 
 from __future__ import annotations
@@ -276,7 +276,7 @@ class TestSubjectFitStillHolds:
 
 
 class TestNoPaidCheckWithoutAUse:
-    """A score below the bar is asked about only where it can show: a step
+    """A score at or below the bar is asked about only where it can show: a step
     nobody is assigned to, for people who are at work (review of HRP-1281).
     Pairs of an assigned step would be paid again on every rewrite."""
 

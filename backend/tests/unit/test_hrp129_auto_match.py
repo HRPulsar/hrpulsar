@@ -116,32 +116,6 @@ async def _make_skill_level(
     return sl
 
 
-async def _ensure_done_status(db: AsyncSession) -> AssessmentStatus:
-    row = (
-        await db.execute(
-            select(AssessmentStatus).where(AssessmentStatus.code == "done")
-        )
-    ).scalar_one_or_none()
-    if row is not None:
-        return row
-    row = AssessmentStatus(code="done", title="Done", sequence=6)
-    db.add(row)
-    await db.flush()
-    return row
-
-
-async def _ensure_self_type(db: AsyncSession) -> AssessmentType:
-    row = (
-        await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
-    ).scalar_one_or_none()
-    if row is not None:
-        return row
-    row = AssessmentType(code="self", title="Self")
-    db.add(row)
-    await db.flush()
-    return row
-
-
 async def _add_done_assessment(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -153,8 +127,14 @@ async def _add_done_assessment(
     *,
     finished_at: datetime | None = None,
 ) -> Assessment:
-    a_type = await _ensure_self_type(db)
-    a_status = await _ensure_done_status(db)
+    a_type = (
+        await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
+    ).scalar_one()
+    a_status = (
+        await db.execute(
+            select(AssessmentStatus).where(AssessmentStatus.code == "done")
+        )
+    ).scalar_one()
     a = Assessment(
         tenant_id=tenant_id,
         employee_id=employee_id,

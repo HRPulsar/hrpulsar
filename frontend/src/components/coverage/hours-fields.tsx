@@ -27,12 +27,16 @@ export function draftOf(step: Hours): HoursDraft {
   };
 }
 
+/** The database keeps two decimals. A longer number is the same one once saved, not an
+ * edit that is never done. */
+const asStored = (value: number) => Math.round(value * 100) / 100;
+
 /** Empty or unparsable text is "not set". */
 export function parseHours(draft: HoursDraft): Hours {
   const hours = Number.parseFloat(draft.hours);
   const runs = Number.parseInt(draft.runs, 10);
   return {
-    hours_per_run: Number.isFinite(hours) ? hours : null,
+    hours_per_run: Number.isFinite(hours) ? asStored(hours) : null,
     runs_per_year: Number.isFinite(runs) ? runs : null,
   };
 }
@@ -74,7 +78,8 @@ export const STEP_RATE_MIN = 0.01;
 export const STEP_RATE_MAX = 99_999_999;
 
 export function parseRate(draft: string): number | null {
-  return optionalNumber(draft);
+  const rate = optionalNumber(draft);
+  return rate === null ? null : asStored(rate);
 }
 
 export function rateOutOfRange(draft: string): boolean {

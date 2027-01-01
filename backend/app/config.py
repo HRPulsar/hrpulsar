@@ -66,7 +66,6 @@ class Settings(BaseSettings):
     )
     debug: bool = False
     deployment_mode: Literal["onprem", "saas"] = "onprem"
-    edition: Literal["community", "enterprise"] = "community"
     cors_origins: str = (
         # comma-separated, e.g. "https://hrpulsar.com,https://app.hrpulsar.com".
         # Dev default covers the product app (3100) and the standalone
@@ -174,9 +173,6 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     email_from: str = "HRPulsar <notifications@hrpulsar.com>"
-    # Resend audience the moderated /api/signup-request flow mirrors
-    # verified leads into.
-    resend_signup_audience_id: str = ""
 
     # Self-serve workspace creation via POST /auth/register (HRP-1039).
     # False closes it on managed/corporate installs where every account
@@ -214,7 +210,6 @@ class Settings(BaseSettings):
 
     # Recruitment upload ceilings (review P2-34 — moved out of service.py so
     # they're deployment-tunable). Megabytes.
-    recruitment_max_attachment_mb: int = 25
     recruitment_max_resume_mb: int = 10
     recruitment_max_bulk_total_mb: int = 100
 
@@ -293,15 +288,6 @@ class Settings(BaseSettings):
     # transcript ceiling — the demo sandbox is meant for snippets, not
     # full HR archives.
     demo_max_upload_mb: int = 5
-    # Refresh-cookie attributes for /api/demo/start. ``secure`` should
-    # stay True in any HTTPS deploy; ``samesite`` is ``lax`` for the
-    # common subdomain layout (demo.hrpulsar.com hosting SPA + API)
-    # and would need to be ``none`` for a split-host setup where the
-    # SPA and API live on different eTLD+1s. ``domain`` is None →
-    # cookie is host-scoped to the API host (sane default).
-    demo_cookie_secure: bool = True
-    demo_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
-    demo_cookie_domain: str = ""
     # Comma-separated list of trusted-proxy CIDRs or exact IPs
     # (HRP-276 / M5). Only when the direct socket peer falls into one of
     # these does the router honour the ``X-Forwarded-For`` header for

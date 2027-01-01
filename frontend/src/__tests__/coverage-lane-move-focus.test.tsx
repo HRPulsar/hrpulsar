@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeStep } from "./coverage-step-factory";
 import type { Coverage, CoverageStep } from "@/lib/api/work";
 
 // The drop itself is dnd-kit's and needs a real layout; here the test makes
@@ -27,34 +28,24 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
   };
 });
 
-const { ProcessMap } = await import("@/components/coverage/process-map");
+const updateStep = vi.fn();
+vi.mock("@/lib/api/work", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/work")>()),
+  workApi: { updateStep },
+}));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-const step = (over: Partial<CoverageStep> = {}): CoverageStep => ({
-  step_id: "s1",
-  position: 1,
-  title: "Draft the summary",
-  state: "accepted",
-  codes: ["P1", "P5"],
-  required_codes: ["P1", "P5"],
-  in_scope: true,
-  mode: "draft_then_review",
-  quality: "strong",
-  verdict: "agent",
-  agent: { pack_id: "p1", pack_code: "drafting", agent_id: null, agent_name: null },
-  human: null,
-  human_backup: false,
-  executors: [],
-  accountable: null,
-  needs_accountable: false,
-  gap_label: null,
-  hours_per_year: null,
-  hire_need: null,
-  skill_status: "none",
-  tentative: false,
-  review_human_share: null,
-  todo: null,
-  ...over,
-});
+const { ProcessMap } = await import("@/components/coverage/process-map");
+const { InProcess } = await import("./coverage-process-harness");
+
+const step = (over: Partial<CoverageStep> = {}): CoverageStep =>
+  makeStep({
+    title: "Draft the summary",
+    codes: ["P1", "P5"],
+    required_codes: ["P1", "P5"],
+    // A company's AI step with a role and no bot yet.
+    open_items: ["bots"],
+  }, over);
 
 const coverage = (row: CoverageStep) =>
   ({
@@ -63,12 +54,13 @@ const coverage = (row: CoverageStep) =>
     mapping_pending: false,
     candidate_step_ids: [],
     shares: { moves: 0, to_review: 0, stays: 0 },
-    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0 },
+    hours: { total: 0, moves: 0, to_review: 0, stays: 0, unestimated: 0, to_review_after: 0, freed: 0, automated: 0, fact_30d: null },
     quality: { no: 0, draft: 0, strong: 0, better_than_human: 0 },
     hourly_rate: null,
     hourly_rate_currency: null,
     money: null,
     review_human_share_default: 50,
+    bots: [],
     steps: [row],
   }) satisfies Coverage;
 
@@ -76,6 +68,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  updateStep.mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -86,19 +79,13 @@ afterEach(() => {
   container.remove();
 });
 
-async function map(row: CoverageStep, onOverride: () => Promise<boolean>) {
+async function map(row: CoverageStep) {
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <ProcessMap
-          coverage={coverage(row)}
-          ctx={{ botsRequired: true }}
-          focus={null}
-          selected={null}
-          onSelect={() => {}}
-          canEdit
-          onOverride={onOverride}
-        />
+        <InProcess canEdit rows={row}>
+          <ProcessMap coverage={coverage(row)} focus={null} selected={null} onSelect={() => {}} />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });
@@ -114,24 +101,51 @@ async function dropOnAiAndConfirm() {
 
 describe("the keyboard after a lane move", () => {
   it("goes back to the card once the coverage shows it in the new lane", async () => {
-    const onOverride = vi.fn(async () => true);
-    await map(step(), onOverride);
+    updateStep.mockResolvedValue({ id: "s1" });
+    await map(step());
     await dropOnAiAndConfirm();
-    expect(onOverride).toHaveBeenCalledWith("s1", { manual_mode: "automatable" });
+    expect(updateStep).toHaveBeenCalledExactlyOnceWith("s1", { manual_mode: "automatable" });
 
-    await map(step({ mode: "automatable", mode_manual: true }), onOverride);
+    await map(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, mode_manual: true, awaits_role: true }));
     expect(card().dataset.lane).toBe("ai");
     expect(document.activeElement).toBe(card());
   });
 
   it("stays where it is after a move whose save failed, when the step reaches that lane later", async () => {
-    const onOverride = vi.fn(async () => false);
-    await map(step(), onOverride);
+    updateStep.mockRejectedValue(new Error("offline"));
+    await map(step());
     await dropOnAiAndConfirm();
 
     // Later the panel's menu puts the step there: the reload is not the move's.
-    await map(step({ mode: "automatable", mode_manual: true }), onOverride);
+    await map(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, mode_manual: true, awaits_role: true }));
     expect(card().dataset.lane).toBe("ai");
     expect(document.activeElement).not.toBe(card());
+  });
+});
+
+describe("a card whose change is under way", () => {
+  const draggable = () => card().hasAttribute("aria-roledescription");
+
+  it("is not dragged again until its row is read after the save", async () => {
+    let land!: (step: { id: string }) => void;
+    updateStep.mockImplementation(() => new Promise((resolve) => (land = resolve)));
+    await map(step());
+    expect(draggable()).toBe(true);
+    await dropOnAiAndConfirm();
+    expect(draggable()).toBe(false);
+    // Saved, the coverage not read yet: the card is still in its old lane.
+    await act(async () => land({ id: "s1" }));
+    expect(card().dataset.lane).toBe("review");
+    expect(draggable()).toBe(false);
+
+    await map(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, mode_manual: true, awaits_role: true }));
+    expect(draggable()).toBe(true);
+  });
+
+  it("is dragged again at once when the save was refused", async () => {
+    updateStep.mockRejectedValue(new Error("offline"));
+    await map(step());
+    await dropOnAiAndConfirm();
+    expect(draggable()).toBe(true);
   });
 });

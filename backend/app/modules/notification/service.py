@@ -1,13 +1,15 @@
 import logging
 import re
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from functools import lru_cache
 from html import unescape
 
 from jinja2 import Template
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.email import enqueue_email
@@ -129,22 +131,62 @@ def render_db_template_preview(
     return subject, re.sub(r"\s+([,.;:!?)»])", r"\1", " ".join(text.split()))
 
 
+def _template_query(template_code: str, locale: str) -> Select:
+    return select(NotificationTemplate).where(
+        NotificationTemplate.code == template_code,
+        NotificationTemplate.locale.in_([locale, "en"]),
+    )
+
+
+def _pick_template(
+    rows: Iterable[NotificationTemplate],
+    template_code: str,
+    locale: str,
+    tenant_id: uuid.UUID | None,
+) -> NotificationTemplate | None:
+    """The locale's row, else the en row.
+
+    A code with neither is called but was never seeded by a migration. The
+    error for that is logged here and nowhere else, so callers only decide
+    what to do without the template.
+    """
+    by_locale = {t.locale: t for t in rows}
+    template = by_locale.get(locale) or by_locale.get("en")
+    if template is None:
+        logger.error(
+            "notification template not found: %s (locale %s, tenant %s)",
+            template_code,
+            locale,
+            tenant_id,
+        )
+    return template
+
+
 async def get_template_for_locale(
-    db: AsyncSession, template_code: str, locale: str
+    db: AsyncSession,
+    template_code: str,
+    locale: str,
+    tenant_id: uuid.UUID | None = None,
 ) -> NotificationTemplate | None:
     """Fetch the template row for a locale, falling back to the en row.
 
     The en row always exists for shipped codes (migrations seed en first),
-    so the fallback only misses when the code itself is unknown.
+    so the fallback only misses when the code itself is unknown - logged as
+    an error; ``tenant_id`` is there for that line only.
     """
-    result = await db.execute(
-        select(NotificationTemplate).where(
-            NotificationTemplate.code == template_code,
-            NotificationTemplate.locale.in_([locale, "en"]),
-        )
-    )
-    by_locale = {t.locale: t for t in result.scalars().all()}
-    return by_locale.get(locale) or by_locale.get("en")
+    rows = (await db.execute(_template_query(template_code, locale))).scalars().all()
+    return _pick_template(rows, template_code, locale, tenant_id)
+
+
+def get_template_for_locale_sync(
+    db: Session,
+    template_code: str,
+    locale: str,
+    tenant_id: uuid.UUID | None = None,
+) -> NotificationTemplate | None:
+    """Sync twin of :func:`get_template_for_locale` for Celery tasks."""
+    rows = db.execute(_template_query(template_code, locale)).scalars().all()
+    return _pick_template(rows, template_code, locale, tenant_id)
 
 
 # Default event types with all channels enabled
@@ -159,21 +201,117 @@ DEFAULT_EVENT_TYPES = [
 ]
 
 
-async def _is_channel_enabled(
+def _preference_query(user_id: uuid.UUID, event_type: str, channel: str) -> Select:
+    return select(NotificationPreference.enabled).where(
+        NotificationPreference.user_id == user_id,
+        NotificationPreference.event_type == event_type,
+        NotificationPreference.channel == channel,
+    )
+
+
+async def is_channel_enabled(
     db: AsyncSession, user_id: uuid.UUID, event_type: str, channel: str
 ) -> bool:
     """Check if a notification channel is enabled for a user. Default: enabled."""
-    result = await db.execute(
-        select(NotificationPreference).where(
-            NotificationPreference.user_id == user_id,
-            NotificationPreference.event_type == event_type,
-            NotificationPreference.channel == channel,
+    result = await db.execute(_preference_query(user_id, event_type, channel))
+    return result.scalar_one_or_none() is not False
+
+
+def _is_channel_enabled_sync(
+    db: Session, user_id: uuid.UUID, event_type: str, channel: str
+) -> bool:
+    """Sync twin of :func:`is_channel_enabled`."""
+    result = db.execute(_preference_query(user_id, event_type, channel))
+    return result.scalar_one_or_none() is not False
+
+
+def _deliver(
+    db: AsyncSession | Session,
+    template: NotificationTemplate,
+    *,
+    tenant_id: uuid.UUID,
+    recipient_id: uuid.UUID,
+    recipient_email: str,
+    context: dict,
+    in_app: bool,
+    email: bool,
+) -> tuple[Notification | None, int]:
+    """Render, add the in-app row and queue the letter for one recipient.
+
+    The part both send functions share; it awaits nothing, the caller
+    commits. Returns the row (``None`` when there is none) and what the
+    caller answers with: 1 when either channel took it, else 0.
+
+    A template that does not render is logged and reaches nobody - the other
+    recipients of the same event still get theirs. A letter that could not be
+    queued leaves its row without the ``sent`` status.
+    """
+    try:
+        subject, body = render_db_template(template, context)
+    except Exception:
+        logger.exception("notification render failed: %s", template.code)
+        return None, 0
+
+    notif: Notification | None = None
+    if in_app:
+        # The bell and the toast show ``title or message``: without either the
+        # entry has no name, so it takes the letter's subject. In a copy - the
+        # caller may reuse the dict for a recipient with another language.
+        if not (context.get("title") or context.get("message")):
+            context = {**context, "title": subject}
+        notif = Notification(
+            tenant_id=tenant_id,
+            template_id=template.id,
+            recipient_id=recipient_id,
+            context=context,
         )
-    )
-    pref = result.scalar_one_or_none()
-    if pref is None:
-        return True  # Default: all enabled
-    return pref.enabled
+        db.add(notif)
+
+    # An account without an address has no letter to wait for.
+    queued = False
+    failed = False
+    if email and recipient_email:
+        try:
+            enqueue_email(
+                recipient_email,
+                subject,
+                body,
+                tenant_id=str(tenant_id),
+                template_code=template.code,
+            )
+            queued = True
+        except Exception:
+            failed = True
+            logger.exception("notification email enqueue failed: %s", template.code)
+
+    if notif is not None and not failed:
+        notif.status = "sent"
+        notif.sent_at = datetime.now(UTC)
+    return notif, int(notif is not None or queued)
+
+
+def _new_notification_event(notif: Notification, template_code: str) -> dict:
+    return {
+        "type": "notification.new",
+        "payload": _serialize_notification(notif, template_code),
+    }
+
+
+async def publish_new_notification(
+    db: AsyncSession, notif: Notification, template_code: str
+) -> None:
+    """The live event of a committed bell row; best-effort (CR12)."""
+    try:
+        from app.core.websocket import manager
+
+        await db.refresh(notif)
+        await manager.publish_to_user(
+            str(notif.tenant_id),
+            str(notif.recipient_id),
+            _new_notification_event(notif, template_code),
+        )
+    except Exception:
+        logger.exception("notification ws broadcast failed")
 
 
 async def send_notification(
@@ -185,7 +323,7 @@ async def send_notification(
     context: dict,
     event_type: str = "general",
     locale: str | None = None,
-) -> None:
+) -> int:
     """Send a notification using a template.
 
     Checks user preferences before sending. Email is dispatched via
@@ -193,65 +331,85 @@ async def send_notification(
     builds without a broker. The template row is picked by the
     recipient's locale (resolved from the recipient when not passed),
     falling back to the en row.
+
+    Returns the number of recipients this call dispatched to: 1 when an
+    in-app row was written or the email was handed to enqueue_email
+    (either channel counts, both still count once), 0 when neither
+    happened: the recipient has both channels switched off, only email is
+    on and there is no address, the template is missing or does not
+    render. The email is only queued - delivery is not checked, so 1 does
+    not mean it arrived. The last two are errors and are logged as such.
     """
     if locale is None:
         locale = await resolve_recipient_locale(db, recipient_id)
-    template = await get_template_for_locale(db, template_code, locale)
+    template = await get_template_for_locale(db, template_code, locale, tenant_id)
     if not template:
-        return
+        return 0
 
-    subject, body = render_db_template(template, context)
-
-    # Check in-app preference
-    in_app_enabled = await _is_channel_enabled(db, recipient_id, event_type, "in_app")
-
-    # Record notification (always created when in-app enabled)
-    notif = Notification(
+    notif, reached = _deliver(
+        db,
+        template,
         tenant_id=tenant_id,
-        template_id=template.id,
         recipient_id=recipient_id,
+        recipient_email=recipient_email,
         context=context,
+        in_app=await is_channel_enabled(db, recipient_id, event_type, "in_app"),
+        email=await is_channel_enabled(db, recipient_id, event_type, "email"),
     )
-    if in_app_enabled:
-        db.add(notif)
-
-    # Check email preference
-    email_enabled = await _is_channel_enabled(db, recipient_id, event_type, "email")
-
-    if email_enabled:
-        enqueue_email(
-            recipient_email,
-            subject,
-            body,
-            tenant_id=str(tenant_id),
-            template_code=template_code,
-        )
-        if in_app_enabled:
-            notif.status = "sent"
-            notif.sent_at = datetime.now(UTC)
-    elif in_app_enabled:
-        # No email to send, but in-app notification is recorded
-        notif.status = "sent"
-        notif.sent_at = datetime.now(UTC)
-
     await db.commit()
 
-    # CR12: best-effort live fan-out for in-app notifications
-    if in_app_enabled:
-        try:
-            from app.core.websocket import manager
+    if notif is not None:
+        await publish_new_notification(db, notif, template_code)
 
-            await db.refresh(notif)
-            await manager.publish_to_user(
+    return reached
+
+
+def send_notification_sync(
+    db: Session,
+    tenant_id: uuid.UUID,
+    template_code: str,
+    recipient_id: uuid.UUID,
+    recipient_email: str,
+    context: dict,
+    event_type: str = "general",
+    *,
+    locale: str,
+) -> int:
+    """:func:`send_notification` for Celery tasks, which have no event loop.
+
+    Same rules and the same answer. The caller resolves the recipient's
+    ``locale``; the live event goes through the worker's sync Redis client.
+    """
+    template = get_template_for_locale_sync(db, template_code, locale, tenant_id)
+    if not template:
+        return 0
+
+    notif, reached = _deliver(
+        db,
+        template,
+        tenant_id=tenant_id,
+        recipient_id=recipient_id,
+        recipient_email=recipient_email,
+        context=context,
+        in_app=_is_channel_enabled_sync(db, recipient_id, event_type, "in_app"),
+        email=_is_channel_enabled_sync(db, recipient_id, event_type, "email"),
+    )
+    db.commit()
+
+    if notif is not None:
+        try:
+            from app.core.celery_signals import publish_to_user
+
+            db.refresh(notif)
+            publish_to_user(
                 str(tenant_id),
                 str(recipient_id),
-                {
-                    "type": "notification.new",
-                    "payload": _serialize_notification(notif, template_code),
-                },
+                _new_notification_event(notif, template_code),
             )
         except Exception:
             logger.exception("notification ws broadcast failed")
+
+    return reached
 
 
 async def list_notifications(

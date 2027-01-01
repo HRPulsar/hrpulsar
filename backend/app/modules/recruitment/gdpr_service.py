@@ -203,6 +203,11 @@ async def _gather_candidate_payload(
         AssessmentIndicatorScore,
         AssessmentIndicatorScore.assessment_id.in_(sheet_ids),
     )
+    invites = await rows(
+        AssessmentInvite,
+        AssessmentInvite.tenant_id == tenant_id,
+        AssessmentInvite.candidate_vacancy_id.in_(cv_ids),
+    )
     question_sets = await rows(
         QuestionSet,
         QuestionSet.tenant_id == tenant_id,
@@ -246,6 +251,7 @@ async def _gather_candidate_payload(
             _fields(sc, *_SCORE_FIELDS, "indicator_id", "competence_id")
             for sc in indicator_scores
         ],
+        "assessment_invites": [_fields(i, *_INVITE_FIELDS) for i in invites],
         "question_sets": [_fields(qs, *_QUESTION_SET_FIELDS) for qs in question_sets],
         "question_set_questions": [
             _fields(q, *_SET_QUESTION_FIELDS) for q in set_questions
@@ -291,6 +297,17 @@ _SHEET_FIELDS = (
     "final_notes",
 )
 _SCORE_FIELDS = ("assessment_id", "score_value", "comment")
+# The evaluator's email and the link token stay out: another person's data
+# and a secret.
+_INVITE_FIELDS = (
+    "candidate_vacancy_id",
+    "round_id",
+    "evaluator_name",
+    "status",
+    "personal_message",
+    "submitted_at",
+    "created_at",
+)
 _QUESTION_SET_FIELDS = ("candidate_vacancy_id", "name", "set_type", "coverage_note")
 _SET_QUESTION_FIELDS = (
     "question_set_id",

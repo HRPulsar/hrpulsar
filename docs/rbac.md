@@ -513,6 +513,31 @@ this assessee theirs?
 | `platform_admin`, `admin`, `hr` | anyone in the workspace |
 | anyone else | their own employee record plus the managed subtree (`get_visible_employee_ids`) - a role raised to `manage` that heads no division reaches only itself |
 
+One's own assessment is the exception to that table (HRP-1226). When the
+caller is the assessee and somebody else started the assessment, it is
+read-only to them at every level, `platform_admin` and `admin` included:
+each route behind `assessment_scope` answers 403
+`own_assessment_read_only`. They see no results until the assessment is
+done, then the results with the recommendation and the overall percent, and
+never the detailed results (403). An assessment they started themselves
+stays theirs to run while they read the section's list. In a mass
+assessment somebody else started, the bulk status change skips their row
+with the reason `own_assessment` and the group criteria pass over it; the
+group then shows the criteria that were saved last, not that row's. When
+their row is the only unfinished one, saving the group criteria answers 403
+`own_assessment_read_only` and changes nothing. The two CPA reports leave
+out its scores until it is done, and `POST /ai/suggest-pdp` drafts a plan
+only from results the caller may see, so `manage` on `development` without
+reading assessments is not enough.
+"Own" goes by the employee card's account, so a caller without a card has
+none.
+
+The rule is one function, `assessment_access` in
+`modules/assessment/scope.py`. Its answer travels with every assessment
+as `can_manage`, `can_view_results` and `can_view_detailed_results`; the
+client reads those and derives nothing from the role, the status or the
+participants.
+
 Below `manage` the section is the respondent's: answering is a `POST`, so
 the section is self-guarded - the gate closes `none`, the routes that run
 it ask for `manage` themselves. What a reader sees follows one rule,
@@ -526,14 +551,18 @@ results - except their own, once done; a mass assessment's analytics count
 only their own row for them. Taking part is the other arm of the read
 scope, so whoever holds `manage` - a raised role that heads no division
 included - reads drafts and results of the assessments they take part in,
-as the `manager` role always did. `hr` at the default `view` and a
+as the `manager` role always did; as the assessee they follow the rule on
+one's own assessment above. `hr` at the default `view` and a
 `manager` lowered to `view` read all of that and run nothing: every
 authoring route, calibration included, asks `manage`. The SPA follows the
-same rule: the section's own tab, the results and the detailed results read
-`readsSectionList`, the authoring buttons and the employee card's "Create
-assessment" read `manage`, the card's Assessments tab needs the section
-open. The card's development-plan entry reads `manage` on `development` -
-each entry in that menu asks its own section.
+same rule: the section's own tab reads `readsSectionList`; one assessment's
+buttons, calibration, results and detailed results, and its row menu in the
+list, read the flags above; the Create button and the employee card's
+"Create assessment" read `manage`; a mass assessment's row menu and buttons
+read `manage` plus its author or an admin-level role; the card's
+Assessments tab needs the section open. The card's development-plan entry
+reads `manage` on `development` - each entry in that menu asks its own
+section.
 
 For development plans the first question is the tenant's matrix since
 HRP-825: every authoring route - create, edit, items, materials, reorder,
@@ -907,6 +936,69 @@ own visibility rule (a card the caller may not open answers as one with no
 origin). The title is a link (`can_open`) only for a caller whose Coverage level
 is not `none` and who reads that process.
 
+## Skill library (`/api/bot-skills`)
+
+A skill is a `SKILL.md` file with its history of versions. Each one carries
+its own Access: `restricted` or `company`, an owner, and rules that name a
+role, a position or an employee (HRP-1360). The `bot-skills` row of the
+section matrix only opens or closes the section; the rights on a skill come
+from its Access and from the `admin` role, whatever level the matrix leaves
+that role at.
+
+The upgrade that brings the section closes it wherever the tenant had closed
+Coverage: the `none` cells of the `coverage` row and its hidden flag are
+copied to `bot-skills`, so nobody reads through the library what Coverage
+kept from them. After that the two rows are independent: opening or closing
+one does not move the other.
+
+| Actor | `restricted` skill | `company` skill |
+|-------|------|------|
+| `admin` (and `platform_admin`) | read, edit, Access, change the owner, delete | the same |
+| owner | read, edit, Access | read, edit, Access |
+| named by a rule | read, edit | read |
+| named only by a rule on the `employee` role | read | read |
+| anyone else, `hr` included | `404` | read |
+
+- A skill the caller cannot read, a deleted one, another tenant's and an
+  unknown id give the same `404 bot_skill_not_found` on every route, before
+  the request body is validated.
+- `GET` / `PUT /{id}/access` and `GET /{id}/people` below owner answer
+  `403 bot_skill_edit_forbidden`. `POST /{id}/owner` and `DELETE /{id}` are
+  the admin's: anyone else who reads the skill gets
+  `403 auth_insufficient_permissions`.
+- A version is written by whoever edits the skill (HRP-1362): `POST
+  /{id}/versions`, `POST /{id}/versions/{n}/restore`, and `POST /upload` with
+  the skill's id or its name. A reader gets `403 bot_skill_edit_forbidden`.
+  The right is checked again once the skill is locked for the write. The three
+  share one limit per person, 30 a minute and 300 an hour; above it the answer
+  is `429`.
+- Anyone the section is open to may upload a skill under a new name and
+  becomes its owner. The name of a skill the caller cannot read answers `409
+  bot_skill_name_taken`, with nothing else about that skill.
+- Every account holds the `employee` role (HRP-832), so a rule that names it
+  opens the skill to the whole company, to read. Someone another rule names
+  as well still edits.
+- The rules stay stored while a skill is `company`-wide, and work again once it
+  is back to `restricted`. A rule by position follows the employee's current
+  position.
+- A skill whose owner is empty or has left keeps its readers; the admin edits
+  its Access and names a new owner, who must be a current member of the
+  company (`422 bot_skill_owner_invalid`).
+- Delete hides the whole skill with its history. There is no route that
+  deletes a single version.
+- The process and the step a skill came from are shown only to a caller who
+  reads that process (see "Coverage"). For anyone else the fields are empty,
+  and neither the search nor the process filter finds the skill by them. The
+  Coverage level in the matrix plays no part.
+- A skill library key (`hrps_...`, HRP-1364) is not a person: it reads the
+  `company` skills under `/v1/skills` and over `/mcp` (HRP-1365) and gets the
+  same `404`, over MCP "Skill not found", for the rest.
+  The process and the step show only when the process is open to the whole
+  company; the owner, the Access and the authors of the versions never do.
+  Only the admin creates and revokes keys (`/settings/api-keys`); a key works
+  until it is revoked, whatever becomes of its creator's role.
+- A skill's Access is its own: narrowing the process later does not change it.
+
 ## Recruitment (`/api/recruitment`, `/api/reports`, and its `/api/v1` routes)
 
 Who works in hiring is the `recruitment` row of the section matrix (HRP-830).
@@ -1014,9 +1106,8 @@ Next to the level:
 The hiring rounds, the question sets and the scales live under `/api/v1`
 next to the API-key surface. Their prefixes belong to the section, so
 closing it closes them too; the evaluator and candidate token links
-(`/v1/public/assessments/{token}`, `/recruitment/invite/{token}`,
-`/recruitment/consent/{token}`, `/reports/share/{token}`) stay outside the
-matrix.
+(`/v1/public/assessments/{token}`, `/recruitment/consent/{token}`,
+`/reports/share/{token}`) stay outside the matrix.
 
 Consequences taken with the defaults: `hiring_manager` defaults to `view` -
 it never authored here, and its evaluation stays with the role; `hr` keeps
@@ -1120,6 +1211,7 @@ carries the diff, and empty tables are exactly today's behaviour.
 | exams | manage | view | manage | view | view | view |
 | competences | manage | manage | view | none | none | none |
 | coverage | manage | manage | view | view | view | view |
+| bot-skills | manage | view | view | view | view | view |
 | talent-market | manage | view | manage | view | view | view |
 | recruitment | manage | manage | view | manage | view | none |
 | analytics | manage | manage | manage | none | none | none |
@@ -1172,17 +1264,18 @@ their own education and courses at `view`, every other write asks for
 `manage` or the admin role (see the `/employees/*` write matrix).
 `recruitment` too (HRP-830): the `hiring_manager` role evaluates and the
 `manager` role runs hiring rounds at `view`, every other write asks for
-`manage` or the admin / hr role (see "Recruitment"). The gate still closes
-`none`.
+`manage` or the admin / hr role (see "Recruitment"). `bot-skills` too
+(HRP-1360): a skill's own Access and the admin role rule every write (see
+"Skill library"). The gate still closes `none`.
 
 **What the gate does not touch.** Routes outside the matrix (`/auth`,
 `/v1` - the API-key surface; recruitment's own `/v1` routes belong to its
 section, see "Recruitment" -, `/platform`, `/billing`, `/ee`, `/ai`, `/notifications`,
-`/settings/notifications`, `/settings/email-logs`, `/webhooks`, `/files`,
-`/api-keys`, `/demo`, `/signup-request`, `/public`, `/tasks`, `/feedback`);
+`/settings/notifications`, `/settings/email-logs`, `/settings/api-keys`, `/webhooks`, `/files`,
+`/api-keys`, `/demo`, `/signup-request`, `/public`, `/tasks`, `/feedback`,
+`/mcp` - the skill library's key);
 WebSocket connections; routes with no user to narrow (token links - `/review/{token}`,
-`/recruitment/invite/{token}`, `/recruitment/consent/{token}`,
-`/reports/share/{token}`); and one's own profile, loop and exams -
+`/recruitment/consent/{token}`, `/reports/share/{token}`); and one's own profile, loop and exams -
 `/employees/me`, `/analytics/my-loop`, `/analytics/my-loop/ai-summary`,
 `/exams` and the four routes behind an exam id - whatever the matrix says;
 and the catalogue and org-chart reads other sections are built on
@@ -1210,7 +1303,8 @@ unknown section or role code is `400 section_access_unknown_section`.
 (`Section.ceilings` in `core/sections.py`) - `invitations` is `none` for
 `recruiter`, `hiring_manager` and `employee`, `roles` at most `view` for
 every role but `admin`, `employees` at most `view` for `recruiter`,
-`hiring_manager` and `employee` (HRP-829 REDO). A save above the ceiling is
+`hiring_manager` and `employee` (HRP-829 REDO), `bot-skills` at most `view`
+for every role but `admin` (HRP-1360). A save above the ceiling is
 `400 section_access_role_ceiling`, a row stored before the cap is dropped
 on read, and the effective level never goes above it. The screen locks the
 levels above the ceiling - the whole cell when it is `none` - with the
@@ -1224,7 +1318,8 @@ floor of its row: a role set below it opens the section at the Employee
 level anyway. The screen offers no level below that floor and explains a
 cell saved under it (HRP-998); the API still stores such a cell as sent. Coverage
 narrows its own entry further: `view` needs at least one readable process,
-`manage` never does. The dynamics live in `/auth/me`
+`manage` never does. `bot-skills` does the same: anyone but the admin needs
+at least one skill they can read (HRP-1360). The dynamics live in `/auth/me`
 alone - the gate reads the matrix only, so a caller who reads no process
 still gets the `/api/work` routes' own answers (an empty list, 404 for a
 hidden process) rather than a blanket 403. The SPA hides a menu entry

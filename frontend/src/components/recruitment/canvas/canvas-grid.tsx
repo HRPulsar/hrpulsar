@@ -27,10 +27,6 @@ const DEFAULT_SCALE: ScaleConfig = { min: 0, max: 5, step: 0.5 };
 
 interface CanvasGridProps {
   vacancyId: string;
-  /** Compact mode pins to one candidate-vacancy. */
-  candidateVacancyId?: string;
-  inviteToken?: string;
-  mode: "compact" | "fullscreen";
   scale?: ScaleConfig;
 }
 
@@ -68,7 +64,6 @@ function renderRow(
   competences: CompetenceWithId[],
   evaluatorList: { id: string; name: string }[],
   selfEvaluatorId: string | null,
-  inviteMode: boolean,
   dirtyCells: Set<string>,
   pendingCells: Set<string>,
   scale: ScaleConfig,
@@ -100,7 +95,7 @@ function renderRow(
               competenceId: cid,
               evaluatorId: ev.id,
             });
-            const editable = inviteMode || ev.id === selfEvaluatorId;
+            const editable = ev.id === selfEvaluatorId;
             const dataRow = rowIdx;
             const dataCol = colIdx++;
             return (
@@ -147,9 +142,6 @@ function renderRow(
 
 export function CanvasGrid({
   vacancyId,
-  candidateVacancyId,
-  inviteToken,
-  mode,
   scale = DEFAULT_SCALE,
 }: CanvasGridProps) {
   const t = useTranslations("recruitment");
@@ -171,13 +163,11 @@ export function CanvasGrid({
     canUndo,
     conflicts,
     resolveConflict,
-  } = useCanvasState({ vacancyId, candidateVacancyId, inviteToken });
+  } = useCanvasState({ vacancyId });
   // HRP-830: scoring is evaluation - `manage` on recruitment or the hiring
-  // manager (an invite token scores its own column). Everyone else reads
-  // the grid without a column of their own.
+  // manager. Everyone else reads the grid without a column of their own.
   const { canEvaluateCandidates, canManageSection } = usePermissions();
-  const canScore = Boolean(inviteToken) || canEvaluateCandidates;
-  const selfEvaluatorId = canScore ? ownEvaluatorId : null;
+  const selfEvaluatorId = canEvaluateCandidates ? ownEvaluatorId : null;
 
   // Cell-aware arrow navigation: ↑/↓/←/→ move focus between cells.
   // We rely on data-row/data-col attributes set on each cell wrapper below.
@@ -277,9 +267,7 @@ export function CanvasGrid({
             if (rows[r][c] !== "") skipped += 1;
             continue;
           }
-          const editable =
-            Boolean(inviteToken) || meta.evaluatorId === selfEvaluatorId;
-          if (!editable) {
+          if (meta.evaluatorId !== selfEvaluatorId) {
             if (rows[r][c] !== "") skipped += 1;
             continue;
           }
@@ -315,14 +303,13 @@ export function CanvasGrid({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [candidates, colMeta, inviteToken, selfEvaluatorId, scale.min, scale.max, setScore, t],
+    [candidates, colMeta, selfEvaluatorId, scale.min, scale.max, setScore, t],
   );
 
-  // Row-level virtualization for fullscreen mode with many candidates.
+  // Row-level virtualization for many candidates.
   // Below threshold we render the regular `<tbody>` so layout stays
   // identical (printable, copy-friendly, predictable column widths).
-  const virtualize =
-    mode === "fullscreen" && candidates.length >= VIRTUALIZE_THRESHOLD;
+  const virtualize = candidates.length >= VIRTUALIZE_THRESHOLD;
   const rowVirtualizer = useVirtualizer({
     count: candidates.length,
     getScrollElement: () => scrollContainerRef.current,
@@ -365,7 +352,7 @@ export function CanvasGrid({
   }
 
   return (
-    <div data-testid={`canvas-${mode}`} className="space-y-3">
+    <div data-testid="canvas-fullscreen" className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs text-muted-foreground">
           {dirtyCells.size > 0 ? (
@@ -416,18 +403,15 @@ export function CanvasGrid({
         open={versionsOpen}
         onOpenChange={setVersionsOpen}
         vacancyId={vacancyId}
-        candidateVacancyId={candidateVacancyId}
         // Below `manage` a scorer reverts their own events only; until their
         // evaluator id is known nothing is revertable - null would read as
         // "every event", each answering 403.
         canRevert={
-          canScore &&
-          (Boolean(inviteToken) ||
-            canManageSection("recruitment") ||
-            selfEvaluatorId !== null)
+          canEvaluateCandidates &&
+          (canManageSection("recruitment") || selfEvaluatorId !== null)
         }
         revertOnlyEvaluatorId={
-          inviteToken || canManageSection("recruitment") ? null : selfEvaluatorId
+          canManageSection("recruitment") ? null : selfEvaluatorId
         }
         onReverted={() => {
           void reload();
@@ -441,7 +425,7 @@ export function CanvasGrid({
       <div
         ref={scrollContainerRef}
         className="overflow-auto rounded-lg border"
-        style={{ maxHeight: mode === "fullscreen" ? "calc(100vh - 12rem)" : "60vh" }}
+        style={{ maxHeight: "calc(100vh - 12rem)" }}
       >
         <table
           ref={tableRef}
@@ -457,9 +441,7 @@ export function CanvasGrid({
                 )}
                 rowSpan={2}
               >
-                {mode === "fullscreen"
-                  ? tc("candidate")
-                  : t("canvasColEvaluator")}
+                {tc("candidate")}
               </th>
               {competences.map((c) => (
                 <th
@@ -513,7 +495,6 @@ export function CanvasGrid({
                     competences,
                     evaluatorList,
                     selfEvaluatorId,
-                    Boolean(inviteToken),
                     dirtyCells,
                     pendingCells,
                     scale,
@@ -537,7 +518,6 @@ export function CanvasGrid({
                   competences,
                   evaluatorList,
                   selfEvaluatorId,
-                  Boolean(inviteToken),
                   dirtyCells,
                   pendingCells,
                   scale,

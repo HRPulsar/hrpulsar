@@ -14,6 +14,7 @@ import { Check, Download, FileText } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { useProcess } from "@/components/coverage/process-context";
 import { type FinishItem, TODO_LABEL } from "@/components/coverage/process-lanes";
 import { useCostConfirmation } from "@/hooks/use-cost-confirmation";
 import { ApiError, isCreditLimitResponse } from "@/lib/api";
@@ -22,31 +23,26 @@ import { SKILL_ACTION, type TodoKey, workApi } from "@/lib/api/work";
 export const BUNDLE_FILE_NAME = "agent-skills.zip";
 
 export function ToFinish({
-  containerId,
   items,
   focus,
   onFocus,
   readyInstructions,
   pendingInstructions = [],
-  onQueued,
-  archived = false,
 }: {
-  containerId: string;
   items: FinishItem[];
   focus: TodoKey | null;
   onFocus: (key: TodoKey | null) => void;
-  /** HRP-1286: an archived process asks for nothing - the list reads as
-   * what was left undone. */
-  archived?: boolean;
   /** Bot instructions already written - the kit has something in it. */
   readyInstructions: number;
   /** The steps whose instruction can be started now (not being written);
    * empty for a reader. */
   pendingInstructions?: string[];
-  /** Instructions were queued: the page re-reads the coverage. */
-  onQueued?: () => void;
 }) {
   const t = useTranslations("coverage");
+  // HRP-1286: an archived process asks for nothing - the list reads as what
+  // was left undone. `reload`: instructions were queued - the page re-reads
+  // the coverage.
+  const { containerId, archived, reload } = useProcess();
   const [downloading, setDownloading] = useState(false);
   const [confirmAll, setConfirmAll] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -78,7 +74,7 @@ export function ToFinish({
     if (refused > 0)
       toast.error(t("createAllFailed", { failed: refused, total: queued + refused, reason: lastError ?? "" }));
     setCreating(false);
-    onQueued?.();
+    reload();
   }
 
   async function download() {

@@ -147,7 +147,9 @@ class TestPassMarkApplied:
             db, tenant.id, exam["id"], acting_employee_id=employee.id
         )
 
-        rows = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        rows = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         finished_row = next(r for r in rows if r["id"] == exam["id"])
         assert finished_row["passed"] is True  # 10/10 = 100%
 
@@ -159,7 +161,9 @@ class TestPassMarkApplied:
             pm["id"],
             PassMarkUpdate(min_score_percent=None, min_score_points=11),
         )
-        rows = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        rows = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         finished_row = next(r for r in rows if r["id"] == exam["id"])
         assert finished_row["passed"] is False
 
@@ -171,5 +175,7 @@ class TestPassMarkApplied:
             db, tenant.id, exam["id"], acting_employee_id=employee.id
         )
         assert result["passed"] is True  # 100% >= default 60%
-        rows = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        rows = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert rows[0]["passed"] is True

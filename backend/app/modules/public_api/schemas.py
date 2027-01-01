@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.modules.bot_skills.schemas import NO_NUL, SkillSource, VersionSource
 
 # --- Pagination ---
 
@@ -124,3 +127,79 @@ class ExamBatchAssign(BaseModel):
     employee_ids: list[uuid.UUID] | None = None
     division_ids: list[uuid.UUID] | None = None
     specialization_ids: list[uuid.UUID] | None = None
+
+
+# --- Keys page (HRP-1364) ---
+
+
+class KeyCreate(BaseModel):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=255, pattern=NO_NUL
+        ),
+    ]
+
+
+class KeyRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    prefix: str
+    scope: Literal["full", "skills:read"]
+    is_active: bool
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class KeyCreated(KeyRead):
+    # The value itself: in this answer only.
+    key: str
+
+
+class KeyList(BaseModel):
+    items: list[KeyRead]
+    api_url: str
+    mcp_url: str
+    # How many skills a library key reads right now.
+    visible_skills: int
+
+
+# --- Skill library (HRP-1364) ---
+
+
+class LibrarySkill(BaseModel):
+    """A skill without its text. The process and the step are empty when
+    there is none and when the process is not open to the whole company. Who
+    owns the skill and who may open it is not told to a key."""
+
+    id: uuid.UUID
+    name: str
+    title: str
+    source: SkillSource
+    process_id: uuid.UUID | None
+    process_title: str | None
+    step_id: uuid.UUID | None
+    step_title: str | None
+    step_position: int | None
+    current_version: int
+    current_version_at: datetime
+
+
+class LibrarySkillList(BaseModel):
+    items: list[LibrarySkill]
+    total: int
+
+
+class LibrarySkillVersion(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    version: int
+    created_at: datetime
+    source: VersionSource
+
+
+class LibrarySkillVersionText(LibrarySkillVersion):
+    # The same text as the version's ``skill.md``.
+    body: str

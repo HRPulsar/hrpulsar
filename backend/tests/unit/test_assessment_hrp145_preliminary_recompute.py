@@ -181,7 +181,9 @@ async def _scenario_assessment_in_on_review(db, tenant, user, employee):
     a_obj.criteria_type = "current_positions"
     await db.commit()
 
-    detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+    detail = await service.get_assessment_detail(
+        db, tenant.id, a["id"], visible_employee_ids=None
+    )
     self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
     _mgr_user, mgr_emp = await _make_user_with_employee(db, tenant, "mgr")

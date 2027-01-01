@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import status
 from sqlalchemy import ColumnElement, and_, case, delete, func, or_, select
@@ -56,6 +56,17 @@ from app.modules.assessment.models import (
     CPAParticipant,
     ExternalReviewer,
 )
+from app.modules.assessment.scope import (
+    DETAILED_RESULTS_STATUSES,
+    AssessmentViewer,
+    assessment_access,
+    assessment_facts,
+    restricted_to,
+    withheld_from,
+)
+
+if TYPE_CHECKING:
+    from app.modules.notification.models import Notification
 
 logger = logging.getLogger(__name__)
 
@@ -281,7 +292,7 @@ async def _send_role_email(
     recipient_user_id: uuid.UUID | None = None,
     assessment_id: uuid.UUID | None = None,
     locale: str | None = None,
-) -> None:
+) -> tuple[Notification, str] | None:
     """Render and enqueue the email matching ``(role, event)``.
 
     Unknown role/event combinations are silently ignored — the only call
@@ -290,8 +301,10 @@ async def _send_role_email(
 
     HRP-84 REDO: when ``db`` and ``recipient_user_id`` are supplied, also
     persists an in-app Notification row so the bell in the header reflects
-    the same event. Missing template or DB write failures are swallowed —
-    in-app delivery never blocks the email path.
+    the same event, unless the recipient switched it off. Missing template
+    or DB write failures are swallowed — in-app delivery never blocks the
+    email path. Returns the row with its template code: the caller commits
+    it and then sends the live event.
 
     i18n F4: ``locale`` is the *recipient's* resolved locale, computed by
     the dispatcher (one tenant lookup per batch). Callers that have no
@@ -381,7 +394,7 @@ async def _send_role_email(
             template_code = "assessment.peer_cancelled"
 
     if subject is None or body is None:
-        return
+        return None
     import contextlib
 
     with contextlib.suppress(Exception):
@@ -400,34 +413,46 @@ async def _send_role_email(
     # didn't pass db/user_id — keeps the helper usable from places that
     # only care about email (eg. external reviewers without a User row).
     if db is None or recipient_user_id is None or template_code is None:
-        return
+        return None
     try:
         from app.modules.notification.models import Notification
-        from app.modules.notification.service import get_template_for_locale
+        from app.modules.notification.service import (
+            get_template_for_locale,
+            is_channel_enabled,
+        )
 
         # i18n F4: the bell text follows the recipient's locale too, with
         # the en row as fallback when the locale has no translation yet.
-        tmpl = await get_template_for_locale(db, template_code, recipient_locale)
-        if tmpl is None:
-            return
-        notif = Notification(
-            tenant_id=tenant_id,
-            template_id=tmpl.id,
-            recipient_id=recipient_user_id,
-            status="sent",
-            context={
-                "title": title,
-                "employee_name": employee_name,
-                "deadline": deadline,
-                "event": event,
-                "role": role,
-            },
-            sent_at=datetime.now(UTC),
-        )
-        db.add(notif)
-        await db.flush()
+        # SAVEPOINT: a row the database refuses must not leave the session
+        # unusable for the other recipients and for the caller.
+        async with db.begin_nested():
+            tmpl = await get_template_for_locale(db, template_code, recipient_locale)
+            if tmpl is None:
+                return None
+            # The settings page has a switch for the assignment only; a
+            # completed or cancelled assessment always reaches the bell.
+            if event == "evaluate" and not await is_channel_enabled(
+                db, recipient_user_id, "assessment_assigned", "in_app"
+            ):
+                return None
+            notif = Notification(
+                tenant_id=tenant_id,
+                template_id=tmpl.id,
+                recipient_id=recipient_user_id,
+                status="sent",
+                context={
+                    "title": title,
+                    "employee_name": employee_name,
+                    "deadline": deadline,
+                    "event": event,
+                    "role": role,
+                },
+                sent_at=datetime.now(UTC),
+            )
+            db.add(notif)
+        return notif, template_code
     except Exception:  # noqa: BLE001 — in-app delivery never blocks the flow
-        return
+        return None
 
 
 async def _dispatch_lifecycle_emails(
@@ -443,8 +468,10 @@ async def _dispatch_lifecycle_emails(
     ``only_participant_id`` is set, restrict delivery to that single
     participant (used by the late-add HRP-84 case). Other events fan out
     across every participant whose role gets a notification.
+
+    Commits the bell rows itself, so call it after the change is committed.
+    The live event of each row goes out after that commit.
     """
-    title = assessment.title or "Assessment"
     employee_name = _employee_name(getattr(assessment, "employee", None))
     if employee_name is None and assessment.employee_id is not None:
         from app.modules.employee.models import Employee
@@ -456,8 +483,9 @@ async def _dispatch_lifecycle_emails(
     # own locale on top of this default (User.language wins when set).
     # i18n F7: the deadline is formatted per recipient inside the loop —
     # month names follow each recipient's locale.
-    from app.core.i18n import format_date, resolve_locale
+    from app.core.i18n import format_date, resolve_locale, translate
     from app.modules.company.models import Tenant
+    from app.modules.notification.service import publish_new_notification
 
     tenant_default: str | None = None
     if assessment.tenant_id is not None:
@@ -465,6 +493,7 @@ async def _dispatch_lifecycle_emails(
         tenant_default = tenant.default_locale if tenant else None
 
     rows = await _participant_email_payloads(db, assessment.id)
+    bell: list[tuple[Notification, str]] = []
     for participant, email, _, user_language in rows:
         if only_participant_id is not None and participant.id != only_participant_id:
             continue
@@ -481,10 +510,10 @@ async def _dispatch_lifecycle_emails(
         locale = resolve_locale(
             user_language=user_language, tenant_default=tenant_default
         )
-        await _send_role_email(
+        saved = await _send_role_email(
             role=participant.role,
             email=email,  # type: ignore[arg-type]
-            title=title,
+            title=assessment.title or translate("email.assessment_untitled", locale),
             employee_name=employee_name,
             event=event,
             deadline=(
@@ -498,10 +527,32 @@ async def _dispatch_lifecycle_emails(
             assessment_id=assessment.id,
             locale=locale,
         )
+        if saved is not None:
+            bell.append(saved)
+
+    # The callers committed before this call and the request session does not
+    # commit on its own: without this the bell rows are rolled back with it.
+    try:
+        await db.commit()
+    except Exception:  # noqa: BLE001 — the change itself is already saved
+        logger.exception(
+            "assessment bell rows not saved: assessment=%s event=%s",
+            assessment.id,
+            event,
+        )
+        # Not rollback(): that expires every loaded object, and the callers
+        # still read theirs. close() leaves them as they are.
+        await db.close()
+        return
+    for notif, template_code in bell:
+        await publish_new_notification(db, notif, template_code)
 
 
-def _assessment_to_read(a: Assessment) -> dict:
+def _assessment_to_read(a: Assessment, viewer: AssessmentViewer | None = None) -> dict:
+    """``viewer`` is the caller the flags answer for (HRP-1226); an internal
+    call has none and gets them all ``False``."""
     employee = getattr(a, "employee", None)
+    access = assessment_access(viewer, assessment_facts(a)) if viewer else None
     return {
         "id": a.id,
         "title": a.title,
@@ -533,7 +584,76 @@ def _assessment_to_read(a: Assessment) -> dict:
         # Take this assessment / Evaluate buttons while a reviewer is
         # editing Totals.
         "calibration_in_progress": getattr(a, "calibration_in_progress", False),
+        "can_manage": access is not None and access.manage,
+        "can_view_results": access is not None and access.results,
+        "can_view_detailed_results": access is not None and access.detailed_results,
     }
+
+
+def _results_hidden(
+    a: Assessment,
+    viewer: AssessmentViewer | None,
+    *,
+    participant_user_id: uuid.UUID | None,
+    hide_results_for_employee: bool,
+) -> bool:
+    """Whether the results of ``a`` stay out of the payload (HRP-243, one
+    rule since HRP-1226: ``scope.assessment_access``). Without a viewer the
+    call is internal and gets everything, unless it names a respondent
+    through the two older arguments."""
+    if viewer is None:
+        if not hide_results_for_employee or participant_user_id is None:
+            return False
+        viewer = AssessmentViewer(
+            user_id=participant_user_id, reads=False, manages=False, visible=None
+        )
+    return not assessment_access(viewer, assessment_facts(a)).results
+
+
+async def _results_payload(db: AsyncSession, a: Assessment, *, hidden: bool) -> dict:
+    """The Results block of the detail: hidden means empty, not absent."""
+    if hidden:
+        return {"results": [], "overall_percent": None, "recommendation": None}
+    per_level_map = await _compute_per_level_breakdown(db, a)
+    return {
+        "results": [
+            {
+                "id": r.id,
+                "competence_id": r.competence_id,
+                "avg_score": r.avg_score,
+                "calibrated_score": r.calibrated_score,
+                "percent": r.percent,
+                "level": (
+                    {
+                        "id": r.level.id,
+                        "percent_from": r.level.percent_from,
+                        "percent_to": r.level.percent_to,
+                        "system_code": r.level.system_code,
+                        "system_title": r.level.system_title,
+                        "description": r.level.description,
+                        "sort_index": r.level.sort_index,
+                    }
+                    if r.level
+                    else None
+                ),
+                "per_level_results": per_level_map.get(r.competence_id, []),
+            }
+            for r in a.results
+        ],
+        "overall_percent": compute_overall_percent(r.percent for r in a.results),
+        "recommendation": a.recommendation_payload,
+    }
+
+
+async def _initiator_name(db: AsyncSession, a: Assessment) -> str | None:
+    """HRP-1226: who started the assessment; the email when both name
+    fields are empty."""
+    from app.modules.auth.models import User
+
+    user = await db.get(User, a.initiator_id)
+    if user is None:
+        return None
+    return f"{user.first_name or ''} {user.last_name or ''}".strip() or user.email
 
 
 # --- Assessment CRUD ---
@@ -675,7 +795,12 @@ async def _apply_creation_defaults(
 
 
 async def create_assessment(
-    db: AsyncSession, tenant_id: uuid.UUID, initiator_id: uuid.UUID, data
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    initiator_id: uuid.UUID,
+    data,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     atype = await _get_type_by_code(db, data.type_code)
     draft = await _get_status_by_code(db, "draft")
@@ -737,7 +862,7 @@ async def create_assessment(
         )
         .where(Assessment.id == a.id)
     )
-    return _assessment_to_read(result.scalar_one())
+    return _assessment_to_read(result.scalar_one(), viewer)
 
 
 def apply_assessment_scope(
@@ -791,11 +916,13 @@ async def list_assessments(
     employee_id: uuid.UUID | None = None,
     skip: int = 0,
     limit: int = 50,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    *,
+    visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
     status_codes: Sequence[str] | None = None,
     q: str | None = None,
+    viewer: AssessmentViewer | None = None,
 ) -> tuple[list[dict], int]:
     base = select(Assessment).where(Assessment.tenant_id == tenant_id)
     count_q = select(func.count(Assessment.id)).where(Assessment.tenant_id == tenant_id)
@@ -862,7 +989,7 @@ async def list_assessments(
         .limit(limit)
     )
     result = await db.execute(query)
-    return [_assessment_to_read(a) for a in result.scalars().all()], total
+    return [_assessment_to_read(a, viewer) for a in result.scalars().all()], total
 
 
 async def get_assessment_detail(
@@ -870,10 +997,11 @@ async def get_assessment_detail(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
     hide_results_for_employee: bool = False,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     # HRP-113: route the same scope/Draft predicate as list/grouped/group
     # endpoints through the shared helper so a restricted caller cannot
@@ -902,7 +1030,7 @@ async def get_assessment_detail(
     if not a:
         raise AppError("assessment_not_found", status.HTTP_404_NOT_FOUND)
 
-    data = _assessment_to_read(a)
+    data = _assessment_to_read(a, viewer)
     # HRP-329: saved calibration closes the questionnaire for good — the
     # UI renders Take/Evaluate disabled off this flag, with a tooltip
     # naming the reason, mirroring the server gate.
@@ -996,52 +1124,19 @@ async def get_assessment_detail(
         data["scale"] = await _scale_detail_dict(db, scale) if scale else None
     else:
         data["scale"] = None
-    data["recommendation"] = a.recommendation_payload
-    per_level_map = await _compute_per_level_breakdown(db, a)
-    # HRP-243: Employee-only callers (no admin/manager) see the Results
-    # block only when they are the assessee (the ``self`` participant) AND
-    # the assessment has reached Done. Peers / subordinates never see
-    # results for an assessment they merely participated in, and the
-    # assessee themselves doesn't see them until the workflow is closed.
-    suppress_results = False
-    if hide_results_for_employee and participant_user_id is not None:
-        is_self_participant = any(
-            p.role == "self" and p.user_id == participant_user_id
-            for p in a.participants
+    data["initiator_name"] = await _initiator_name(db, a)
+    data.update(
+        await _results_payload(
+            db,
+            a,
+            hidden=_results_hidden(
+                a,
+                viewer,
+                participant_user_id=participant_user_id,
+                hide_results_for_employee=hide_results_for_employee,
+            ),
         )
-        status_code = a.status.code if a.status is not None else None
-        if not is_self_participant or status_code != "done":
-            suppress_results = True
-    if suppress_results:
-        data["results"] = []
-        data["overall_percent"] = None
-        data["recommendation"] = None
-    else:
-        data["results"] = [
-            {
-                "id": r.id,
-                "competence_id": r.competence_id,
-                "avg_score": r.avg_score,
-                "calibrated_score": r.calibrated_score,
-                "percent": r.percent,
-                "level": (
-                    {
-                        "id": r.level.id,
-                        "percent_from": r.level.percent_from,
-                        "percent_to": r.level.percent_to,
-                        "system_code": r.level.system_code,
-                        "system_title": r.level.system_title,
-                        "description": r.level.description,
-                        "sort_index": r.level.sort_index,
-                    }
-                    if r.level
-                    else None
-                ),
-                "per_level_results": per_level_map.get(r.competence_id, []),
-            }
-            for r in a.results
-        ]
-        data["overall_percent"] = compute_overall_percent(r.percent for r in a.results)
+    )
     return data
 
 
@@ -1103,7 +1198,12 @@ async def _questionnaire_indicator_count(
 
 
 async def change_status(
-    db: AsyncSession, tenant_id: uuid.UUID, assessment_id: uuid.UUID, new_code: str
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    assessment_id: uuid.UUID,
+    new_code: str,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     result = await db.execute(
         select(Assessment)
@@ -1279,7 +1379,7 @@ async def change_status(
         )
         .where(Assessment.id == a.id)
     )
-    return _assessment_to_read(result2.scalar_one())
+    return _assessment_to_read(result2.scalar_one(), viewer)
 
 
 class _UpdateSentinel:
@@ -1296,6 +1396,7 @@ async def update_assessment(
     *,
     title: str | None | _UpdateSentinel = _UPDATE_SENTINEL,
     ended_at: datetime | None | _UpdateSentinel = _UPDATE_SENTINEL,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Inline edit for non-terminal assessments (title and deadline).
 
@@ -1332,7 +1433,7 @@ async def update_assessment(
         )
         .where(Assessment.id == a.id)
     )
-    return _assessment_to_read(refreshed.scalar_one())
+    return _assessment_to_read(refreshed.scalar_one(), viewer)
 
 
 # --- Participants ---
@@ -1703,6 +1804,8 @@ async def set_assessment_criteria(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     data,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     a = await db.get(
         Assessment, assessment_id, options=[selectinload(Assessment.status)]
@@ -1714,7 +1817,9 @@ async def set_assessment_criteria(
     passing_score = await _resolve_passing_score(db, tenant_id, data)
     await _apply_criteria_to_assessment(db, tenant_id, a, data, passing_score)
     await db.commit()
-    return await get_assessment_detail(db, tenant_id, assessment_id)
+    return await get_assessment_detail(
+        db, tenant_id, assessment_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def set_group_criteria(
@@ -1722,6 +1827,8 @@ async def set_group_criteria(
     tenant_id: uuid.UUID,
     group_id: uuid.UUID,
     data,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     g = await db.get(AssessmentGroup, group_id)
     if not g or g.tenant_id != tenant_id:
@@ -1750,6 +1857,22 @@ async def set_group_criteria(
 
     passing_score = await _resolve_passing_score(db, tenant_id, data)
 
+    result = await db.execute(
+        select(Assessment)
+        .options(selectinload(Assessment.status), selectinload(Assessment.employee))
+        .where(Assessment.group_id == group_id)
+    )
+    unfinished = [
+        a
+        for a in result.scalars().all()
+        if not (a.status and a.status.code in TERMINAL_STATUSES)
+    ]
+    # HRP-1226: the caller's own assessment in somebody else's run is passed
+    # over. With nothing else open the competences would be stored nowhere.
+    writable = [a for a in unfinished if not restricted_to(viewer, a)]
+    if unfinished and not writable:
+        raise AppError("own_assessment_read_only", status.HTTP_403_FORBIDDEN)
+
     g.criteria_type = data.criteria_type
     g.specialization_id = (
         data.specialization_id if data.criteria_type == "target_position" else None
@@ -1757,18 +1880,13 @@ async def set_group_criteria(
     g.grade_id = data.grade_id if data.criteria_type == "target_position" else None
     g.passing_score = passing_score
 
-    result = await db.execute(
-        select(Assessment)
-        .options(selectinload(Assessment.status))
-        .where(Assessment.group_id == group_id)
-    )
-    for a in result.scalars().all():
-        if a.status and a.status.code in TERMINAL_STATUSES:
-            continue
+    for a in writable:
         await _apply_criteria_to_assessment(db, tenant_id, a, data, passing_score)
 
     await db.commit()
-    return await get_assessment_group(db, tenant_id, group_id)
+    return await get_assessment_group(
+        db, tenant_id, group_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 # --- Criteria reference data ---
@@ -2172,10 +2290,11 @@ async def get_results(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
     hide_results_for_employee: bool = False,
+    viewer: AssessmentViewer | None = None,
 ) -> list[dict]:
     """HRP-112: same scope/Draft fence as `get_assessment_detail` so a
     restricted caller can't curl `GET /assessments/{id}/results` to read
@@ -2189,6 +2308,7 @@ async def get_results(
         assessment_id,
         options=[
             selectinload(Assessment.status),
+            selectinload(Assessment.employee),
             selectinload(Assessment.participants),
         ],
     )
@@ -2206,18 +2326,15 @@ async def get_results(
     if restrict_to_active and a.status is not None and a.status.code == "draft":
         raise AppError("assessment_not_found", status.HTTP_404_NOT_FOUND)
 
-    # HRP-243: Employee-only callers don't see results unless they are the
-    # assessee and the assessment is closed (Done). Mirrors the gate in
-    # ``get_assessment_detail`` so a direct GET /results can't reveal what
-    # the detail endpoint already hides.
-    if hide_results_for_employee and participant_user_id is not None:
-        is_self_participant = any(
-            p.role == "self" and p.user_id == participant_user_id
-            for p in a.participants
-        )
-        status_code = a.status.code if a.status is not None else None
-        if not is_self_participant or status_code != "done":
-            return []
+    # Same gate as in ``get_assessment_detail``, so a direct GET /results
+    # can't reveal what the detail endpoint already hides.
+    if _results_hidden(
+        a,
+        viewer,
+        participant_user_id=participant_user_id,
+        hide_results_for_employee=hide_results_for_employee,
+    ):
+        return []
 
     result = await db.execute(
         select(AssessmentResult).where(AssessmentResult.assessment_id == assessment_id)
@@ -2402,7 +2519,11 @@ async def _assert_calibration_eligible(
 
 
 async def start_calibration(
-    db: AsyncSession, tenant_id: uuid.UUID, assessment_id: uuid.UUID
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    assessment_id: uuid.UUID,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Flip ``calibration_in_progress`` to True so participant
     submissions get blocked while the reviewer edits Totals."""
@@ -2416,7 +2537,9 @@ async def start_calibration(
     await _assert_calibration_eligible(db, a)
     a.calibration_in_progress = True
     await db.commit()
-    return await get_assessment_detail(db, tenant_id, assessment_id)
+    return await get_assessment_detail(
+        db, tenant_id, assessment_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def save_calibration(
@@ -2424,6 +2547,8 @@ async def save_calibration(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     totals: list,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Upsert the per-indicator Total overrides, drop the in-progress
     flag and re-run the result recompute so percent/level reflect the
@@ -2474,11 +2599,17 @@ async def save_calibration(
     await db.flush()
     await _recompute_assessment_results(db, a)
     await db.commit()
-    return await get_assessment_detail(db, tenant_id, assessment_id)
+    return await get_assessment_detail(
+        db, tenant_id, assessment_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def cancel_calibration(
-    db: AsyncSession, tenant_id: uuid.UUID, assessment_id: uuid.UUID
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    assessment_id: uuid.UUID,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Discard every calibrated Total, drop the in-progress flag and
     recompute so percent/level land back on the raw survey averages."""
@@ -2500,7 +2631,9 @@ async def cancel_calibration(
     await db.flush()
     await _recompute_assessment_results(db, a)
     await db.commit()
-    return await get_assessment_detail(db, tenant_id, assessment_id)
+    return await get_assessment_detail(
+        db, tenant_id, assessment_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def _calibrated_totals_map(
@@ -2515,12 +2648,6 @@ async def _calibrated_totals_map(
 
 
 # --- Detailed Results (HRP-154) ---
-
-# Statuses where the Results block (and therefore Detailed results) is
-# visible. ``cancelled`` is gated separately in ``get_detailed_results``
-# because it only qualifies when the assessment was cancelled out of
-# ``on_review`` — pre-review cancellations have no aggregated results.
-_DETAILED_RESULTS_STATUSES = ("on_review", "done", "cancelled")
 
 
 def _nearest_option(
@@ -2791,7 +2918,7 @@ async def get_detailed_results(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
 ) -> dict:
     """HRP-154: per-competence breakdown for the Results page.
 
@@ -2819,7 +2946,7 @@ async def get_detailed_results(
         # ``get_results``.
         raise AppError("assessment_not_found", status.HTTP_404_NOT_FOUND)
 
-    if a.status is None or a.status.code not in _DETAILED_RESULTS_STATUSES:
+    if a.status is None or a.status.code not in DETAILED_RESULTS_STATUSES:
         return {"assessment_id": assessment_id, "competences": []}
 
     # Load participants fresh — relying on a relationship loader after the
@@ -3214,6 +3341,8 @@ async def set_assessment_scale(
     tenant_id: uuid.UUID,
     assessment_id: uuid.UUID,
     scale_id: uuid.UUID | None,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     from sqlalchemy import or_
 
@@ -3241,7 +3370,9 @@ async def set_assessment_scale(
 
     a.scale_id = scale_id
     await db.commit()
-    return await get_assessment_detail(db, tenant_id, assessment_id)
+    return await get_assessment_detail(
+        db, tenant_id, assessment_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def set_group_scale(
@@ -3249,6 +3380,8 @@ async def set_group_scale(
     tenant_id: uuid.UUID,
     group_id: uuid.UUID,
     scale_id: uuid.UUID | None,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     from sqlalchemy import or_
 
@@ -3289,7 +3422,9 @@ async def set_group_scale(
     for a in assessments:
         a.scale_id = scale_id
     await db.commit()
-    return await get_assessment_group(db, tenant_id, group_id)
+    return await get_assessment_group(
+        db, tenant_id, group_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def _recompute_assessment_results(
@@ -3516,7 +3651,12 @@ async def _recompute_assessment_results(
 
 
 async def create_mass_assessment(
-    db: AsyncSession, tenant_id: uuid.UUID, initiator_id: uuid.UUID, data
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    initiator_id: uuid.UUID,
+    data,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     from app.modules.employee.models import Employee
 
@@ -3607,7 +3747,9 @@ async def create_mass_assessment(
 
     await db.commit()
 
-    result_dict = await get_assessment_group(db, tenant_id, group.id)
+    result_dict = await get_assessment_group(
+        db, tenant_id, group.id, visible_employee_ids=None, viewer=viewer
+    )
     # Surface partial-creation stats so the frontend can render a
     # `Created M of N assessments` snackbar (vs the all-or-nothing
     # success snackbar). Field is optional in the response schema.
@@ -3660,18 +3802,50 @@ async def count_assessments_to_do(
     ).scalar_one()
 
 
+def _group_bucket_and_date(
+    children: list[Assessment], group_created_at: datetime
+) -> tuple[int, datetime]:
+    """HRP-166: assign a status bucket per item so the merged list sorts
+    active → done → cancelled regardless of whether the row is a group
+    or a single assessment. For groups the bucket comes from the
+    children — active if any child is non-terminal; otherwise done if
+    any child is done (mixed terminal groups land under done), else
+    cancelled. The bucket date matches what the UI surfaces per row:
+    ``created_at`` for active rows, the freshest ``finished_at`` for
+    terminal rows.
+    """
+    codes = [a.status.code if a.status else "unknown" for a in children]
+    any_active = any(c not in TERMINAL_STATUSES for c in codes)
+    if any_active or not codes:
+        return 0, group_created_at
+    if "done" in codes:
+        done_dates = [
+            a.finished_at
+            for a in children
+            if a.status and a.status.code == "done" and a.finished_at
+        ]
+        return 1, max(done_dates) if done_dates else group_created_at
+    cancel_dates = [
+        a.finished_at
+        for a in children
+        if a.status and a.status.code == "cancelled" and a.finished_at
+    ]
+    return 2, max(cancel_dates) if cancel_dates else group_created_at
+
+
 async def list_assessments_grouped(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     skip: int = 0,
     limit: int = 50,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    *, visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
     search: str | None = None,
     type_codes: list[str] | None = None,
     status_codes: list[str] | None = None,
     tab: Literal["mine", "todo"] | None = None,
+    viewer: AssessmentViewer | None = None,
 ) -> tuple[list[dict], int]:
     """``tab`` (HRP-826, QA 13.10) narrows to the caller's own side of the
     section, ``participant_user_id`` being the caller - see
@@ -3717,35 +3891,6 @@ async def list_assessments_grouped(
         for a in grouped_result.scalars().all():
             assert a.group_id is not None  # filtered by group_id.in_()
             by_group[a.group_id].append(a)
-
-    # HRP-166: assign a status bucket per item so the merged list sorts
-    # active → done → cancelled regardless of whether the row is a group
-    # or a single assessment. For groups the bucket comes from the
-    # children — active if any child is non-terminal; otherwise done if
-    # any child is done (mixed terminal groups land under done), else
-    # cancelled. The bucket date matches what the UI surfaces per row:
-    # ``created_at`` for active rows, the freshest ``finished_at`` for
-    # terminal rows.
-    def _group_bucket_and_date(
-        children: list[Assessment], group_created_at: datetime
-    ) -> tuple[int, datetime]:
-        codes = [a.status.code if a.status else "unknown" for a in children]
-        any_active = any(c not in TERMINAL_STATUSES for c in codes)
-        if any_active or not codes:
-            return 0, group_created_at
-        if "done" in codes:
-            done_dates = [
-                a.finished_at
-                for a in children
-                if a.status and a.status.code == "done" and a.finished_at
-            ]
-            return 1, max(done_dates) if done_dates else group_created_at
-        cancel_dates = [
-            a.finished_at
-            for a in children
-            if a.status and a.status.code == "cancelled" and a.finished_at
-        ]
-        return 2, max(cancel_dates) if cancel_dates else group_created_at
 
     group_items = []
     for g in groups:
@@ -3815,7 +3960,7 @@ async def list_assessments_grouped(
         single_items.append(
             {
                 "kind": "single",
-                "assessment": _assessment_to_read(a),
+                "assessment": _assessment_to_read(a, viewer),
                 "group": None,
                 "_bucket": bucket,
                 "_bucket_date": bucket_date,
@@ -3869,14 +4014,64 @@ async def list_assessments_grouped(
     ], total
 
 
+async def _group_competences(
+    db: AsyncSession, g: AssessmentGroup, assessments: Sequence[Assessment]
+) -> list[dict]:
+    """The group's evaluation criteria, read off the child that holds them.
+
+    The group stores the criteria type, its children the competences. "Set
+    criteria for the group" passes over the caller's own assessment in
+    somebody else's run (HRP-1226) and over finished ones, so a child may
+    lag behind: only children whose criteria are the group's count, and of
+    those the one written last - every save rewrites the rows. Children
+    written together tie, and the first one stands for them.
+
+    The limit: ``PUT /assessments/{id}/criteria`` on one child changes that
+    child alone, yet with the group's criteria type it is now the last one
+    written, so the group shows its set. The UI does not offer that edit.
+    """
+    ids = [
+        a.id
+        for a in assessments
+        if (a.criteria_type, a.specialization_id, a.grade_id)
+        == (g.criteria_type, g.specialization_id, g.grade_id)
+    ]
+    written = await db.execute(
+        select(
+            AssessmentCompetence.assessment_id,
+            func.max(AssessmentCompetence.created_at),
+        )
+        .where(AssessmentCompetence.assessment_id.in_(ids))
+        .group_by(AssessmentCompetence.assessment_id)
+    )
+    written_at = dict(written.tuples().all())
+    if not written_at:
+        return []
+    holder = max((i for i in ids if i in written_at), key=lambda i: written_at[i])
+    rows = await db.scalars(
+        select(AssessmentCompetence).where(AssessmentCompetence.assessment_id == holder)
+    )
+    return [
+        {
+            "competence_id": c.competence_id,
+            "competence_title": c.competence.title if c.competence else "",
+            "skill_level_id": c.skill_level_id,
+            "skill_level_title": c.skill_level.title if c.skill_level else None,
+            "skill_level_i18n_key": c.skill_level.i18n_key if c.skill_level else None,
+        }
+        for c in rows.all()
+    ]
+
+
 async def get_assessment_group(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     group_id: uuid.UUID,
     *,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    visible_employee_ids: set[uuid.UUID] | None,
     participant_user_id: uuid.UUID | None = None,
     restrict_to_active: bool = False,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     g = await db.get(AssessmentGroup, group_id)
     if not g or g.tenant_id != tenant_id:
@@ -3923,28 +4118,6 @@ async def get_assessment_group(
             type_code = a.assessment_type.code
             type_title = a.assessment_type.title
 
-    # Aggregate criteria competences from any non-terminal child as a representative set
-    competences_data: list[dict] = []
-    if assessments:
-        first = assessments[0]
-        comp_q = await db.execute(
-            select(AssessmentCompetence).where(
-                AssessmentCompetence.assessment_id == first.id
-            )
-        )
-        competences_data = [
-            {
-                "competence_id": c.competence_id,
-                "competence_title": c.competence.title if c.competence else "",
-                "skill_level_id": c.skill_level_id,
-                "skill_level_title": c.skill_level.title if c.skill_level else None,
-                "skill_level_i18n_key": (
-                    c.skill_level.i18n_key if c.skill_level else None
-                ),
-            }
-            for c in comp_q.scalars().all()
-        ]
-
     spec_title, grade_title, spec_key, grade_key = await _resolve_dict_titles(
         db, g.specialization_id, g.grade_id
     )
@@ -3961,7 +4134,7 @@ async def get_assessment_group(
         "type_code": type_code,
         "type_title": type_title,
         "created_at": g.created_at,
-        "assessments": [_assessment_to_read(a) for a in assessments],
+        "assessments": [_assessment_to_read(a, viewer) for a in assessments],
         "criteria_type": g.criteria_type,
         "specialization_id": g.specialization_id,
         "specialization_title": spec_title,
@@ -3970,7 +4143,7 @@ async def get_assessment_group(
         "grade_title": grade_title,
         "grade_i18n_key": grade_key,
         "passing_score": g.passing_score,
-        "competences": competences_data,
+        "competences": await _group_competences(db, g, assessments),
         "scale_id": g.scale_id,
         "scale": scale_data,
     }
@@ -3982,6 +4155,7 @@ async def update_assessment_group(
     group_id: uuid.UUID,
     *,
     title: str,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """Rename a mass assessment and cascade the new title to every child.
 
@@ -4004,11 +4178,18 @@ async def update_assessment_group(
     for child in children.scalars().all():
         child.title = new_title
     await db.commit()
-    return await get_assessment_group(db, tenant_id, group_id)
+    return await get_assessment_group(
+        db, tenant_id, group_id, visible_employee_ids=None, viewer=viewer
+    )
 
 
 async def bulk_change_status(
-    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, new_code: str
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    new_code: str,
+    *,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     g = await db.get(AssessmentGroup, group_id)
     if not g or g.tenant_id != tenant_id:
@@ -4018,7 +4199,7 @@ async def bulk_change_status(
 
     result = await db.execute(
         select(Assessment)
-        .options(selectinload(Assessment.status))
+        .options(selectinload(Assessment.status), selectinload(Assessment.employee))
         .where(Assessment.group_id == group_id)
     )
     assessments = result.scalars().all()
@@ -4035,10 +4216,17 @@ async def bulk_change_status(
         "no_completed_participant": 0,
         "not_in_on_review": 0,
         "manual_in_progress_not_allowed": 0,
+        "own_assessment": 0,
     }
     # HRP-84: collected lifecycle events to fan out after the commit.
     pending_notifications: list[tuple[Assessment, str]] = []
     for a in assessments:
+        # HRP-1226: the caller's own assessment in somebody else's run is
+        # read-only to them, whatever its status.
+        if restricted_to(viewer, a):
+            skipped += 1
+            reasons["own_assessment"] += 1
+            continue
         if new_code == "cancelled":
             # Terminal statuses are immutable in bulk-cancel too: "done"
             # children must stay done, "cancelled" children are no-ops.
@@ -4332,12 +4520,16 @@ async def get_cpa_analytics(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     cpa_id: uuid.UUID,
+    *,
     visible_employee_ids: set[uuid.UUID] | None,
+    viewer: AssessmentViewer | None = None,
 ) -> dict:
     """HRP-641 review: the payload is a named per-employee ranking, so it
     is scoped by assessee like ``compare_cpa_rounds``; the round itself is
     its author's below the admin level (``cpa_scope``, HRP-640).
-    ``None`` = no restriction, an empty set = nothing."""
+    ``None`` = no restriction, an empty set = nothing. The caller's own
+    assessment, started by somebody else and not done, counts in the totals
+    and stays out of the scores (HRP-1226)."""
     c = await db.get(CPA, cpa_id)
     if not c or c.tenant_id != tenant_id:
         raise AppError("cpa_not_found", status.HTTP_404_NOT_FOUND)
@@ -4350,7 +4542,11 @@ async def get_cpa_analytics(
     # Get all assessments for this CPA
     result = await db.execute(
         select(Assessment)
-        .options(selectinload(Assessment.results), selectinload(Assessment.status))
+        .options(
+            selectinload(Assessment.results),
+            selectinload(Assessment.status),
+            selectinload(Assessment.employee),
+        )
         .where(Assessment.cpa_id == cpa_id, *scope)
     )
     assessments = result.scalars().all()
@@ -4374,7 +4570,7 @@ async def get_cpa_analytics(
     ranking = []
     score_buckets: dict[str, int] = {}
     for a in assessments:
-        if not a.results:
+        if not a.results or withheld_from(viewer, assessment_facts(a)):
             continue
         scores: list[float] = [
             r.calibrated_score if r.calibrated_score is not None else r.avg_score

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from contextvars import Token
 from typing import Any
@@ -28,17 +29,23 @@ from celery.signals import before_task_publish, task_failure, task_postrun, task
 
 from app.config import settings
 from app.core import ai_usage_hooks
+from app.core.redis import LIVE_EVENT_PAUSE_S, LIVE_EVENT_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
 
 
 _PUBLISHER: redis.Redis | None = None
+_paused_until = 0.0
 
 
 def _get_publisher() -> redis.Redis:
     global _PUBLISHER
     if _PUBLISHER is None:
-        _PUBLISHER = redis.Redis.from_url(settings.redis_url)
+        _PUBLISHER = redis.Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=LIVE_EVENT_TIMEOUT_S,
+            socket_timeout=LIVE_EVENT_TIMEOUT_S,
+        )
     return _PUBLISHER
 
 
@@ -102,6 +109,25 @@ def _read_headers(sender: Any, task_id: str) -> dict[str, Any]:
     return {}
 
 
+def publish_to_user(
+    tenant_id: str, user_id: str, payload: dict[str, Any], *, heed_pause: bool = True
+) -> None:
+    """Push ``payload`` to a user's sockets from code without an event loop.
+
+    The sync counterpart of ``app.core.websocket.manager.publish_to_user``,
+    best-effort like it: a Redis failure is a warning, never an exception.
+    """
+    global _paused_until
+    if heed_pause and time.monotonic() < _paused_until:
+        return
+    try:
+        client = _get_publisher()
+        client.publish(_user_channel(tenant_id, user_id), json.dumps(payload))
+    except Exception as exc:  # noqa: BLE001
+        _paused_until = time.monotonic() + LIVE_EVENT_PAUSE_S
+        logger.warning("celery_signals publish failed: %r", exc)
+
+
 def _publish(payload: dict[str, Any], headers: dict[str, Any]) -> None:
     tenant_id = headers.get("tenant_id")
     user_id = headers.get("user_id")
@@ -109,11 +135,8 @@ def _publish(payload: dict[str, Any], headers: dict[str, Any]) -> None:
         # Tasks enqueued without enqueue_task() (e.g. internal periodic tasks
         # like write_celery_heartbeat) have no addressee — silently skip.
         return
-    try:
-        client = _get_publisher()
-        client.publish(_user_channel(str(tenant_id), str(user_id)), json.dumps(payload))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("celery_signals publish failed: %s", exc)
+    # Never paused: the screen that started the task waits for its last event.
+    publish_to_user(str(tenant_id), str(user_id), payload, heed_pause=False)
 
 
 def _build_payload(

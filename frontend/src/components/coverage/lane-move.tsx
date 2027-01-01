@@ -28,11 +28,12 @@ import { CSS } from "@dnd-kit/utilities";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useSaveStep } from "@/components/coverage/process-context";
 import { LANES, LANE_LABEL, LANE_MODE, type Lane, laneOf } from "@/components/coverage/process-lanes";
 import type { CoverageStep, StepPatch } from "@/lib/api/work";
 
-/** Resolves whether the change landed. */
-type OnOverride = (stepId: string, patch: StepPatch) => Promise<boolean>;
+/** Resolves whether the change landed (`useSaveStep`). */
+type SaveStep = (stepId: string, patch: StepPatch) => Promise<boolean>;
 
 interface LaneMove {
   row: CoverageStep;
@@ -68,14 +69,13 @@ const byLane: KeyboardCoordinateGetter = (event, { active, currentCoordinates, c
 
 export function LaneMoveContext({
   steps,
-  onOverride,
   children,
 }: {
   steps: CoverageStep[];
-  onOverride: OnOverride;
   children: ReactNode;
 }) {
   const t = useTranslations("coverage");
+  const saveStep = useSaveStep();
   const [move, setMove] = useState<LaneMove | null>(null);
   const sensors = useSensors(
     // A click opens the panel; a drag starts once the pointer moves 6 px.
@@ -111,8 +111,8 @@ export function LaneMoveContext({
   }, [steps]);
   // Only a move that landed: one whose save failed never shows up, and the
   // same step reaching that lane later by the panel's menu is not this move.
-  const confirm: OnOverride = async (stepId, patch) => {
-    const landed = await onOverride(stepId, patch);
+  const confirm: SaveStep = async (stepId, patch) => {
+    const landed = await saveStep(stepId, patch);
     if (landed) moved.current = move;
     return landed;
   };
@@ -204,7 +204,7 @@ export function LaneMoveDialog({
 }: {
   move: LaneMove | null;
   onClose: () => void;
-  onConfirm: OnOverride;
+  onConfirm: SaveStep;
 }) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");

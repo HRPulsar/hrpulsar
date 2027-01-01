@@ -78,7 +78,7 @@ export function HireFromStepDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent data-testid="coverage-modal-hire">
         <DialogHeader>
           <DialogTitle>
@@ -89,6 +89,7 @@ export function HireFromStepDialog({
         <RadioGroup
           value={route}
           onValueChange={(v) => setRoute(v as Route)}
+          disabled={saving}
           data-testid="coverage-hire-route"
         >
           {ROUTES.map((option) => (
@@ -108,7 +109,7 @@ export function HireFromStepDialog({
           ))}
         </RadioGroup>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={saving} onClick={onClose}>
             {t("cancel")}
           </Button>
           <Button disabled={saving} onClick={submit} data-testid="coverage-btn-hire-submit">

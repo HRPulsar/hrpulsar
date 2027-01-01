@@ -1075,18 +1075,10 @@ async def add_done_assessment(
         await db.execute(
             select(AssessmentStatus).where(AssessmentStatus.code == "done")
         )
-    ).scalar_one_or_none()
-    if not st:
-        st = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(st)
-        await db.flush()
+    ).scalar_one()
     tp = (
         await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
-    ).scalar_one_or_none()
-    if not tp:
-        tp = AssessmentType(code="self", title="Self")
-        db.add(tp)
-        await db.flush()
+    ).scalar_one()
 
     a = Assessment(
         tenant_id=tenant.id,

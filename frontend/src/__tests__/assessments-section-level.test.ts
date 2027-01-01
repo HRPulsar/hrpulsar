@@ -17,18 +17,19 @@ const permissions = read("../hooks/use-permissions.ts");
 
 describe("assessments follow the section level (HRP-826)", () => {
   it("gates the section pages on the level, not on a role flag", () => {
-    for (const page of [listPage, assessmentPage, groupPage]) {
+    for (const page of [listPage, groupPage]) {
       expect(page).toContain('const canManage = canManageSection("assessments");');
+    }
+    // HRP-1226: one assessment answers for itself - the API's flag already
+    // holds the section level.
+    expect(assessmentPage).toContain("const canManage = assessment?.can_manage ?? false;");
+    for (const page of [listPage, assessmentPage, groupPage]) {
       expect(page).not.toMatch(/const \{ canManage[ ,]/);
     }
     expect(permissions).not.toContain("canCreateAssessments");
   });
 
-  it("shows detailed results and scores to whoever reads the section's list", () => {
-    // `manage`, or `view` for admin, hr and manager (QA 27.10) - the API's
-    // `runs_assessments`; calibrating stays `canManage`.
-    expect(assessmentPage).toContain('const canViewDetailedResults = readsSectionList("assessments");');
-    expect(assessmentPage).toContain("const isPrivileged = canViewDetailedResults;");
+  it("keeps calibrating to whoever runs a live assessment", () => {
     expect(assessmentPage).toContain("canManage={canManage && !isTerminal}");
     expect(assessmentPage).not.toContain('roles.includes("platform_admin")');
   });

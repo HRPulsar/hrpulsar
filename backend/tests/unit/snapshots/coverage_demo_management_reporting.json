@@ -1,0 +1,1035 @@
+{
+  "compute": {
+    "agent_required": false,
+    "bots": [
+      {
+        "agent_id": "agent:Customer chatbot",
+        "name": "Customer chatbot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Scheduler",
+        "name": "Scheduler",
+        "pack_code": "coordinator",
+        "pack_id": "pack:coordinator"
+      },
+      {
+        "agent_id": "agent:Voice bot",
+        "name": "Voice bot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:4",
+      "step:5",
+      "step:6",
+      "step:7",
+      "step:8",
+      "step:11"
+    ],
+    "container_id": "container:management_reporting",
+    "hourly_rate": null,
+    "hourly_rate_currency": null,
+    "hours": {
+      "automated": 150.0,
+      "fact_30d": null,
+      "freed": 333.0,
+      "moves": 264.0,
+      "stays": 66.0,
+      "to_review": 138.0,
+      "to_review_after": 69.0,
+      "total": 468.0,
+      "unestimated": 0
+    },
+    "mapping_pending": false,
+    "money": null,
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 3,
+      "draft": 2,
+      "no": 3,
+      "strong": 4
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 56.41025641025641,
+      "stays": 14.102564102564102,
+      "to_review": 29.487179487179485
+    },
+    "status": "active",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Customer chatbot",
+          "agent_manual": true,
+          "agent_name": "Customer chatbot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": true,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": "Sales, marketing, production and finance figures, each out of the system it lives in.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 72.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Collect",
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:1",
+        "subject_area": "data_analytics",
+        "tentative": false,
+        "title": "Export the month's primary data from CRM, ERP and accounting",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2"
+        ],
+        "description": "Every department and every period in place, totals that add up, no empty or duplicated rows.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 48.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Collect",
+        "position": 2,
+        "quality": "better_than_human",
+        "required_codes": [
+          "P2"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:2",
+        "subject_area": "data_analytics",
+        "tentative": false,
+        "title": "Check the data for completeness and correctness",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "code",
+          "agent_id": "agent:Scheduler",
+          "agent_manual": true,
+          "agent_name": "Scheduler",
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": null,
+        "codes": [
+          "P11"
+        ],
+        "description": "Who has handed over their data and who has not, with a reminder to the late ones.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": "Collect",
+        "position": 3,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:3",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Hand the data over to the analytics team or finance",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2"
+        ],
+        "description": "Every number that appears in two systems compared, and each discrepancy resolved with its owner.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 72.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Consolidate",
+        "position": 4,
+        "quality": "better_than_human",
+        "required_codes": [
+          "P2"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:4",
+        "subject_area": "finance",
+        "tentative": false,
+        "title": "Reconcile the figures between the systems",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "chat",
+          "agent_id": "agent:Customer chatbot",
+          "agent_manual": true,
+          "agent_name": "Customer chatbot",
+          "pack_code": "scripted_dialogue",
+          "pack_id": "pack:scripted_dialogue",
+          "pack_manual": true,
+          "reporting": true
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": "One set of tables in the agreed structure, each metric computed the way its definition says.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 48.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "instructions"
+        ],
+        "phase": "Consolidate",
+        "position": 5,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:5",
+        "subject_area": "data_analytics",
+        "tentative": false,
+        "title": "Bring all the figures into single tables",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Hannah Adler",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+                "codes": [
+                  "P5"
+                ],
+                "competence_id": "competence:Written Communication",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Written Communication"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Hannah Adler",
+            "position": "Account Executive",
+            "score": 83
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P5"
+        ],
+        "description": "The key metrics against the plan, in the layout the leadership already knows how to read.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 48.0,
+        "human": {
+          "employee_id": "employee:Hannah Adler",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Hannah Adler / Sales enablement review \u2014 Hannah Adler",
+              "codes": [
+                "P5"
+              ],
+              "competence_id": "competence:Written Communication",
+              "passing_score": 75,
+              "percent": 83,
+              "state": "assessed",
+              "title": "Written Communication"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 0,
+          "missing_codes": [],
+          "name": "Hannah Adler",
+          "position": "Account Executive",
+          "score": 83
+        },
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Analyse",
+        "position": 6,
+        "quality": "draft",
+        "required_codes": [
+          "P5"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:6",
+        "subject_area": "data_analytics",
+        "tentative": false,
+        "title": "Build the KPI reports",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "investigation",
+          "pack_id": "pack:investigation",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P4"
+        ],
+        "description": "The deals, releases, hires and outages behind every figure that moved, until the explanation holds.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 48.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Analyse",
+        "position": 7,
+        "quality": "draft",
+        "required_codes": [
+          "P4"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:7",
+        "subject_area": "data_analytics",
+        "tentative": false,
+        "title": "Explain the deviations from the plan and the trends",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "compliance_check",
+          "pack_id": "pack:compliance_check",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P2"
+        ],
+        "description": "Each manager checks the figures of their area against what they know happened in the month.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 36.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "instructions"
+        ],
+        "phase": "Approve",
+        "position": 8,
+        "quality": "better_than_human",
+        "required_codes": [
+          "P2"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:8",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Have the middle managers review the report pack",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Kate Highmore",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:Roadmap Prioritization",
+                "passing_score": 75,
+                "percent": 88,
+                "state": "assessed",
+                "title": "Roadmap Prioritization"
+              },
+              {
+                "assessment_id": null,
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:OKRs",
+                "passing_score": null,
+                "percent": null,
+                "state": "expected",
+                "title": "OKRs"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 3,
+            "missing_codes": [],
+            "name": "Kate Highmore",
+            "position": "Senior Product Manager",
+            "score": 88
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": "The top management reads the pack and signs it off as the company's official numbers for the month.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": {
+          "employee_id": "employee:Kate Highmore",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:Roadmap Prioritization",
+              "passing_score": 75,
+              "percent": 88,
+              "state": "assessed",
+              "title": "Roadmap Prioritization"
+            },
+            {
+              "assessment_id": null,
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:OKRs",
+              "passing_score": null,
+              "percent": null,
+              "state": "expected",
+              "title": "OKRs"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 3,
+          "missing_codes": [],
+          "name": "Kate Highmore",
+          "position": "Senior Product Manager",
+          "score": 88
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Approve",
+        "position": 9,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:9",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Approve the report pack",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Kate Highmore",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+                "codes": [
+                  "P8"
+                ],
+                "competence_id": "competence:Cross-functional Partnership",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Cross-functional Partnership"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 3,
+            "missing_codes": [],
+            "name": "Kate Highmore",
+            "position": "Senior Product Manager",
+            "score": 83
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P8"
+        ],
+        "description": "The leadership walks through the same numbers together and agrees what to do about them.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 18.0,
+        "human": {
+          "employee_id": "employee:Kate Highmore",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+              "codes": [
+                "P8"
+              ],
+              "competence_id": "competence:Cross-functional Partnership",
+              "passing_score": 75,
+              "percent": 83,
+              "state": "assessed",
+              "title": "Cross-functional Partnership"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 3,
+          "missing_codes": [],
+          "name": "Kate Highmore",
+          "position": "Senior Product Manager",
+          "score": 83
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": "Present",
+        "position": 10,
+        "quality": "no",
+        "required_codes": [
+          "P8"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:10",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Present the results at the meeting",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "code",
+          "agent_id": "agent:Scheduler",
+          "agent_manual": true,
+          "agent_name": "Scheduler",
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": null,
+        "codes": [
+          "P11"
+        ],
+        "description": "The agreed list, the agreed day, and a confirmation that it arrived.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 6.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "checkers"
+        ],
+        "phase": "Present",
+        "position": 11,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:11",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Send the final documents to the stakeholders",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Kate Highmore",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:Roadmap Prioritization",
+                "passing_score": 75,
+                "percent": 88,
+                "state": "assessed",
+                "title": "Roadmap Prioritization"
+              },
+              {
+                "assessment_id": null,
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:OKRs",
+                "passing_score": null,
+                "percent": null,
+                "state": "expected",
+                "title": "OKRs"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 3,
+            "missing_codes": [],
+            "name": "Kate Highmore",
+            "position": "Senior Product Manager",
+            "score": 88
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": "What the month means for the plan: what to keep, what to change, and who does it.",
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": {
+          "employee_id": "employee:Kate Highmore",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Kate Highmore / Promotion-readiness 180\u00b0 review \u2014 Kate Highmore",
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:Roadmap Prioritization",
+              "passing_score": 75,
+              "percent": 88,
+              "state": "assessed",
+              "title": "Roadmap Prioritization"
+            },
+            {
+              "assessment_id": null,
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:OKRs",
+              "passing_score": null,
+              "percent": null,
+              "state": "expected",
+              "title": "OKRs"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 3,
+          "missing_codes": [],
+          "name": "Kate Highmore",
+          "position": "Senior Product Manager",
+          "score": 88
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": false,
+        "open_items": [
+          "people",
+          "checkers"
+        ],
+        "phase": "Present",
+        "position": 12,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "accepted",
+        "step_id": "step:12",
+        "subject_area": null,
+        "tentative": false,
+        "title": "Decide how to adjust the strategy for the next period",
+        "todo": "unassigned",
+        "verdict": "human"
+      }
+    ],
+    "title": "Monthly management reporting"
+  },
+  "summary": {
+    "automated_share": 32.05,
+    "hours": {
+      "automated": 150.0,
+      "freed": 333.0,
+      "moves": 264.0,
+      "stays": 66.0,
+      "to_review": 138.0,
+      "to_review_after": 69.0,
+      "total": 468.0,
+      "unestimated": 0
+    },
+    "open": {
+      "bots": 0,
+      "checkers": 6,
+      "instructions": 7,
+      "people": 3
+    },
+    "shares": {
+      "moves": 56.41,
+      "stays": 14.1,
+      "to_review": 29.49
+    },
+    "steps": 12
+  }
+}

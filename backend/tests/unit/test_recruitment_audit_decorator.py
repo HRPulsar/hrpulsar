@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from app.modules.recruitment import audit_service, service
 from app.modules.recruitment.audit_registry import register_audit_hooks
 from app.modules.recruitment.schemas import VacancyCreate, VacancyUpdate
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -61,3 +63,19 @@ class TestAuditDecorator:
         actions = {row["action"] for row in items}
         assert "vacancy.create" in actions
         assert "vacancy.update" in actions
+
+    async def test_a_raised_call_records_its_failure_row(
+        self, db: AsyncSession, tenant, user
+    ) -> None:
+        """HRP-1421: the failure row travels on a session of the app's own;
+        in the suite that session is on the test database too."""
+        with pytest.raises(HTTPException) as exc:
+            await service.update_vacancy(
+                db, tenant.id, uuid.uuid4(), VacancyUpdate(title="Nobody")
+            )
+        assert exc.value.status_code == 404
+
+        items, total = await audit_service.list_events(db, tenant.id)
+        assert total == 1
+        assert items[0]["action"] == "vacancy.update"
+        assert items[0]["payload_diff"] == {"outcome": "raised"}

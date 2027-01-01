@@ -1,8 +1,7 @@
-// HRP-243: the assessment detail page renders the Results card only when
-// the viewer is privileged (admin / manager / platform_admin) or the
-// viewer is the assessee on a Done assessment. We can't mount the full
-// page under vitest (no jsdom + heavy data deps), so we pin the rule by
-// source-grep on the gating expression.
+// HRP-243, HRP-1226: whether the caller sees the results is the API's
+// answer (`can_view_results`); the page derives nothing from the role, the
+// status or the participants. What each flag draws is rendered in
+// assessment-own-flags.test.tsx; this pins the source of the flags.
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -14,22 +13,12 @@ const SOURCE = readFileSync(
 );
 
 describe("Assessment detail — Results visibility (HRP-243)", () => {
-  it("computes isSelfParticipant from a participant whose role is self", () => {
-    expect(SOURCE).toMatch(
-      /isSelfParticipant = !!currentUser\?\.id && assessment\.participants\.some\(/,
+  it("reads the flags off the assessment", () => {
+    expect(SOURCE).toContain("const canViewResults = assessment?.can_view_results ?? false;");
+    expect(SOURCE).toContain(
+      "const canViewDetailedResults = assessment?.can_view_detailed_results ?? false;",
     );
-    expect(SOURCE).toMatch(/p\.role === "self" && p\.user_id === currentUser\.id/);
-  });
-
-  it("uses isPrivileged for whoever reads the section's list (HRP-826, QA 27.10)", () => {
-    expect(SOURCE).toMatch(/const isPrivileged = canViewDetailedResults;/);
-    expect(SOURCE).toContain('const canViewDetailedResults = readsSectionList("assessments");');
-  });
-
-  it("requires Done status for the self participant case", () => {
-    expect(SOURCE).toMatch(
-      /isPrivileged \|\| \(isSelfParticipant && assessment\.status_code === "done"\)/,
-    );
+    expect(SOURCE).not.toMatch(/isSelfParticipant|isPrivileged|readsSectionList/);
   });
 
   it("gates the Results card render on canViewResults", () => {

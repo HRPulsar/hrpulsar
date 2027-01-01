@@ -9,7 +9,7 @@ import { ExternalLink } from "lucide-react";
 import { EmployeeName } from "@/components/employees/employee-name";
 import { useTranslations } from "next-intl";
 import { usePermissions } from "@/hooks/use-permissions";
-import type { GapHireNeed } from "@/lib/api/work";
+import type { CoverageStep, GapHireNeed } from "@/lib/api/work";
 import {
   Popover,
   PopoverContent,
@@ -133,6 +133,25 @@ export function VacancyLink({
     >
       <ExternalLink className="size-3.5" />
       {label}
+    </Link>
+  );
+}
+
+/** HRP-1363: the step's bot instruction in the library, with its versions and
+ * who may open it; nothing while there is none, it is closed to the reader or
+ * the whole section is. */
+export function BotSkillLink({ step, testId }: { step: CoverageStep; testId: string }) {
+  const t = useTranslations("coverage");
+  const { canViewSection } = usePermissions();
+  if (!step.bot_skill_id || !canViewSection("bot-skills")) return null;
+  return (
+    <Link
+      href={`/bot-skills/${step.bot_skill_id}`}
+      className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
+      data-testid={testId}
+    >
+      <ExternalLink className="size-3.5" />
+      {t("openInBotSkills")}
     </Link>
   );
 }

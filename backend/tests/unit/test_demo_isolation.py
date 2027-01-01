@@ -83,19 +83,6 @@ async def _ensure_admin_role(db: AsyncSession) -> Role:
     return role
 
 
-async def _ensure_assessment_type(db: AsyncSession, code: str) -> AssessmentType:
-    existing = (
-        await db.execute(select(AssessmentType).where(AssessmentType.code == code))
-    ).scalar_one_or_none()
-    if existing is not None:
-        return existing
-    t = AssessmentType(code=code, title=code.title())
-    db.add(t)
-    await db.commit()
-    await db.refresh(t)
-    return t
-
-
 class TenantWorld:
     """Container for one tenant's data, populated by ``_make_world``."""
 
@@ -295,11 +282,11 @@ async def _make_world(
 
 
 @pytest_asyncio.fixture
-async def worlds(db: AsyncSession, assessment_statuses):
+async def worlds(db: AsyncSession, assessment_statuses, assessment_types):
     """Build tenant A (paid) and tenant B (demo) side-by-side."""
     role = await _ensure_admin_role(db)
     status = assessment_statuses["done"]
-    a_type = await _ensure_assessment_type(db, "self")
+    a_type = assessment_types["self"]
     a = await _make_world(
         db, is_demo=False, role=role, status=status, a_type=a_type
     )
@@ -391,12 +378,14 @@ async def test_assessment_list_excludes_other_tenant(
     db: AsyncSession, worlds
 ):
     paid, demo = worlds
-    items, total = await assessment_service.list_assessments(db, paid.tenant.id)
+    items, total = await assessment_service.list_assessments(
+        db, paid.tenant.id, visible_employee_ids=None
+    )
     assert total == 1
     assert {row["id"] for row in items} == {paid.assessment.id}
 
     items_b, total_b = await assessment_service.list_assessments(
-        db, demo.tenant.id
+        db, demo.tenant.id, visible_employee_ids=None
     )
     assert total_b == 1
     assert {row["id"] for row in items_b} == {demo.assessment.id}
@@ -412,12 +401,14 @@ async def test_employee_list_excludes_other_tenant(
     db: AsyncSession, worlds
 ):
     paid, demo = worlds
-    items, total = await employee_service.list_employees(db, paid.tenant.id)
+    items, total = await employee_service.list_employees(
+        db, paid.tenant.id, visible_employee_ids=None
+    )
     assert total == 1
     assert {row["id"] for row in items} == {paid.employee.id}
 
     items_b, total_b = await employee_service.list_employees(
-        db, demo.tenant.id
+        db, demo.tenant.id, visible_employee_ids=None
     )
     assert total_b == 1
     assert {row["id"] for row in items_b} == {demo.employee.id}

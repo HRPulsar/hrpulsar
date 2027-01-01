@@ -8,11 +8,11 @@
 import { useLocale, useTranslations } from "next-intl";
 
 import { ActionDot, LANE_LOOK, LaneIcon } from "@/components/coverage/lane-look";
+import { useProcess } from "@/components/coverage/process-context";
 import {
   LANES,
   LANE_LABEL,
   type Lane,
-  type TodoContext,
   canDrag,
   laneOf,
   laneTotals,
@@ -21,29 +21,23 @@ import {
 } from "@/components/coverage/process-lanes";
 import { DragCard, LaneCell, LaneMoveContext } from "@/components/coverage/lane-move";
 import { META_TONE, SecondLine, useStepMeta, useStepSecondLine } from "@/components/coverage/step-meta";
-import type { Coverage, StepPatch, TodoKey } from "@/lib/api/work";
+import type { Coverage, TodoKey } from "@/lib/api/work";
 
 export function ProcessMap({
   coverage,
-  ctx,
   focus,
   selected,
   onSelect,
-  canEdit = false,
-  onOverride,
 }: {
   coverage: Coverage;
-  ctx: TodoContext;
   focus: TodoKey | null;
   selected: string | null;
   onSelect: (stepId: string) => void;
-  /** HRP-1287: an editor drags a card to another lane of its row. */
-  canEdit?: boolean;
-  /** The same PATCH as the panel's "Change the split by hand". */
-  onOverride?: (stepId: string, patch: StepPatch) => Promise<boolean>;
 }) {
   const t = useTranslations("coverage");
   const locale = useLocale();
+  // HRP-1287: an editor (`canEdit`) drags a card to another lane of its row.
+  const { canEdit, changes } = useProcess();
   const metaOf = useStepMeta();
   const secondOf = useStepSecondLine();
   const totals = laneTotals(coverage);
@@ -58,7 +52,7 @@ export function ProcessMap({
   };
 
   return (
-    <LaneMoveContext steps={coverage.steps} onOverride={onOverride ?? (async () => false)}>
+    <LaneMoveContext steps={coverage.steps}>
       {/* Wide enough for three lanes; narrower screens scroll inside the card. */}
       <div className="overflow-x-auto rounded-xl border bg-card" data-testid="coverage-map">
         <div className="min-w-[38rem]" data-testid="coverage-match-list">
@@ -94,13 +88,15 @@ export function ProcessMap({
               )}
               {group.rows.map((row) => {
                 const lane = laneOf(row);
-                const todos = stepTodos(row, ctx);
+                const todos = stepTodos(row);
                 const meta = metaOf(row, todos);
                 const second = secondOf(row, lane);
                 const dim = focus !== null && !todos.includes(focus);
                 const isSelected = row.step_id === selected;
                 const nobody = meta.tone === "nobody";
-                const drag = canDrag(row, canEdit);
+                // Not while its change is under way (HRP-1417): the card stands
+                // in the lane from before it, and a drop there is paid again.
+                const drag = canDrag(row, canEdit) && !changes.held.has(row.step_id);
                 // An editor learns why this one stays put.
                 const hint =
                   canEdit && !row.in_scope && row.verdict !== "unclassified" ? t("dragOnlyPeople") : undefined;

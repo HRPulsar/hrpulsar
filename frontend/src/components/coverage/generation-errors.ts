@@ -4,7 +4,8 @@
 const ERROR_KEYS: Record<string, string> = {
   credits_limit_reached: "genErrorCredits",
   credits_demo_quota_exhausted: "genErrorDemoQuota",
-  no_allowed_processor: "genErrorNoProcessor",
+  // Either of the next two, on rows from before HRP-1424.
+  no_allowed_processor: "genErrorNoUsableModel",
   ai_no_allowed_processor: "genErrorNoProcessor",
   ai_model_unavailable: "genErrorModelUnavailable",
   output_truncated: "genErrorTruncated",

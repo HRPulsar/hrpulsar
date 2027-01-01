@@ -12,45 +12,34 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeAgent, makeStep, realStep } from "./coverage-step-factory";
 import type { CoverageStep } from "@/lib/api/work";
 
 vi.mock("@/lib/api/work", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/work")>()),
   workApi: { registerAgent: vi.fn() },
 }));
-vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: null }) }));
+vi.mock("@/context/auth-context", () => ({ useAuth: () => ({ user: { roles: ["employee"], sections: { "bot-skills": "view" } } }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const { AgentGuide, agentGroups } = await import("@/components/coverage/agent-guide");
+const { InProcess } = await import("./coverage-process-harness");
 
 function step(position: number, pack: string | null, patch: Partial<CoverageStep> = {}): CoverageStep {
-  return {
+  return makeStep({
     step_id: `s-${position}`,
     position,
     title: `Step ${position}`,
-    state: "accepted",
     codes: [],
     required_codes: [],
-    in_scope: true,
     mode: "automatable",
-    quality: "strong",
-    verdict: "agent",
+    lane: "ai",
+    hours_lane: "ai",
+    ai_step: true,
     agent: pack
-      ? { pack_id: `pack-${pack}`, pack_code: pack, agent_id: null, agent_name: null }
+      ? makeAgent({ pack_id: `pack-${pack}`, pack_code: pack })
       : null,
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
-    hours_per_year: null,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
-    review_human_share: null,
-    ...patch,
-  };
+  }, patch);
 }
 
 describe("agentGroups", () => {
@@ -58,16 +47,30 @@ describe("agentGroups", () => {
     // HRP-858: the same figure as the summary's "frees up" - a reviewed
     // step hands over only what its checker does not keep.
     const groups = agentGroups([
-      step(1, "drafting", { hours_per_year: 100, mode: "review_required", review_human_share: 30 }),
+      step(1, "drafting", {
+        hours_per_year: 100,
+        mode: "review_required",
+        lane: "review",
+        hours_lane: "review",
+        ai_step: true,
+        review_human_share: 30,
+      }),
     ]);
     expect(groups[0].hours).toBe(70);
   });
 
   it("folds the steps by agent type, largest yearly hours first", () => {
     const groups = agentGroups([
-      step(3, "extraction", { hours_per_year: 50, mode: "review_required", skill_status: "ready" }),
+      step(3, "extraction", {
+        hours_per_year: 50,
+        mode: "review_required",
+        lane: "review",
+        hours_lane: "review",
+        ai_step: true,
+        skill_status: "ready",
+      }),
       step(1, "extraction", { hours_per_year: 100 }),
-      step(2, "drafting", { hours_per_year: 300, mode: "draft_then_review" }),
+      step(2, "drafting", { hours_per_year: 300, mode: "draft_then_review", lane: "review", hours_lane: "review", ai_step: true }),
       step(4, "coordinator"),
     ]);
 
@@ -90,22 +93,29 @@ describe("agentGroups", () => {
   });
 
   it("leaves out what no agent takes", () => {
-    expect(
-      agentGroups([
-        // A person the company named outranks the agent that could.
-        step(1, "extraction", { verdict: "human", hours_per_year: 500 }),
-        // Stays with people: outside the two agent buckets.
-        step(2, "extraction", { mode: "blocked_judgment", hours_per_year: 500 }),
-        step(3, null, { verdict: "gap" }),
-        step(4, null, { verdict: "out_of_scope", mode: null, in_scope: false }),
-      ]),
-    ).toEqual([]);
+    // Whether AI does a step is the backend's word (`ai_step`): rows it
+    // computed, each with hours - all four left out, though a role matches two.
+    const rows = [
+      // A person the company named outranks the agent that could.
+      realStep("ai/role/no-bot/no-code/assigned"),
+      // Stays with people: outside the two agent buckets.
+      realStep("people/role/no-bot/no-code/free"),
+      realStep("people/no-role/no-bot/no-code/free"),
+      realStep("out-of-scope/no-role/no-bot/no-code/free"),
+    ];
+    expect(rows.map((r) => [r.verdict, r.mode, !!r.agent?.pack_code])).toEqual([
+      ["human", "automatable", true],
+      ["agent", "blocked_judgment", true],
+      ["gap", "blocked_judgment", false],
+      ["out_of_scope", "blocked_physical", false],
+    ]);
+    expect(agentGroups(rows)).toEqual([]);
   });
 
   it("keeps the tenant's own pack apart from the built-in one of the same code", () => {
     // HRP-911: two agent types to set up, as the archive's README lists them.
     const own = step(2, "drafting", {
-      agent: { pack_id: "own-drafting", pack_code: "drafting", agent_id: null, agent_name: null },
+      agent: makeAgent({ pack_id: "own-drafting", pack_code: "drafting" }),
     });
     const groups = agentGroups([step(1, "drafting", { hours_per_year: 10 }), own]);
     expect(groups.map((g) => g.packId)).toEqual(["pack-drafting", "own-drafting"]);
@@ -132,15 +142,13 @@ async function render(steps: CoverageStep[], props: { canEdit?: boolean; archive
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <AgentGuide
-          steps={steps}
+        <InProcess
           canEdit={props.canEdit ?? true}
-          archived={props.archived}
+          archived={props.archived ?? false}
           canRegisterAgent={props.canRegisterAgent ?? true}
-          packLabel={(code) => `pack:${code}`}
-          onSkill={onSkill}
-          onChanged={() => {}}
-        />
+        >
+          <AgentGuide steps={steps} packLabel={(code) => `pack:${code}`} onSkill={onSkill} />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });
@@ -150,7 +158,7 @@ const byId = (id: string) => container.querySelector(`[data-testid="${id}"]`) as
 
 describe("AgentGuide", () => {
   it("is absent when no step is an agent's", async () => {
-    await render([step(1, null, { verdict: "gap" })]);
+    await render([step(1, null, { verdict: "gap", ai_step: false })]);
     expect(byId("coverage-guide")).toBeNull();
   });
 
@@ -207,9 +215,23 @@ describe("AgentGuide", () => {
     expect(onSkill).toHaveBeenCalledWith(target);
   });
 
+  it("links a step to its skill in the library, whatever the instruction's status (HRP-1363)", async () => {
+    await render([
+      step(1, "extraction", { skill_status: "ready", bot_skill_id: "sk-1" }),
+      // The role changed since: no ready file, the skill is still there.
+      step(2, "extraction", { bot_skill_id: "sk-2" }),
+      step(3, "extraction", { skill_status: "ready" }),
+    ]);
+
+    expect(byId("coverage-guide-link-bot-skill-s-1")!.getAttribute("href")).toBe("/bot-skills/sk-1");
+    expect(byId("coverage-guide-link-bot-skill-s-1")!.textContent).toBe(enMessages.coverage.openInBotSkills);
+    expect(byId("coverage-guide-link-bot-skill-s-2")!.getAttribute("href")).toBe("/bot-skills/sk-2");
+    expect(byId("coverage-guide-link-bot-skill-s-3")).toBeNull();
+  });
+
   it("offers the registration only where no bot is connected and the viewer may", async () => {
     const registered = step(2, "drafting", {
-      agent: { pack_id: "p-d", pack_code: "drafting", agent_id: "a-1", agent_name: "Claude Code", agent_manual: true },
+      agent: makeAgent({ pack_id: "p-d", pack_code: "drafting", agent_id: "a-1", agent_name: "Claude Code", agent_manual: true }),
     });
     await render([step(1, "extraction"), registered]);
 

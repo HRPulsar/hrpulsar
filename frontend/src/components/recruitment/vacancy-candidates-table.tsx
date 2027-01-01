@@ -814,6 +814,15 @@ function aiScoreLabel(row: CandidateVacancyEnrichedRow, locale: string): string 
     : formatAiScore(row, locale);
 }
 
+// HRP-1380: "9 years" in the reader's language. HRP-1381: 0 reads as an empty
+// field here - the candidate page keeps the 0 a recruiter typed.
+function experienceLabel(
+  years: number | null,
+  tm: ReturnType<typeof useTranslations<"talentMarket">>,
+): string {
+  return years ? tm("experienceYears", { count: years }) : "—";
+}
+
 interface RowProps {
   row: CandidateVacancyEnrichedRow;
   vacancyId: string;
@@ -832,8 +841,10 @@ interface RowProps {
 // width of its own box (a container query), so the sidebar opening at 1024 px
 // and a classic 15 px scrollbar on the page count. Literal class strings:
 // Tailwind only sees whole ones.
-// Measured minimums with a long surname, de the widest, scrollbar shown:
-// every column 1051 px (1099 with the 192 px stage floor from 1110), 947
+// Minimums with a long surname, de the widest, scrollbar shown. Those with
+// Exp. are the HRP-1331 measurement plus the 10 px that "21 Jahre", wrapped
+// after the number, measured over the former "20y" (HRP-1380):
+// every column 1061 px (1109 with the 192 px stage floor from 1110), 957
 // without Added, 906 without Exp. too, 789 without Last position too, and
 // 657 without Divergence too, with the 112 px stage floor - under the
 // 671 px box of a 768 px screen with a scrollbar.
@@ -855,6 +866,7 @@ function Row({
   onDelete,
 }: RowProps) {
   const t = useTranslations("recruitment");
+  const tm = useTranslations("talentMarket");
   const locale = useLocale();
   const divergent = row.score_divergence;
   const cardHref = `/recruitment/candidates/${row.candidate_id}?vacancyId=${vacancyId}`;
@@ -911,9 +923,7 @@ function Row({
           HIDE_EXP,
         )}
       >
-        {row.years_of_experience !== null
-          ? `${row.years_of_experience}y`
-          : "—"}
+        {experienceLabel(row.years_of_experience, tm)}
       </td>
       <td className="px-2 py-2 align-top">
         <StageSelect
@@ -1063,6 +1073,7 @@ function MobileCard({
   onDelete,
 }: MobileCardProps) {
   const t = useTranslations("recruitment");
+  const tm = useTranslations("talentMarket");
   const locale = useLocale();
   const stageTone = stageToneFor(row.stage);
   return (
@@ -1125,9 +1136,7 @@ function MobileCard({
             {t("candidatesTableMobileExp")}
           </p>
           <p className="text-foreground tabular-nums">
-            {row.years_of_experience !== null
-              ? `${row.years_of_experience}y`
-              : "—"}
+            {experienceLabel(row.years_of_experience, tm)}
           </p>
         </div>
         <div>

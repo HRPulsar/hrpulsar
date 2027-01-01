@@ -1,0 +1,3357 @@
+{
+  "compute": {
+    "agent_required": true,
+    "bots": [
+      {
+        "agent_id": "agent:Planner",
+        "name": "Planner",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Reader",
+        "name": "Reader",
+        "pack_code": "extraction",
+        "pack_id": "pack:extraction"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:10",
+      "step:11",
+      "step:12",
+      "step:13"
+    ],
+    "container_id": "container:synthetic",
+    "hourly_rate": 40.0,
+    "hourly_rate_currency": "EUR",
+    "hours": {
+      "automated": 300.0,
+      "fact_30d": null,
+      "freed": 511.0,
+      "moves": 444.0,
+      "stays": 304.0,
+      "to_review": 110.0,
+      "to_review_after": 43.0,
+      "total": 858.0,
+      "unestimated": 1
+    },
+    "mapping_pending": false,
+    "money": {
+      "freed": 21440.0,
+      "moves": 17760.0,
+      "stays": 12160.0,
+      "to_review": 6400.0,
+      "to_review_after": 2720.0,
+      "total": 36320.0,
+      "unpriced": 0
+    },
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 0,
+      "draft": 2,
+      "no": 3,
+      "strong": 6
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 51.74825174825175,
+      "stays": 35.43123543123543,
+      "to_review": 12.820512820512821
+    },
+    "status": "draft",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "other",
+          "agent_id": "agent:Reader",
+          "agent_manual": true,
+          "agent_name": "Reader",
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 200.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:1",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Extract the order data",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": {
+          "employee_id": "employee:Jane Checker",
+          "name": "Jane Checker",
+          "position": null,
+          "status": "active"
+        },
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P5"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 2,
+        "quality": "draft",
+        "required_codes": [
+          "P1",
+          "P5"
+        ],
+        "review_human_share": 30,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:2",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Draft the reply",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [
+          "agent:Reader"
+        ],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 50.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 3,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:3",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Sign the contract",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [
+          {
+            "employee_id": "employee:Jane Assigned",
+            "label": "assigned",
+            "missing_codes": [
+              "P1"
+            ],
+            "name": "Jane Assigned",
+            "position": null,
+            "status": "active"
+          },
+          {
+            "employee_id": "employee:Jane Matched",
+            "label": "assigned",
+            "missing_codes": [
+              "P1"
+            ],
+            "name": "Jane Matched",
+            "position": null,
+            "status": "active"
+          }
+        ],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Assigned",
+          "label": "assigned",
+          "missing_codes": [
+            "P1"
+          ],
+          "name": "Jane Assigned",
+          "position": null,
+          "status": "active"
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 4,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:4",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Check the goods on site",
+        "todo": null,
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": null,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 5,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:5",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Hand over the keys",
+        "todo": "unassigned",
+        "verdict": "out_of_scope"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": null,
+        "hours_per_year": 10.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": null,
+        "mode": null,
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 6,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:6",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Something typed in",
+        "todo": null,
+        "verdict": "unclassified"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Matched",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Matched / untitled",
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:Risk judgement",
+                "passing_score": 75,
+                "percent": 90,
+                "state": "assessed",
+                "title": "Risk judgement"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 1,
+            "load_matched": 1,
+            "missing_codes": [],
+            "name": "Jane Matched",
+            "position": null,
+            "score": 90
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Matched",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Jane Matched / untitled",
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:Risk judgement",
+              "passing_score": 75,
+              "percent": 90,
+              "state": "assessed",
+              "title": "Risk judgement"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 1,
+          "load_matched": 1,
+          "missing_codes": [],
+          "name": "Jane Matched",
+          "position": null,
+          "score": 90
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 7,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:7",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Decide the priority",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P8"
+        ],
+        "description": null,
+        "developable": [
+          {
+            "employee_id": "employee:Jane Growing",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Growing / untitled",
+                "codes": [
+                  "P8"
+                ],
+                "competence_id": "competence:Conflict settling",
+                "passing_score": 75,
+                "percent": 60,
+                "state": "below",
+                "title": "Conflict settling"
+              }
+            ],
+            "label": "developable",
+            "missing_codes": [
+              "P8"
+            ],
+            "name": "Jane Growing",
+            "position": null,
+            "score": 60
+          }
+        ],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": {
+          "id": "hire_need:Settle the dispute",
+          "label": "hire",
+          "talent_card_id": null,
+          "vacancy_id": "vacancy:Settle the dispute"
+        },
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 8,
+        "quality": "no",
+        "required_codes": [
+          "P8"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:8",
+        "subject_area": "finance",
+        "tentative": true,
+        "title": "Settle the dispute",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Crowd01",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd01 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 80,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd01",
+            "position": null,
+            "score": 80
+          },
+          {
+            "employee_id": "employee:Jane Crowd02",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd02 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 81,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd02",
+            "position": null,
+            "score": 81
+          },
+          {
+            "employee_id": "employee:Jane Crowd03",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd03 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 82,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd03",
+            "position": null,
+            "score": 82
+          },
+          {
+            "employee_id": "employee:Jane Crowd04",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd04 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd04",
+            "position": null,
+            "score": 83
+          },
+          {
+            "employee_id": "employee:Jane Crowd05",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd05 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 84,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd05",
+            "position": null,
+            "score": 84
+          },
+          {
+            "employee_id": "employee:Jane Crowd06",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd06 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 85,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd06",
+            "position": null,
+            "score": 85
+          },
+          {
+            "employee_id": "employee:Jane Crowd07",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd07 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 86,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd07",
+            "position": null,
+            "score": 86
+          },
+          {
+            "employee_id": "employee:Jane Crowd08",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd08 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 87,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd08",
+            "position": null,
+            "score": 87
+          },
+          {
+            "employee_id": "employee:Jane Crowd09",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd09 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 88,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd09",
+            "position": null,
+            "score": 88
+          },
+          {
+            "employee_id": "employee:Jane Crowd10",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd10 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 89,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd10",
+            "position": null,
+            "score": 89
+          },
+          {
+            "employee_id": "employee:Jane Crowd11",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd11 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 90,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd11",
+            "position": null,
+            "score": 90
+          }
+        ],
+        "candidates_count": 11,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P7"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 9,
+        "quality": "no",
+        "required_codes": [
+          "P7"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:9",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Talk the customer round",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": true,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P13"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "hire",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 100.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": true,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 10,
+        "quality": "draft",
+        "required_codes": [
+          "P13"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:10",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Route the order",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 11,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:11",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Plan the delivery",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": true,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Matched",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Matched / untitled",
+                "codes": [
+                  "P11"
+                ],
+                "competence_id": "competence:Risk judgement",
+                "passing_score": 75,
+                "percent": 90,
+                "state": "assessed",
+                "title": "Risk judgement"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 1,
+            "load_matched": 1,
+            "missing_codes": [],
+            "name": "Jane Matched",
+            "position": null,
+            "score": 90
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": true,
+        "code_name": "Cron",
+        "codes": [
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 100.0,
+        "human": {
+          "employee_id": "employee:Jane Matched",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Jane Matched / untitled",
+              "codes": [
+                "P11"
+              ],
+              "competence_id": "competence:Risk judgement",
+              "passing_score": 75,
+              "percent": 90,
+              "state": "assessed",
+              "title": "Risk judgement"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 1,
+          "load_matched": 1,
+          "missing_codes": [],
+          "name": "Jane Matched",
+          "position": null,
+          "score": 90
+        },
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 12,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:12",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Send the reminders",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": true,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 13,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:13",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Rewrite the terms",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      }
+    ],
+    "title": "Order to cash"
+  },
+  "money_without_company_rate": {
+    "freed": 2000.0,
+    "moves": 0.0,
+    "stays": 0.0,
+    "to_review": 4000.0,
+    "to_review_after": 2000.0,
+    "total": 4000.0,
+    "unpriced": 10
+  },
+  "redacted_scoped": {
+    "agent_required": true,
+    "bots": [
+      {
+        "agent_id": "agent:Planner",
+        "name": "Planner",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Reader",
+        "name": "Reader",
+        "pack_code": "extraction",
+        "pack_id": "pack:extraction"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:10",
+      "step:11",
+      "step:12",
+      "step:13"
+    ],
+    "container_id": "container:synthetic",
+    "hourly_rate": 40.0,
+    "hourly_rate_currency": "EUR",
+    "hours": {
+      "automated": 300.0,
+      "fact_30d": null,
+      "freed": 511.0,
+      "moves": 444.0,
+      "stays": 304.0,
+      "to_review": 110.0,
+      "to_review_after": 43.0,
+      "total": 858.0,
+      "unestimated": 1
+    },
+    "mapping_pending": false,
+    "money": {
+      "freed": 21440.0,
+      "moves": 17760.0,
+      "stays": 12160.0,
+      "to_review": 6400.0,
+      "to_review_after": 2720.0,
+      "total": 36320.0,
+      "unpriced": 0
+    },
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 0,
+      "draft": 2,
+      "no": 3,
+      "strong": 6
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 51.74825174825175,
+      "stays": 35.43123543123543,
+      "to_review": 12.820512820512821
+    },
+    "status": "draft",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "other",
+          "agent_id": "agent:Reader",
+          "agent_manual": true,
+          "agent_name": "Reader",
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 200.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:1",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Extract the order data",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": {
+          "employee_id": "employee:Jane Checker",
+          "name": "Jane Checker",
+          "position": null,
+          "status": "active"
+        },
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P5"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 2,
+        "quality": "draft",
+        "required_codes": [
+          "P1",
+          "P5"
+        ],
+        "review_human_share": 30,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:2",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Draft the reply",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [
+          "agent:Reader"
+        ],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 50.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 3,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:3",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Sign the contract",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [
+          {
+            "employee_id": "employee:Jane Assigned",
+            "label": "assigned",
+            "missing_codes": [
+              "P1"
+            ],
+            "name": "Jane Assigned",
+            "position": null,
+            "status": "active"
+          },
+          {
+            "employee_id": "employee:Jane Matched",
+            "label": "assigned",
+            "missing_codes": [],
+            "name": "Jane Matched",
+            "position": null,
+            "status": "active"
+          }
+        ],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Assigned",
+          "label": "assigned",
+          "missing_codes": [
+            "P1"
+          ],
+          "name": "Jane Assigned",
+          "position": null,
+          "status": "active"
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 4,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:4",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Check the goods on site",
+        "todo": null,
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": null,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 5,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:5",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Hand over the keys",
+        "todo": "unassigned",
+        "verdict": "out_of_scope"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": null,
+        "hours_per_year": 10.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": null,
+        "mode": null,
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 6,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:6",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Something typed in",
+        "todo": null,
+        "verdict": "unclassified"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 7,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:7",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Decide the priority",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P8"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": {
+          "id": "hire_need:Settle the dispute",
+          "label": "hire",
+          "talent_card_id": null,
+          "vacancy_id": "vacancy:Settle the dispute"
+        },
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 8,
+        "quality": "no",
+        "required_codes": [
+          "P8"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:8",
+        "subject_area": "finance",
+        "tentative": true,
+        "title": "Settle the dispute",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Crowd03",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd03 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 82,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd03",
+            "position": null,
+            "score": 82
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P7"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Crowd03",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Jane Crowd03 / untitled",
+              "codes": [
+                "P7"
+              ],
+              "competence_id": "competence:Customer talks",
+              "passing_score": 75,
+              "percent": 82,
+              "state": "assessed",
+              "title": "Customer talks"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 0,
+          "load_matched": 0,
+          "missing_codes": [],
+          "name": "Jane Crowd03",
+          "position": null,
+          "score": 82
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 9,
+        "quality": "no",
+        "required_codes": [
+          "P7"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:9",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Talk the customer round",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": true,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P13"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "hire",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 100.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": true,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 10,
+        "quality": "draft",
+        "required_codes": [
+          "P13"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:10",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Route the order",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 11,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:11",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Plan the delivery",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": true,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": true,
+        "code_name": "Cron",
+        "codes": [
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 100.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 12,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:12",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Send the reminders",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": true,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 13,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:13",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Rewrite the terms",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      }
+    ],
+    "title": "Order to cash"
+  },
+  "redacted_unrestricted": {
+    "agent_required": true,
+    "bots": [
+      {
+        "agent_id": "agent:Planner",
+        "name": "Planner",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Reader",
+        "name": "Reader",
+        "pack_code": "extraction",
+        "pack_id": "pack:extraction"
+      }
+    ],
+    "candidate_step_ids": [
+      "step:1",
+      "step:2",
+      "step:3",
+      "step:10",
+      "step:11",
+      "step:12",
+      "step:13"
+    ],
+    "container_id": "container:synthetic",
+    "hourly_rate": 40.0,
+    "hourly_rate_currency": "EUR",
+    "hours": {
+      "automated": 300.0,
+      "fact_30d": null,
+      "freed": 511.0,
+      "moves": 444.0,
+      "stays": 304.0,
+      "to_review": 110.0,
+      "to_review_after": 43.0,
+      "total": 858.0,
+      "unestimated": 1
+    },
+    "mapping_pending": false,
+    "money": {
+      "freed": 21440.0,
+      "moves": 17760.0,
+      "stays": 12160.0,
+      "to_review": 6400.0,
+      "to_review_after": 2720.0,
+      "total": 36320.0,
+      "unpriced": 0
+    },
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 0,
+      "draft": 2,
+      "no": 3,
+      "strong": 6
+    },
+    "review_human_share_default": 50,
+    "shares": {
+      "moves": 51.74825174825175,
+      "stays": 35.43123543123543,
+      "to_review": 12.820512820512821
+    },
+    "status": "draft",
+    "steps": [
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": "other",
+          "agent_id": "agent:Reader",
+          "agent_manual": true,
+          "agent_name": "Reader",
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 200.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 1,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:1",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Extract the order data",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": {
+          "employee_id": "employee:Jane Checker",
+          "name": "Jane Checker",
+          "position": null,
+          "status": "active"
+        },
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P5"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "draft_then_review",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 2,
+        "quality": "draft",
+        "required_codes": [
+          "P1",
+          "P5"
+        ],
+        "review_human_share": 30,
+        "runs": null,
+        "skill_status": "ready",
+        "state": "tenant_edited",
+        "step_id": "step:2",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Draft the reply",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "extraction",
+          "pack_id": "pack:extraction",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [
+          "agent:Reader"
+        ],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "review",
+        "hours_per_year": 50.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "review",
+        "mode": "review_required",
+        "mode_manual": false,
+        "needs_accountable": true,
+        "needs_instruction": true,
+        "open_items": [
+          "checkers",
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 3,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": 50,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:3",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Sign the contract",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [
+          {
+            "employee_id": "employee:Jane Assigned",
+            "label": "assigned",
+            "missing_codes": [
+              "P1"
+            ],
+            "name": "Jane Assigned",
+            "position": null,
+            "status": "active"
+          },
+          {
+            "employee_id": "employee:Jane Matched",
+            "label": "assigned",
+            "missing_codes": [
+              "P1"
+            ],
+            "name": "Jane Matched",
+            "position": null,
+            "status": "active"
+          }
+        ],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Assigned",
+          "label": "assigned",
+          "missing_codes": [
+            "P1"
+          ],
+          "name": "Jane Assigned",
+          "position": null,
+          "status": "active"
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 4,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:4",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Check the goods on site",
+        "todo": null,
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "B1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": null,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": "people",
+        "mode": "blocked_physical",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 5,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:5",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Hand over the keys",
+        "todo": "unassigned",
+        "verdict": "out_of_scope"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": null,
+        "hours_per_year": 10.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": false,
+        "lane": null,
+        "mode": null,
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 6,
+        "quality": null,
+        "required_codes": [],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:6",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Something typed in",
+        "todo": null,
+        "verdict": "unclassified"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Matched",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Matched / untitled",
+                "codes": [
+                  "P6"
+                ],
+                "competence_id": "competence:Risk judgement",
+                "passing_score": 75,
+                "percent": 90,
+                "state": "assessed",
+                "title": "Risk judgement"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 1,
+            "load_matched": 1,
+            "missing_codes": [],
+            "name": "Jane Matched",
+            "position": null,
+            "score": 90
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P6"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": {
+          "employee_id": "employee:Jane Matched",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Jane Matched / untitled",
+              "codes": [
+                "P6"
+              ],
+              "competence_id": "competence:Risk judgement",
+              "passing_score": 75,
+              "percent": 90,
+              "state": "assessed",
+              "title": "Risk judgement"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 1,
+          "load_matched": 1,
+          "missing_codes": [],
+          "name": "Jane Matched",
+          "position": null,
+          "score": 90
+        },
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 7,
+        "quality": "no",
+        "required_codes": [
+          "P6"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:7",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Decide the priority",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P8"
+        ],
+        "description": null,
+        "developable": [
+          {
+            "employee_id": "employee:Jane Growing",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Growing / untitled",
+                "codes": [
+                  "P8"
+                ],
+                "competence_id": "competence:Conflict settling",
+                "passing_score": 75,
+                "percent": 60,
+                "state": "below",
+                "title": "Conflict settling"
+              }
+            ],
+            "label": "developable",
+            "missing_codes": [
+              "P8"
+            ],
+            "name": "Jane Growing",
+            "position": null,
+            "score": 60
+          }
+        ],
+        "developable_count": 1,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "agency",
+        "hire_need": {
+          "id": "hire_need:Settle the dispute",
+          "label": "hire",
+          "talent_card_id": null,
+          "vacancy_id": "vacancy:Settle the dispute"
+        },
+        "hours_lane": "people",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 8,
+        "quality": "no",
+        "required_codes": [
+          "P8"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:8",
+        "subject_area": "finance",
+        "tentative": true,
+        "title": "Settle the dispute",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Crowd01",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd01 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 80,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd01",
+            "position": null,
+            "score": 80
+          },
+          {
+            "employee_id": "employee:Jane Crowd02",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd02 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 81,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd02",
+            "position": null,
+            "score": 81
+          },
+          {
+            "employee_id": "employee:Jane Crowd03",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd03 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 82,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd03",
+            "position": null,
+            "score": 82
+          },
+          {
+            "employee_id": "employee:Jane Crowd04",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd04 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 83,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd04",
+            "position": null,
+            "score": 83
+          },
+          {
+            "employee_id": "employee:Jane Crowd05",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd05 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 84,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd05",
+            "position": null,
+            "score": 84
+          },
+          {
+            "employee_id": "employee:Jane Crowd06",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd06 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 85,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd06",
+            "position": null,
+            "score": 85
+          },
+          {
+            "employee_id": "employee:Jane Crowd07",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd07 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 86,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd07",
+            "position": null,
+            "score": 86
+          },
+          {
+            "employee_id": "employee:Jane Crowd08",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd08 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 87,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd08",
+            "position": null,
+            "score": 87
+          },
+          {
+            "employee_id": "employee:Jane Crowd09",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd09 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 88,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd09",
+            "position": null,
+            "score": 88
+          },
+          {
+            "employee_id": "employee:Jane Crowd10",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Crowd10 / untitled",
+                "codes": [
+                  "P7"
+                ],
+                "competence_id": "competence:Customer talks",
+                "passing_score": 75,
+                "percent": 89,
+                "state": "assessed",
+                "title": "Customer talks"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 0,
+            "load_matched": 0,
+            "missing_codes": [],
+            "name": "Jane Crowd10",
+            "position": null,
+            "score": 89
+          }
+        ],
+        "candidates_count": 11,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P7"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 60.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "people",
+        "mode": "blocked_judgment",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "people"
+        ],
+        "phase": null,
+        "position": 9,
+        "quality": "no",
+        "required_codes": [
+          "P7"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:9",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Talk the customer round",
+        "todo": "unassigned",
+        "verdict": "human"
+      },
+      {
+        "accountable": null,
+        "agent": null,
+        "ai_step": false,
+        "awaits_role": true,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P13"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": "hire",
+        "hire_need": null,
+        "hours_lane": "people",
+        "hours_per_year": 100.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": true,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [
+          "bots"
+        ],
+        "phase": null,
+        "position": 10,
+        "quality": "draft",
+        "required_codes": [
+          "P13"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:10",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Route the order",
+        "todo": "no_owner",
+        "verdict": "gap"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1",
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 120.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 11,
+        "quality": "strong",
+        "required_codes": [
+          "P1",
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:11",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Plan the delivery",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "coordinator",
+          "pack_id": "pack:coordinator",
+          "pack_manual": false,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": true,
+        "candidates": [
+          {
+            "employee_id": "employee:Jane Matched",
+            "grounds": [
+              {
+                "assessment_id": "assessment:Jane Matched / untitled",
+                "codes": [
+                  "P11"
+                ],
+                "competence_id": "competence:Risk judgement",
+                "passing_score": 75,
+                "percent": 90,
+                "state": "assessed",
+                "title": "Risk judgement"
+              }
+            ],
+            "label": "assessed",
+            "load_assigned": 1,
+            "load_matched": 1,
+            "missing_codes": [],
+            "name": "Jane Matched",
+            "position": null,
+            "score": 90
+          }
+        ],
+        "candidates_count": 1,
+        "code_does": true,
+        "code_name": "Cron",
+        "codes": [
+          "P11"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 100.0,
+        "human": {
+          "employee_id": "employee:Jane Matched",
+          "grounds": [
+            {
+              "assessment_id": "assessment:Jane Matched / untitled",
+              "codes": [
+                "P11"
+              ],
+              "competence_id": "competence:Risk judgement",
+              "passing_score": 75,
+              "percent": 90,
+              "state": "assessed",
+              "title": "Risk judgement"
+            }
+          ],
+          "label": "assessed",
+          "load_assigned": 1,
+          "load_matched": 1,
+          "missing_codes": [],
+          "name": "Jane Matched",
+          "position": null,
+          "score": 90
+        },
+        "human_backup": true,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": false,
+        "open_items": [],
+        "phase": null,
+        "position": 12,
+        "quality": "strong",
+        "required_codes": [
+          "P11"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:12",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Send the reminders",
+        "todo": null,
+        "verdict": "agent"
+      },
+      {
+        "accountable": null,
+        "agent": {
+          "agent_category": null,
+          "agent_id": null,
+          "agent_manual": false,
+          "agent_name": null,
+          "pack_code": "drafting",
+          "pack_id": "pack:drafting",
+          "pack_manual": true,
+          "reporting": false
+        },
+        "ai_step": true,
+        "awaits_role": false,
+        "bot_skill_id": null,
+        "by_code": false,
+        "candidates": [],
+        "candidates_count": 0,
+        "code_does": false,
+        "code_name": null,
+        "codes": [
+          "P1"
+        ],
+        "description": null,
+        "developable": [],
+        "developable_count": 0,
+        "executors": [],
+        "fitting_bot_ids": [],
+        "gap_label": null,
+        "hire_need": null,
+        "hours_lane": "ai",
+        "hours_per_year": 24.0,
+        "human": null,
+        "human_backup": false,
+        "in_scope": true,
+        "lane": "ai",
+        "mode": "automatable",
+        "mode_manual": false,
+        "needs_accountable": false,
+        "needs_instruction": true,
+        "open_items": [
+          "bots",
+          "instructions"
+        ],
+        "phase": null,
+        "position": 13,
+        "quality": "strong",
+        "required_codes": [
+          "P1"
+        ],
+        "review_human_share": null,
+        "runs": null,
+        "skill_status": "none",
+        "state": "tenant_edited",
+        "step_id": "step:13",
+        "subject_area": null,
+        "tentative": true,
+        "title": "Rewrite the terms",
+        "todo": "not_automated_yet",
+        "verdict": "agent"
+      }
+    ],
+    "title": "Order to cash"
+  },
+  "summary": {
+    "automated_share": 34.97,
+    "hours": {
+      "automated": 300.0,
+      "freed": 511.0,
+      "moves": 444.0,
+      "stays": 304.0,
+      "to_review": 110.0,
+      "to_review_after": 43.0,
+      "total": 858.0,
+      "unestimated": 1
+    },
+    "open": {
+      "bots": 4,
+      "checkers": 1,
+      "instructions": 3,
+      "people": 4
+    },
+    "shares": {
+      "moves": 51.75,
+      "stays": 35.43,
+      "to_review": 12.82
+    },
+    "steps": 13
+  }
+}

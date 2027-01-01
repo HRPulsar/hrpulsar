@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.core.access_scope import get_visible_employee_ids
 from app.core.errors import AppError
+from app.core.upload_validation import ALLOWED_UPLOAD_MIMES
 from app.modules.auth.models import User
 from app.modules.company.models import Division
 from app.modules.position.models import Position
@@ -815,57 +816,11 @@ async def set_vacancy_competences(
 # ---------------------------------------------------------------------------
 
 
-# Sourced from config (review P2-34) so ceilings are deployment-tunable;
-# kept as module constants for the service, ee/billing, and test references.
-MAX_ATTACHMENT_BYTES = settings.recruitment_max_attachment_mb * 1024 * 1024
+# The storage service's own limits (HRP-1425): a file it does not take is
+# refused, not listed without its bytes.
+MAX_ATTACHMENT_BYTES = settings.max_upload_mb * 1024 * 1024
 
 MAX_ATTACHMENTS_PER_VACANCY = 10
-
-ALLOWED_ATTACHMENT_MIMES = {
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel.sheet.macroEnabled.12",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "text/tab-separated-values",
-    "application/json",
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "application/zip",
-    "application/epub+zip",
-    "text/html",
-    "text/xml",
-    "application/xml",
-    "text/x-python",
-    "application/x-python-code",
-    "text/javascript",
-    "application/javascript",
-    "text/x-typescript",
-    "application/typescript",
-    "text/x-go",
-    "text/x-java-source",
-    "text/x-rust",
-    "text/x-c",
-    "text/x-csrc",
-    "text/x-c++",
-    "text/x-c++src",
-    "text/x-csharp",
-    "text/x-ruby",
-    "text/x-shellscript",
-    "application/x-sh",
-    "application/x-yaml",
-    "text/yaml",
-    "text/x-yaml",
-    "application/toml",
-}
 
 
 async def list_vacancy_attachments(
@@ -916,7 +871,7 @@ async def upload_vacancy_attachment(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             max_mb=MAX_ATTACHMENT_BYTES // (1024 * 1024),
         )
-    if file.content_type and file.content_type not in ALLOWED_ATTACHMENT_MIMES:
+    if file.content_type and file.content_type not in ALLOWED_UPLOAD_MIMES:
         raise AppError(
             "vacancy_attachment_unsupported_type",
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -947,39 +902,35 @@ async def upload_vacancy_attachment(
             max_mb=MAX_ATTACHMENT_BYTES // (1024 * 1024),
         )
 
-    file_id: uuid.UUID | None = None
-    try:
-        from io import BytesIO
+    from io import BytesIO
 
-        from starlette.datastructures import Headers
+    from starlette.datastructures import Headers
 
-        from app.modules.storage.service import upload as storage_upload
+    from app.modules.storage.service import upload as storage_upload
 
-        wrapped = UploadFile(
-            file=BytesIO(contents),
-            filename=file.filename or "attachment",
-            headers=Headers(
-                {"content-type": file.content_type or "application/octet-stream"}
-            ),
-        )
-        file_row = await storage_upload(
-            db,
-            tenant_id,
-            user_id,
-            wrapped,
-            entity_type="vacancy_attachment",
-            entity_id=vacancy_id,
-        )
-        file_id = file_row["id"]
-    except Exception:  # noqa: BLE001
-        # Storage backend not configured in dev/tests — keep metadata only
-        # so the API still records the attachment.
-        file_id = None
+    wrapped = UploadFile(
+        file=BytesIO(contents),
+        filename=file.filename or "attachment",
+        headers=Headers(
+            {"content-type": file.content_type or "application/octet-stream"}
+        ),
+    )
+    # Its refusal is this upload's refusal (HRP-1425): no row, no charge.
+    # Storage left unconfigured (dev, tests) is not one - it keeps the file's
+    # metadata only.
+    file_row = await storage_upload(
+        db,
+        tenant_id,
+        user_id,
+        wrapped,
+        entity_type="vacancy_attachment",
+        entity_id=vacancy_id,
+    )
 
     row = VacancyAttachment(
         tenant_id=tenant_id,
         vacancy_id=vacancy_id,
-        file_id=file_id,
+        file_id=file_row["id"],
         filename=file.filename or "attachment",
         mime_type=file.content_type or "application/octet-stream",
         size_bytes=size,
@@ -1408,8 +1359,9 @@ async def archive_vacancy(
     vacancy.archived_by = user_id
     vacancy.version = vacancy.version + 1
 
-    # Deactivate any pending evaluator invites tied to this vacancy so
-    # external reviewers stop receiving canvas access.
+    # Take the pending evaluator invites out of the active ones. A link does
+    # not look at this status: what refuses it the form and the resume is
+    # ``archived_at`` (``_live_candidate_vacancy``).
     invites = (
         (
             await db.execute(

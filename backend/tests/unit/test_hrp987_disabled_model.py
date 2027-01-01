@@ -183,3 +183,55 @@ async def test_the_interview_analysis_fails_before_the_paid_stage(
     assert len(stages_at_refusal) == 1  # not retried
     assert stages_at_refusal[0] != "competences"
     assert [r.status for r in await _runs_for(db, interview)] == ["failed"]
+
+
+async def test_the_interview_analysis_calls_the_checked_model_with_its_credentials(
+    db, dispatched, monkeypatch
+):
+    """HRP-1401: the sync rule answers ``(credentials, model)``. The first
+    paid call gets the credentials as resolved and the model as the catalog
+    returned it - not the one the credentials carried, and not the two
+    swapped."""
+    import asyncio
+
+    from app.modules.ai import providers
+    from app.modules.recruitment import interview_service
+    from app.modules.recruitment.tasks import analyze_interview_task
+
+    interview, tenant, _ = await _setup(db)
+    await interview_service.enqueue_analyze(db, tenant.id, interview.id)
+    target = providers.GenerationTarget(provider="openai", model="byok-model")
+    asked: list[tuple] = []
+
+    def _credentials(sync_db, tenant_id, model):
+        asked.append(("credentials", tenant_id, model))
+        return target
+
+    def _catalog(sync_db, model):
+        asked.append(("catalog", model))
+        return "model-after-the-catalog"
+
+    async def _call(*args, **kwargs):
+        asked.append(("call", kwargs["model"], kwargs["credentials"]))
+        # The answer is not this test's business: the run ends here.
+        raise RuntimeError("the first paid call was reached")
+
+    monkeypatch.setattr(providers, "resolve_generation_target_sync", _credentials)
+    monkeypatch.setattr(model_catalog_service, "resolve_dispatch_model_sync", _catalog)
+    monkeypatch.setattr(llm_client, "generate_json", _call)
+    test_db_url = settings.database_url.rsplit("/", 1)[0] + "/hrpulsar_test"
+    monkeypatch.setattr(settings, "database_url", test_db_url)
+
+    outcome = await asyncio.to_thread(
+        analyze_interview_task.apply, args=(str(interview.id), str(tenant.id))
+    )
+
+    assert outcome.failed()
+    attempt = [
+        ("credentials", tenant.id, None),
+        ("catalog", "byok-model"),
+        ("call", "model-after-the-catalog", target),
+    ]
+    # A failed call is retried, and every attempt resolves the same way.
+    assert asked[:3] == attempt
+    assert asked == attempt * (len(asked) // 3)

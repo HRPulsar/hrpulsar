@@ -78,6 +78,28 @@ class TestMetrics:
         body = client.get("/metrics").text
         assert 'path="/health"' in body
 
+    def test_a_token_route_is_labelled_by_its_template(self):
+        """HRP-1431: two tokens share one series, and neither is in it."""
+        from app.main import app
+
+        client = TestClient(app, raise_server_exceptions=False)
+        base = "/api/v1/public/assessments"
+        # 405 on the path of PATCH: the route matches, its handler never runs
+        for token in ("metric-tok-1", "metric-tok-2", "metric%20tok-3"):
+            assert client.get(f"{base}/{token}/notes").status_code == 405
+        body = client.get("/metrics").text
+        assert "tok-1" not in body and "tok-2" not in body and "tok-3" not in body
+        series = [
+            line
+            for line in body.splitlines()
+            if line.startswith("hrpulsar_http_requests_total{")
+            and 'method="GET"' in line
+            and base in line
+            and "/notes" in line
+        ]
+        assert len(series) == 1
+        assert f'path="{base}/{{token}}/notes"' in series[0]
+
     def test_prometheus_counter_exists(self):
         from app.core.metrics import REQUEST_COUNT, REQUEST_LATENCY
 
@@ -278,6 +300,54 @@ class TestSentryPiiFilter:
         event = {"message": "test error"}
         result = _strip_pii(event, {})
         assert result == event
+
+    def test_an_address_with_a_token_is_masked(self):
+        from app.core.sentry import _strip_pii
+
+        event = {
+            "transaction": "/api/recruitment/consent/tok-1/sign",
+            "request": {
+                "url": "https://x.test/api/recruitment/consent/tok-1/sign",
+                "query_string": "lang=de",
+            },
+        }
+        assert _strip_pii(event, {}) == {
+            "transaction": "/api/recruitment/consent/{token}/sign",
+            "request": {
+                "url": "https://x.test/api/recruitment/consent/{token}/sign",
+                "query_string": "lang=de",
+            },
+        }
+
+    def test_the_session_token_of_a_websocket_is_masked(self):
+        from app.core.sentry import _strip_pii
+
+        event = {"request": {"url": "ws://x/api/ws", "query_string": "token=abc"}}
+        assert _strip_pii(event, {}) == {
+            "request": {"url": "ws://x/api/ws", "query_string": "token={token}"}
+        }
+
+    @pytest.mark.parametrize("name", ["referer", "Referer"])
+    def test_the_referer_is_dropped(self, name):
+        from app.core.sentry import _strip_pii
+
+        headers = {name: "https://x/recruitment/consent/tok", "accept": "*/*"}
+        event = {"request": {"headers": headers, "query_string": None}}
+        assert _strip_pii(event, {}) == {
+            "request": {"headers": {"accept": "*/*"}, "query_string": None}
+        }
+
+    def test_traces_go_through_the_same_filter(self):
+        from app.core.sentry import _strip_pii, init_sentry
+
+        with (
+            patch("app.core.sentry.settings") as mock_settings,
+            patch("sentry_sdk.init") as sdk_init,
+        ):
+            mock_settings.sentry_dsn = "https://key@example.invalid/1"
+            init_sentry()
+        assert sdk_init.call_args.kwargs["before_send"] is _strip_pii
+        assert sdk_init.call_args.kwargs["before_send_transaction"] is _strip_pii
 
     def test_init_sentry_skips_when_no_dsn(self):
         from app.core.sentry import init_sentry

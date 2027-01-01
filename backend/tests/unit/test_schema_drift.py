@@ -25,6 +25,8 @@ that **new** drift cannot be added silently.
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import os
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from app.config import settings
 from app.database import Base, import_all_models
 
@@ -524,3 +527,396 @@ def test_guard_detects_unmigrated_model(migrated_engine) -> None:
     keys = {_diff_key(d) for d in diffs}
     assert "add_table:hrp540_guard_probe" in keys
     assert "add_table:hrp540_guard_probe" not in ALLOWED_DRIFT
+
+
+def test_reference_seed_is_what_the_migrations_leave(migrated_engine) -> None:
+    """HRP-1388: the suite's reference rows are the ones a real install has.
+
+    ``tests/conftest.py`` builds its schema with ``create_all``, so it seeds
+    ``assessment_statuses`` and ``assessment_types`` from two constants — a
+    copy of what the data migrations insert. A migration that adds a status
+    or moves a ``sequence`` has to move the constants with it; otherwise the
+    suite keeps exercising the old status machine while production runs the
+    new one.
+    """
+    from tests.conftest import ASSESSMENT_STATUSES, ASSESSMENT_TYPES
+
+    def migrated(table: str, columns: str) -> list[dict[str, Any]]:
+        with migrated_engine.connect() as conn:
+            rows = conn.execute(sa.text(f"SELECT {columns} FROM {table}")).mappings()
+            return sorted(map(dict, rows), key=lambda row: row["code"])
+
+    def seeded(seed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(seed, key=lambda row: row["code"])
+
+    assert migrated("assessment_statuses", "code, title, sequence") == seeded(
+        ASSESSMENT_STATUSES
+    )
+    assert migrated("assessment_types", "code, title") == seeded(ASSESSMENT_TYPES)
+
+
+# ---------------------------------------------------------------------------
+# Notification templates the code dispatches (HRP-1402)
+# ---------------------------------------------------------------------------
+
+# Functions that send by a database template or fetch one, and where each one
+# takes what names it: (keyword, positional index or None for keyword-only).
+# They take the template code itself, except ``EVENT_DISPATCHERS``.
+TEMPLATE_DISPATCHERS: dict[str, tuple[str, int | None]] = {
+    "send_notification": ("template_code", 2),
+    "send_notification_sync": ("template_code", 2),
+    "get_template_for_locale": ("template_code", 1),
+    "get_template_for_locale_sync": ("template_code", 1),
+    # The public check's letters (public_check/service.py).
+    "_mail": ("code", 2),
+    "notify_sync": ("event", None),
+    "_async_handle": ("event", 0),
+}
+
+# The recruitment dispatcher takes an event name; ``EVENT_TEMPLATE`` maps it to
+# the code.
+EVENT_DISPATCHERS = frozenset({"notify_sync", "_async_handle"})
+
+# Defines the functions above and calls them with whatever code it was given:
+# no list of codes would mean anything there.
+NOTIFICATION_SERVICE = "app/modules/notification/service.py"
+
+# Codes dispatched today with no template behind them: nothing reaches the
+# recipient, every such call is a 0 and a line in the error log. Seeding a code
+# (or dropping its mapping) takes its line out of here; a new line here is never
+# the fix.
+UNSEEDED_TEMPLATE_CODES: frozenset[str] = frozenset()
+
+
+def template_dispatch_calls(base: str) -> list[tuple[str, str, str | None]]:
+    """Every call of a ``TEMPLATE_DISPATCHERS`` function under ``backend/<base>``.
+
+    One ``(site, function, literal)`` per call: ``site`` is
+    ``<path>::<enclosing function>``, ``literal`` is the string the call names
+    its template with, or ``None`` when that argument is anything but a
+    string literal. ``NOTIFICATION_SERVICE`` itself is left out.
+    """
+    files = sorted((BACKEND_DIR / base).rglob("*.py"))
+    assert files, f"nothing to scan under backend/{base}"
+    calls: list[tuple[str, str, str | None]] = []
+
+    def walk(node: ast.AST, path: str, scope: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            scope = node.name
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in TEMPLATE_DISPATCHERS:
+                keyword, index = TEMPLATE_DISPATCHERS[name]
+                arg = next(
+                    (kw.value for kw in node.keywords if kw.arg == keyword), None
+                )
+                if arg is None and index is not None and len(node.args) > index:
+                    arg = node.args[index]
+                literal = (
+                    arg.value
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                    else None
+                )
+                calls.append((f"{path}::{scope}", name, literal))
+        for child in ast.iter_child_nodes(node):
+            walk(child, path, scope)
+
+    for file in files:
+        path = file.relative_to(BACKEND_DIR).as_posix()
+        if path != NOTIFICATION_SERVICE:
+            walk(ast.parse(file.read_text(encoding="utf-8")), path, "<module>")
+    return calls
+
+
+def test_called_notification_templates_are_seeded(migrated_engine) -> None:
+    """HRP-1402: every template code the code dispatches has an ``en`` row.
+
+    The notification service answers a code no migration seeded with nothing
+    and a line in the error log - in production, after the fact. This finds it
+    before:
+    each call of a ``TEMPLATE_DISPATCHERS`` function under ``backend/app`` is
+    resolved to its template code, and the code must be in
+    ``notification_templates`` for ``en`` (the fallback row every other locale
+    leans on) once the migrations have run.
+
+    A call that names its template with a string literal is read as is. Any
+    other call is listed in ``computed`` below with the codes it can pass, and
+    the list is a two-way ratchet: a new such call is red until it is listed,
+    a listed one that is gone is red until it is removed. The codes dispatched
+    without a template today are pinned in ``UNSEEDED_TEMPLATE_CODES`` under
+    the same two-way rule.
+
+    A seeded code nothing here dispatches is not a failure: templates are
+    reached by other roads too (see the limits).
+
+    Known limits:
+
+    - calls are found by function name: an alias (``import ... as``) or the
+      function handed on as a reference is not seen (none today);
+    - queries on ``NotificationTemplate`` itself are not scanned: the demo
+      seed (``demo/seed.py``) and the invoice letter (``invoice_issued`` in
+      ``ee/tasks.py`` and ``ee/service.py``);
+    - calls inside ``NOTIFICATION_SERVICE`` are left out, so a code named by a
+      literal there would not be seen (none today);
+    - a site is ``<path>::<innermost function>``: computed calls that share
+      one share a ``computed`` entry, and nothing checks that the entry names
+      every code such a call can pass;
+    - ``backend/ee`` is not scanned here (this file ships to the public repo
+      without it); ``tests/unit/ee/test_notification_templates_ee.py`` pins
+      that nothing there dispatches;
+    - where ``migrations/versions/ee`` exists its migrations run as well, so a
+      code under ``backend/app`` that only an enterprise migration seeds is
+      red in the community checkout only.
+    """
+    from app.core.event_notifications import EVENT_NOTIFICATION_MAP
+    from app.modules.ai_workforce.service import OWNER_NEEDED_TEMPLATE
+    from app.modules.public_check.service import CONFIRM_TEMPLATE, MAGIC_TEMPLATE
+    from app.modules.recruitment.notifications import EVENT_TEMPLATE
+
+    # State of the code at HRP-1402, not a target: site -> codes it can pass.
+    computed: dict[str, tuple[str, ...]] = {
+        # The code is looked up by the employee event type.
+        "app/core/event_notifications.py::on_employee_event": tuple(
+            EVENT_NOTIFICATION_MAP.values()
+        ),
+        # The code is picked by the lifecycle event and the recipient's role;
+        # the call is the bell row, the letter beside it is no template.
+        "app/modules/assessment/service.py::_send_role_email": (
+            "assessment.self_evaluate",
+            "assessment.manager_evaluate",
+            "assessment.evaluate_employee",
+            "assessment.self_completed",
+            "assessment.manager_completed",
+            "assessment.self_cancelled",
+            "assessment.manager_cancelled",
+            "assessment.peer_cancelled",
+        ),
+        # Module constants: which letter the address is due, then the one place
+        # that fetches it.
+        "app/modules/public_check/service.py::save_check": (CONFIRM_TEMPLATE,),
+        "app/modules/public_check/service.py::request_link": (
+            CONFIRM_TEMPLATE,
+            MAGIC_TEMPLATE,
+        ),
+        "app/modules/public_check/service.py::_mail": (
+            CONFIRM_TEMPLATE,
+            MAGIC_TEMPLATE,
+        ),
+        # Its two callers name the code; the preview is rendered here.
+        "app/modules/talent_market/candidate_service.py::_reply_context": (
+            "talent_market.reaction_gap",
+            "talent_market.plan_requested",
+        ),
+        # The recruitment dispatcher, by request and by task: the event has
+        # been mapped already.
+        "app/modules/recruitment/notifications.py::_async_dispatch": tuple(
+            EVENT_TEMPLATE.values()
+        ),
+        "app/modules/recruitment/notifications.py::notify_sync": tuple(
+            EVENT_TEMPLATE.values()
+        ),
+        # A module constant, shared with the bell preview rendered beside it.
+        "app/modules/ai_workforce/service.py::_notify_owner_needed": (
+            OWNER_NEEDED_TEMPLATE,
+        ),
+        # The event name is built from the analysis mode and the outcome.
+        # Whichever it builds, the code comes out of EVENT_TEMPLATE, so all of
+        # its codes are checked; test_hrp494_analysis_notifications.py drives
+        # the real path per mode to pin the names.
+        "app/modules/recruitment/tasks/analysis.py::_notify_analysis_result": tuple(
+            EVENT_TEMPLATE.values()
+        ),
+    }
+    assert all(computed.values()), "a `computed` entry names at least one code"
+
+    called: dict[str, set[str]] = {}  # template code -> sites that dispatch it
+    unmapped: list[str] = []
+    computed_sites: set[str] = set()
+    for site, function, literal in template_dispatch_calls("app"):
+        if literal is None:
+            computed_sites.add(site)
+            codes: tuple[str, ...] = computed.get(site, ())
+        elif function not in EVENT_DISPATCHERS:
+            codes = (literal,)
+        elif literal in EVENT_TEMPLATE:
+            codes = (EVENT_TEMPLATE[literal],)
+        else:
+            unmapped.append(f"{site}: {literal}")
+            continue
+        for code in codes:
+            called.setdefault(code, set()).add(site)
+
+    assert not unmapped, (
+        "Recruitment events dispatched without an entry in EVENT_TEMPLATE - "
+        "the dispatcher drops them with a warning:\n"
+        + "\n".join(f"  - {line}" for line in sorted(unmapped))
+    )
+    unlisted = sorted(computed_sites - set(computed))
+    assert not unlisted, (
+        "Calls that do not name their template with a string literal. Pass "
+        "the literal, or add the site to `computed` in this test with the "
+        "codes it can pass:\n" + "\n".join(f"  - {site}" for site in unlisted)
+    )
+    stale = sorted(set(computed) - computed_sites)
+    assert not stale, (
+        "`computed` lists calls that are gone or name a literal now - remove "
+        "them:\n" + "\n".join(f"  - {site}" for site in stale)
+    )
+
+    with migrated_engine.connect() as conn:
+        seeded = set(
+            conn.execute(
+                sa.text("SELECT code FROM notification_templates WHERE locale = 'en'")
+            ).scalars()
+        )
+    missing = set(called) - seeded
+    unseeded = sorted(missing - UNSEEDED_TEMPLATE_CODES)
+    assert not unseeded, (
+        "Template codes the code dispatches that no migration seeds for `en` "
+        "(the call reaches nobody: it returns 0 and leaves a line in the log). "
+        "Seed the template with ON CONFLICT (code, locale):\n"
+        + "\n".join(
+            f"  - {code}  <- {', '.join(sorted(called[code]))}" for code in unseeded
+        )
+    )
+    healed = sorted(UNSEEDED_TEMPLATE_CODES - missing)
+    assert not healed, (
+        "UNSEEDED_TEMPLATE_CODES lists codes that are seeded now or no longer "
+        "dispatched - remove them:\n" + "\n".join(f"  - {code}" for code in healed)
+    )
+
+
+# ---------------------------------------------------------------------------
+# assessment.peer_cancelled (HRP-1422)
+# ---------------------------------------------------------------------------
+
+PEER_CANCELLED = "assessment.peer_cancelled"
+
+
+@pytest.fixture
+def peer_cancelled(migrated_engine):
+    """A connection rolled back afterwards, and the migrations that seed the
+    code: the core one, then the enterprise one where the checkout has it."""
+    versions = BACKEND_DIR / "migrations" / "versions"
+    paths = [versions / "hrp1422peer_peer_cancelled_template.py"]
+    if (versions / "ee").is_dir():
+        paths.append(versions / "ee" / "ee037_peer_cancelled_ru_template.py")
+    modules = []
+    for path in paths:
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        modules.append(module)
+    with migrated_engine.connect() as conn:
+        tx = conn.begin()
+        try:
+            with Operations.context(MigrationContext.configure(conn)):
+                yield conn, modules
+        finally:
+            tx.rollback()
+
+
+def _peer_cancelled_rows(conn: sa.Connection) -> dict[str, tuple[str, str, str]]:
+    return {
+        locale: (subject, body, kind)
+        for locale, subject, body, kind in conn.execute(
+            sa.text(
+                "SELECT locale, subject_template, body_template, notification_type "
+                "FROM notification_templates WHERE code = :code"
+            ),
+            {"code": PEER_CANCELLED},
+        )
+    }
+
+
+def test_peer_cancelled_is_seeded_in_every_locale_of_the_build(peer_cancelled) -> None:
+    from jinja2 import Template
+
+    conn, modules = peer_cancelled
+    rows = _peer_cancelled_rows(conn)
+    assert set(rows) == {"en", "de"} | ({"ru"} if len(modules) == 2 else set())
+    assert {kind for _, _, kind in rows.values()} == {"assessment"}
+    assert rows["en"][0] == "Evaluation cancelled"
+    body = Template(rows["en"][1])
+    assert body.render(employee_name="Ada") == "The evaluation of Ada was cancelled."
+    assert body.render(employee_name=None) == "The evaluation was cancelled."
+    for _, text, _ in rows.values():
+        assert "Ada" in Template(text).render(employee_name="Ada")
+        assert "None" not in Template(text).render(employee_name=None)
+
+
+def test_peer_cancelled_seed_keeps_a_template_that_is_already_there(
+    peer_cancelled,
+) -> None:
+    conn, modules = peer_cancelled
+    conn.execute(
+        sa.text(
+            "UPDATE notification_templates SET subject_template = 'Ours', "
+            "body_template = 'Our text' WHERE code = :code"
+        ),
+        {"code": PEER_CANCELLED},
+    )
+    before = _peer_cancelled_rows(conn)
+    for module in modules:
+        module.upgrade()
+    assert _peer_cancelled_rows(conn) == before
+
+
+def test_peer_cancelled_downgrades_past_sent_rows_and_backfills_nothing(
+    peer_cancelled,
+) -> None:
+    conn, modules = peer_cancelled
+
+    def add(table: str, **values: Any) -> Any:
+        names = ", ".join(values)
+        marks = ", ".join(f":{name}" for name in values)
+        return conn.execute(
+            sa.text(f"INSERT INTO {table} ({names}) VALUES ({marks}) RETURNING id"),
+            values,
+        ).scalar_one()
+
+    def bell_rows() -> int:
+        return conn.execute(sa.text("SELECT count(*) FROM notifications")).scalar_one()
+
+    tenant = add("tenants", name="P", slug="p-hrp1422")
+    peer = add(
+        "users",
+        email="peer-hrp1422@test.com",
+        password_hash="x",
+        first_name="P",
+        last_name="P",
+        tenant_id=tenant,
+    )
+    employee = add("employees", user_id=peer, tenant_id=tenant, hire_date="2024-01-15")
+    status = conn.execute(
+        sa.text("SELECT id FROM assessment_statuses WHERE code = 'cancelled'")
+    ).scalar_one()
+    kind = conn.execute(
+        sa.text("SELECT id FROM assessment_types WHERE code = '360'")
+    ).scalar_one()
+    assessment = add(
+        "assessments",
+        title="Old",
+        tenant_id=tenant,
+        employee_id=employee,
+        initiator_id=peer,
+        status_id=status,
+        type_id=kind,
+    )
+    add("assessment_participants", assessment_id=assessment, user_id=peer, role="peer")
+    for template in conn.execute(
+        sa.text("SELECT id FROM notification_templates WHERE code = :code"),
+        {"code": PEER_CANCELLED},
+    ).scalars():
+        add("notifications", template_id=template, recipient_id=peer, tenant_id=tenant)
+    assert bell_rows() == len(_peer_cancelled_rows(conn))
+
+    for module in reversed(modules):
+        module.downgrade()
+    assert (bell_rows(), _peer_cancelled_rows(conn)) == (0, {})
+
+    for module in modules:
+        module.upgrade()
+    assert len(_peer_cancelled_rows(conn)) == len(modules) + 1
+    assert bell_rows() == 0

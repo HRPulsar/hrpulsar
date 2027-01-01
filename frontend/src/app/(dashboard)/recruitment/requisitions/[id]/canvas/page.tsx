@@ -60,7 +60,7 @@ export default function VacancyCanvasPage() {
         {t("canvasMobileHint")}
       </p>
 
-      <CanvasGrid vacancyId={id} mode="fullscreen" />
+      <CanvasGrid vacancyId={id} />
     </div>
   );
 }

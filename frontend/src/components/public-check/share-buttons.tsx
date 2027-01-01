@@ -7,6 +7,7 @@ import { Check, Copy } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { stepCounts, trackEvent, type CheckResult, type CheckUtm } from "@/lib/api/public-check";
+import { copyText } from "@/lib/copy-text";
 import { cn } from "@/lib/utils";
 
 /**
@@ -45,14 +46,8 @@ export function ShareButtons({
       : t("metaTitle");
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      // No Clipboard API (plain http, an old browser, a denied permission):
-      // copy the selected field the old way - or leave it selected.
-      input.current?.select();
-      if (!document.execCommand("copy")) return;
-    }
+    // Where the browser refuses, the field is left selected.
+    if (!(await copyText(url, input.current))) return;
     // Shared once the link is really on the clipboard.
     onShare();
     setCopied(true);

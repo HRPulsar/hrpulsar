@@ -599,7 +599,9 @@ class TestSetCriteriaPassingScore:
         )
         assert result["passing_score"] is None
         for a in result["assessments"]:
-            detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+            detail = await service.get_assessment_detail(
+                db, tenant.id, a["id"], visible_employee_ids=None
+            )
             assert detail["passing_score"] is None
 
 
@@ -696,7 +698,9 @@ class TestRecommendationFormula:
         a_id = ctx["assessment_id"]
 
         # Self participant exists from create_assessment auto-add
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
         manager_p = await _add_participant_direct(
             db, assessment_id=a_id, user_id=extra_user.id, role="manager"
@@ -725,7 +729,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         assert rec is not None
         assert rec["passing_score"] == 75
@@ -753,7 +759,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -772,7 +780,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         assert rec is not None
         assert rec["recommended_grade_passed"] is False
@@ -801,7 +811,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -820,7 +832,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         excluded = [g for g in rec["grades"] if g["excluded"]]
         assert len(excluded) == 1
@@ -851,7 +865,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
         # Add a manager participant but record no answers for them
         await _add_participant_direct(
@@ -874,7 +890,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         # Only self contributed — the percent must equal self's 100%, not be
         # diluted by the silent manager.
@@ -898,7 +916,9 @@ class TestRecommendationFormula:
         ind1, ind2 = ctx["indicators"]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -926,7 +946,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         # Weighted: (2*1 + 4*9) / (1+9) / 5 * 100 = 76. Simple mean would be 60.
         assert detail2["recommendation"]["grades"][0]["percent"] == pytest.approx(76.0)
 
@@ -949,7 +971,9 @@ class TestRecommendationFormula:
         ind1, ind2 = ctx["indicators"]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -977,7 +1001,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         assert detail2["recommendation"]["grades"][0]["percent"] == pytest.approx(80.0)
 
     async def test_hierarchy_picks_highest_sort_index(
@@ -997,7 +1023,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -1016,7 +1044,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         winning = next(
             g for g in rec["grades"] if g["grade_id"] == rec["recommended_grade_id"]
@@ -1042,7 +1072,9 @@ class TestRecommendationFormula:
         comp = ctx["competence"]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -1071,7 +1103,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         assert detail2["recommendation"]["grades"][0]["percent"] == pytest.approx(80.0)
 
     async def test_passing_score_zero_passes_everything(
@@ -1091,7 +1125,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -1110,7 +1146,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         assert rec["recommended_grade_passed"] is True
         for g in rec["grades"]:
@@ -1133,7 +1171,9 @@ class TestRecommendationFormula:
         ind = ctx["indicators"][0]
         a_id = ctx["assessment_id"]
 
-        detail = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         self_p = next(p for p in detail["participants"] if p["role"] == "self")
 
         await seed_send_prereqs(db, tenant.id, a_id)
@@ -1152,7 +1192,9 @@ class TestRecommendationFormula:
         await advance_to_in_progress(db, tenant.id, a_id)
         await advance_to_done(db, tenant.id, a_id)
 
-        detail2 = await service.get_assessment_detail(db, tenant.id, a_id)
+        detail2 = await service.get_assessment_detail(
+            db, tenant.id, a_id, visible_employee_ids=None
+        )
         rec = detail2["recommendation"]
         assert rec["recommended_grade_passed"] is False
         assert rec["grades"][0]["passed"] is False

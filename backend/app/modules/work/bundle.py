@@ -11,8 +11,9 @@ instruction, the registered agent "your bot" - and keeps the file names.
 
 Nothing here calls a model or writes a row: the README is assembled from
 the coverage the screen already shows (``coverage.compute``), so the two
-cannot disagree, and the skills are the stored files - a download never
-starts a generation and is not a billed action.
+cannot disagree, and the skills are the stored files, in the library's
+current versions (HRP-1363) - a download never starts a generation and is
+not a billed action.
 
 The README is written in the tenant's content language, the one the skill
 files in the same archive were generated in, through the backend catalogs
@@ -35,6 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.i18n import translate
 from app.modules.ai_settings import service as ai_settings_service
+from app.modules.ai_workforce.skill_templates import construction_of
+from app.modules.bot_skills import service as bot_skills_service
 from app.modules.work import coverage, runs_service
 from app.modules.work.models import WorkStepSkill
 from app.modules.work.skills import slugify
@@ -46,10 +49,10 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The steps an agent takes, grouped by agent type - the number of
     groups is how many agents the company has to set up.
 
-    A step is in when its verdict is ``agent`` (an agent type covers it and
-    the company named no person to do it) and its mode is one an agent
+    A step is in when AI does it (``coverage.ai_step``: an agent type covers
+    it, the company named no person to do it, and its mode is one an agent
     produces work in - the "moves to an agent" and "moves to review"
-    buckets. Groups go by the yearly hours behind them, largest first; the
+    buckets). Groups go by the yearly hours behind them, largest first; the
     first step's position settles a tie, so the order is the same on every
     read. The hours are what the group frees - a step that goes to
     review keeps its checker's share with people (HRP-861), so the
@@ -62,10 +65,9 @@ def agent_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in rows:
         agent = row["agent"]
         if (
-            row["verdict"] != "agent"
+            not coverage.ai_step(row)
             or not agent
             or not agent["pack_code"]
-            or row["mode"] not in coverage.CANDIDATE_MODES
             or row["code_does"]
         ):
             continue
@@ -252,27 +254,35 @@ async def build(
     if not skills:
         raise AppError("work_skill_not_found", 404)
 
-    paths = skill_paths(groups, {s.step_id: s.skill_name for s in skills})
+    # HRP-1363: the library's current version, or the text on the step whose
+    # skill an admin deleted.
+    names = {s.step_id: s.skill_name for s in skills}
+    texts = {s.step_id: s.content or "" for s in skills}
+    current = await bot_skills_service.current_bodies(db, tenant_id, list(texts))
+    for step_id, skill in current.items():
+        names[step_id], texts[step_id] = skill.name, skill.body
+
+    paths = skill_paths(groups, names)
     settings = await ai_settings_service.get_or_default(db, tenant_id)
     locale = settings.content_language
     readme = build_readme(result["title"], groups, paths, result["packs"], locale)
-    # HRP-1295: the steps whose bot has a run key ask it to report each
-    # run, as ``runs_service.delivered`` does for one file.
+    # HRP-1295: the steps whose bot has a run key ask it to report each run.
     reporting = {
-        row["step_id"]
+        row["step_id"]: row["agent"]["pack_code"]
         for group in groups
         for row in group["steps"]
         if row["agent"]["reporting"]
     }
     files = {"README.md": readme}
-    for s in skills:
-        content = s.content or ""
-        if s.step_id in reporting:
-            content += runs_service.report_section(s.step_id, content, locale)
-        files[paths[s.step_id]] = content
-    first = next((s for s in skills if s.step_id in reporting), None)
+    for step_id, text in texts.items():
+        if step_id in reporting:
+            text = runs_service.with_report_section(
+                text, step_id, reporting[step_id], locale
+            )
+        files[paths[step_id]] = text
+    first = next((step_id for step_id in texts if step_id in reporting), None)
     if first is not None:
         files["README.md"] += runs_service.readme_section(
-            first.step_id, first.content or "", locale
+            first, construction_of(reporting[first]), locale
         )
     return build_zip(files)

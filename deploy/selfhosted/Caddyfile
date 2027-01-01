@@ -1,5 +1,49 @@
 # HRPulsar self-hosted reverse proxy.
-#
+
+# Links that open without a sign-in carry their token in the address. The
+# token is cut out of one logged field, the rest of the address stays: the
+# path prefixes of the API and of the pages, the short paths of the public
+# check (only at the start of a path) and `token=` in a query. So is the
+# signature of a file link, a key to the file while the link lives. %2F, %3D
+# and the like are the same address inside ?next=, in either case; a doubled
+# slash still opens the page.
+(mask_link_token) {
+	{args[0]} regexp `(?i)((?:/|%2F)+(?:api(?:/|%2F)+(?:auth(?:/|%2F)+invitations|v1(?:/|%2F)+public(?:/|%2F)+assessments|public-check(?:/|%2F)+(?:checks|confirm|unsubscribe|mine))|public(?:/|%2F)+assessments|recruitment(?:/|%2F)+(?:invite|consent)|reports(?:/|%2F)+share|review)(?:/|%2F)+|(?:^|//[^/]+|[?&]next=)(?:(?:/|%2F)+check)?(?:/|%2F)+(?:r|my|confirm|unsubscribe)(?:/|%2F)+|(?:[?&]|%3F|%26)(?:token|X-Amz-Signature|X-Amz-Credential)(?:=|%3D))[^/?&#"\s]+` "${1}REDACTED"
+}
+
+# What a request must not leave in the logs. Caddy hides Authorization and
+# Cookie by itself, an API key header it does not. Next.js repeats the
+# address of the page in headers of its own on a client-side navigation:
+# the state tree is a JSON of the whole route, so it goes as a whole, and so
+# does Refresh, a copy of Location on a 308.
+# Import it in every `log` block, the global one and the one of a site: a
+# block without it writes all of this down.
+(log_without_secrets) {
+	format filter {
+		wrap json
+		fields {
+			request>headers>X-Api-Key delete
+			request>headers>Next-Router-State-Tree delete
+			resp_headers>Refresh delete
+			resp_headers>X-Nextjs-Rewritten-Query delete
+			import mask_link_token request>uri
+			import mask_link_token request>headers>Referer
+			import mask_link_token request>headers>Next-Url
+			import mask_link_token resp_headers>Location
+			import mask_link_token resp_headers>X-Nextjs-Rewritten-Path
+			import mask_link_token resp_headers>X-Middleware-Rewrite
+		}
+	}
+}
+
+# The default logger, i.e. stderr of the container: errors such as a 502
+# while the backend restarts carry the whole request. No access log is on.
+{
+	log {
+		import log_without_secrets
+	}
+}
+
 # HTTPS: replace ":80" with your domain (e.g. app.yourcompany.com) and
 # restart caddy — a Let's Encrypt certificate is obtained automatically.
 :80 {
@@ -17,6 +61,15 @@
 		# Caddy adds X-Forwarded-For here by default; the backend honours
 		# it only from a trusted peer, so per-IP rate limits see the real
 		# client (see TRUSTED_PROXIES in .env.example).
+		reverse_proxy backend:8000
+	}
+
+	# The short address of the MCP server; the exact path only.
+	handle /mcp {
+		rewrite * /api/mcp
+		request_body {
+			max_size 110MB
+		}
 		reverse_proxy backend:8000
 	}
 

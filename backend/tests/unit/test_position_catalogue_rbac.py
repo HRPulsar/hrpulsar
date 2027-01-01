@@ -33,6 +33,7 @@ from app.config import settings
 from app.core.security import create_access_token
 from app.modules.auth.models import Role, User, user_roles
 from app.modules.company.models import Division, Tenant
+from app.modules.demo.service import switch_demo_view
 from app.modules.employee.models import Employee
 from app.modules.position.models import Position
 from httpx import AsyncClient
@@ -49,6 +50,20 @@ SALARY_FIELDS = ("salary_min", "salary_max")
 # a requisition cannot be raised without the grade of the position it fills,
 # but the band is not the recruiter's to read.
 GRADE_ROLES = ("manager", "recruiter", "hiring_manager")
+
+# HRP-1420: ``persona`` is read off a demo tenant the tests share. A test that
+# writes to it asks for a sandbox of its own, started the way a visitor does:
+# ``@pytest.mark.parametrize("persona", [OWN], indirect=True)``.
+OWN = "own"
+# The other two are shared; the tenant had ``directory_show_grades`` off or on
+# before the first test saw it.
+GRADES_HIDDEN = "company open"
+GRADES_SHOWN = "company open, grades shown"
+FLAG_OFF_AND_ON = pytest.mark.parametrize(
+    ("persona", "flag"),
+    [(GRADES_HIDDEN, False), (GRADES_SHOWN, True)],
+    indirect=["persona"],
+)
 
 
 @pytest.fixture
@@ -117,8 +132,18 @@ class DemoPersona:
         self.grade_id = grade_id
 
 
+async def open_company(client: AsyncClient, admin_headers: dict) -> None:
+    """HRP-622: a plain employee opens the position / specialization
+    drill-downs only once the tenant raises them to ``manage`` on company;
+    the trims checked here must hold for them then."""
+    await _save(
+        client, levels={"company": {"employee": "manage"}}, headers=admin_headers
+    )
+
+
 @pytest_asyncio.fixture
 async def persona(
+    request: pytest.FixtureRequest,
     client: AsyncClient,
     db: AsyncSession,
     admin_role,
@@ -127,22 +152,34 @@ async def persona(
     recruiter_role,
     hiring_manager_role,
     enable_demo,
+    shared_demo,
 ) -> DemoPersona:
-    start = await client.post("/api/demo/start", json={})
-    assert start.status_code == 201, start.text
-    admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
+    variant = getattr(request, "param", GRADES_HIDDEN)
+    if variant == OWN:
+        start = await client.post("/api/demo/start", json={})
+        assert start.status_code == 201, start.text
+        admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
 
-    switched = await client.post(
-        "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
-    )
-    assert switched.status_code == 200, switched.text
-    headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
-    # HRP-622: a plain employee opens the position / specialization
-    # drill-downs only once the tenant raises them to ``manage`` on company;
-    # the trims checked here must hold for them then.
-    await _save(client, levels={"company": {"employee": "manage"}}, headers=admin_headers)
+        switched = await client.post(
+            "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
+        )
+        assert switched.status_code == 200, switched.text
+        headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+        tenant_id = uuid.UUID(start.json()["tenant_id"])
+        await open_company(client, admin_headers)
+    else:
 
-    tenant_id = start.json()["tenant_id"]
+        async def prepare(world) -> None:
+            await open_company(client, world.admin_headers)
+            world.tenant.directory_show_grades = variant == GRADES_SHOWN
+            await db.commit()
+
+        world = await shared_demo(variant, prepare)
+        tenant_id = world.tenant.id
+        admin_headers = world.admin_headers
+        view = await switch_demo_view(db, tenant_id=tenant_id, persona="employee")
+        headers = {"Authorization": f"Bearer {view['access_token']}"}
+
     # Any position carrying both halves of the pair — without one the grade
     # assertions below would pass on a row that never had a grade to leak.
     position = (
@@ -249,10 +286,10 @@ async def role_headers(db: AsyncSession, persona: DemoPersona):
     return _for
 
 
-async def _show_grades(db: AsyncSession, tenant_id, value: bool) -> None:
-    tenant = await db.get(Tenant, uuid.UUID(str(tenant_id)))
-    tenant.directory_show_grades = value
-    await db.commit()
+async def _grades_shown(db: AsyncSession, tenant_id: uuid.UUID) -> bool | None:
+    return await db.scalar(
+        select(Tenant.directory_show_grades).where(Tenant.id == tenant_id)
+    )
 
 
 async def _catalogue(client: AsyncClient, headers: dict, query: str = "") -> dict:
@@ -283,10 +320,10 @@ async def test_catalogue_hides_the_pair_while_the_flag_is_off(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [GRADES_SHOWN], indirect=True)
 async def test_catalogue_shows_the_pair_once_the_tenant_opts_in(
-    client: AsyncClient, db: AsyncSession, persona: DemoPersona
+    client: AsyncClient, persona: DemoPersona
 ):
-    await _show_grades(db, persona.tenant_id, True)
     body = await _catalogue(client, persona.headers)
     assert any(row["grade_title"] for row in body["items"]), (
         "directory_show_grades is on and the catalogue still hides the grade"
@@ -324,10 +361,10 @@ async def test_the_grade_filter_dies_with_the_field(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [GRADES_SHOWN], indirect=True)
 async def test_the_filter_comes_back_with_the_flag(
-    client: AsyncClient, db: AsyncSession, persona: DemoPersona
+    client: AsyncClient, persona: DemoPersona
 ):
-    await _show_grades(db, persona.tenant_id, True)
     everything = await _catalogue(client, persona.headers)
     filtered = await _catalogue(
         client, persona.headers, f"&grade_id={persona.grade_id}"
@@ -374,6 +411,7 @@ async def test_the_detail_and_both_matrix_reads_hide_the_pair(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_the_specialization_drill_down_hides_the_pair(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona
 ):
@@ -389,7 +427,9 @@ async def test_the_specialization_drill_down_hides_the_pair(
         assert row["grade_title"] is None, "grade_title leaked into the drill-down"
         assert row["title"]
 
-    await _show_grades(db, persona.tenant_id, True)
+    tenant = await db.get(Tenant, persona.tenant_id)
+    tenant.directory_show_grades = True
+    await db.commit()
     shown = await client.get(url, headers=persona.headers)
     assert shown.status_code == 200, shown.text
     assert any(
@@ -401,7 +441,7 @@ async def test_the_specialization_drill_down_hides_the_pair(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag", [False, True])
+@FLAG_OFF_AND_ON
 async def test_salary_bands_never_reach_a_rank_and_file_caller(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona, flag: bool
 ):
@@ -411,7 +451,7 @@ async def test_salary_bands_never_reach_a_rank_and_file_caller(
     ride the same payloads, and a rule written once for both would hand out
     the salary the moment a tenant turned grades on in the directory.
     """
-    await _show_grades(db, persona.tenant_id, flag)
+    assert await _grades_shown(db, persona.tenant_id) is flag
     body = await _catalogue(client, persona.headers)
     for row in body["items"]:
         for field in SALARY_FIELDS:
@@ -497,7 +537,7 @@ async def test_an_admin_reads_the_whole_row(client: AsyncClient, persona: DemoPe
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag", [False, True])
+@FLAG_OFF_AND_ON
 @pytest.mark.parametrize("code", GRADE_ROLES)
 async def test_the_pair_reaches_every_grade_role_whatever_the_flag_says(
     client: AsyncClient,
@@ -515,7 +555,7 @@ async def test_the_pair_reaches_every_grade_role_whatever_the_flag_says(
     read the pair by decision — the requisition form fills its pickers from
     it — which is why this predicate is not ``is_employee_only()``.
     """
-    await _show_grades(db, persona.tenant_id, flag)
+    assert await _grades_shown(db, persona.tenant_id) is flag
     headers = await role_headers(code)
     body = await _catalogue(client, headers)
     assert any(row["grade_title"] for row in body["items"]), (
@@ -567,6 +607,7 @@ async def test_a_manager_keeps_the_band_the_hiring_roles_lose(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_the_currency_leaves_with_the_band(
     client: AsyncClient, persona: DemoPersona
 ):
@@ -734,6 +775,7 @@ async def test_the_matrix_predicate_dies_with_its_field(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_the_division_scoped_chain_read_drops_its_bands(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona
 ):

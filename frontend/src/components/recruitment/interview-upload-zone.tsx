@@ -11,7 +11,7 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, Pause, Play, Upload, X } from "lucide-react";
-import { api, ApiError, API_BASE } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type {
   InitUploadResponse,
   Interview,
@@ -77,6 +77,7 @@ import {
   TRANSCRIPT_MAX_BYTES,
   UPLOAD_ACCEPT_ATTR,
   UploadError,
+  abortFailedUpload,
   detectKind,
   effectiveMime,
   putChunk,
@@ -245,20 +246,13 @@ export function InterviewUploadZone({
 
           // Persist server-side: TUS-style PATCH so HEAD can resume.
           try {
-            await fetch(
-              `${API_BASE}/recruitment/interviews/${interviewId}/upload/${init.upload_id}`,
+            await api.patch(
+              `/recruitment/interviews/${interviewId}/upload/${init.upload_id}`,
+              { part_number: n, etag, size: end - start },
               {
-                method: "PATCH",
                 headers: {
-                  "Content-Type": "application/json",
                   "Upload-Offset": String(baselineBytes + (end - start)),
-                  Authorization: `Bearer ${typeof window !== "undefined" ? localStorage.getItem("access_token") || "" : ""}`,
                 },
-                body: JSON.stringify({
-                  part_number: n,
-                  etag,
-                  size: end - start,
-                }),
               },
             );
           } catch {
@@ -304,17 +298,10 @@ export function InterviewUploadZone({
         clearPersisted();
         toast.success(t("interviewUploadToastSuccess"));
         onUploaded?.(interview);
-      } catch (err) {
-        if (!stateRef.current.cancelled) {
-          try {
-            await api.post(
-              `/recruitment/interviews/${interviewId}/upload/abort`,
-              { upload_id: init.upload_id },
-            );
-          } catch {
-            /* noop */
-          }
-        }
+      } catch (caught) {
+        const err = stateRef.current.cancelled
+          ? caught
+          : await abortFailedUpload(interviewId, init.upload_id, caught);
         clearPersisted();
         // UploadError carries a stable code — surface the localized text
         // instead of the technical English message it keeps for logs.
@@ -324,7 +311,9 @@ export function InterviewUploadZone({
               ? t("uploadS3PutFailed", { status: err.status ?? 0 })
               : err.code === "s3Unreachable"
                 ? t("uploadS3Unreachable")
-                : t("uploadS3NoEtag")
+                : err.code === "sessionExpired"
+                  ? t("uploadSessionExpired")
+                  : t("uploadS3NoEtag")
             : err instanceof Error
               ? err.message
               : t("interviewUploadFailed"),
@@ -428,18 +417,15 @@ export function InterviewUploadZone({
   function onCancel() {
     stateRef.current.cancelled = true;
     if (stateRef.current.uploadId) {
-      void fetch(
-        `${API_BASE}/recruitment/interviews/${interviewId}/upload/abort`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${typeof window !== "undefined" ? localStorage.getItem("access_token") || "" : ""}`,
-          },
-          body: JSON.stringify({ upload_id: stateRef.current.uploadId }),
-          keepalive: true,
-        },
-      );
+      void api
+        .post(
+          `/recruitment/interviews/${interviewId}/upload/abort`,
+          { upload_id: stateRef.current.uploadId },
+          { keepalive: true },
+        )
+        .catch(() => {
+          /* fire-and-forget: the upload is already off the screen */
+        });
     }
     clearPersisted();
     toast.message(t("interviewUploadCancelling"));

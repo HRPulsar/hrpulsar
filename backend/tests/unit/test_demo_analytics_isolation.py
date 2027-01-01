@@ -13,7 +13,6 @@ import uuid
 from datetime import UTC, date, datetime
 
 import pytest
-import pytest_asyncio
 from app.core.security import hash_password
 from app.modules.analytics import service as analytics_service
 from app.modules.assessment.models import (
@@ -24,40 +23,11 @@ from app.modules.assessment.models import (
 from app.modules.auth.models import User
 from app.modules.company.models import Tenant
 from app.modules.employee.models import Employee
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # ---------------------------------------------------------------------------
-# Fixtures
+# Helpers
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def status_done(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "done")
-    )
-    s = result.scalar_one_or_none()
-    if not s:
-        s = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(s)
-        await db.commit()
-        await db.refresh(s)
-    return s
-
-
-@pytest_asyncio.fixture
-async def type_self(db: AsyncSession):
-    result = await db.execute(
-        select(AssessmentType).where(AssessmentType.code == "self")
-    )
-    t = result.scalar_one_or_none()
-    if not t:
-        t = AssessmentType(code="self", title="Self assessment")
-        db.add(t)
-        await db.commit()
-        await db.refresh(t)
-    return t
 
 
 async def _make_tenant_with_assessment(
@@ -114,13 +84,19 @@ async def _make_tenant_with_assessment(
 
 @pytest.mark.asyncio
 async def test_assessment_stats_paid_tenant_excludes_demo_data(
-    db: AsyncSession, status_done, type_self
+    db: AsyncSession, assessment_statuses, assessment_types
 ):
     paid_tenant, _ = await _make_tenant_with_assessment(
-        db, is_demo=False, status=status_done, a_type=type_self
+        db,
+        is_demo=False,
+        status=assessment_statuses["done"],
+        a_type=assessment_types["self"],
     )
     _, _ = await _make_tenant_with_assessment(
-        db, is_demo=True, status=status_done, a_type=type_self
+        db,
+        is_demo=True,
+        status=assessment_statuses["done"],
+        a_type=assessment_types["self"],
     )
 
     stats = await analytics_service.assessment_stats(db, paid_tenant.id, None)
@@ -131,13 +107,19 @@ async def test_assessment_stats_paid_tenant_excludes_demo_data(
 
 @pytest.mark.asyncio
 async def test_assessment_stats_demo_tenant_excludes_paid_data(
-    db: AsyncSession, status_done, type_self
+    db: AsyncSession, assessment_statuses, assessment_types
 ):
     _, _ = await _make_tenant_with_assessment(
-        db, is_demo=False, status=status_done, a_type=type_self
+        db,
+        is_demo=False,
+        status=assessment_statuses["done"],
+        a_type=assessment_types["self"],
     )
     demo_tenant, _ = await _make_tenant_with_assessment(
-        db, is_demo=True, status=status_done, a_type=type_self
+        db,
+        is_demo=True,
+        status=assessment_statuses["done"],
+        a_type=assessment_types["self"],
     )
 
     stats = await analytics_service.assessment_stats(db, demo_tenant.id, None)
@@ -147,11 +129,14 @@ async def test_assessment_stats_demo_tenant_excludes_paid_data(
 
 @pytest.mark.asyncio
 async def test_assessment_stats_unknown_tenant_returns_empty(
-    db: AsyncSession, status_done, type_self
+    db: AsyncSession, assessment_statuses, assessment_types
 ):
     # A paid tenant exists with data, but we query a different uuid
     await _make_tenant_with_assessment(
-        db, is_demo=False, status=status_done, a_type=type_self
+        db,
+        is_demo=False,
+        status=assessment_statuses["done"],
+        a_type=assessment_types["self"],
     )
     stats = await analytics_service.assessment_stats(db, uuid.uuid4(), None)
     assert stats["total"] == 0

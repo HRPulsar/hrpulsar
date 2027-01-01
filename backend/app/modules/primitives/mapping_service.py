@@ -35,8 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.modules.ai import llm_client
-from app.modules.ai import providers as ai_providers
-from app.modules.ai_settings import service as ai_settings_service
+from app.modules.ai import runtime as ai_runtime
 from app.modules.competence.models import Competence, Indicator, SkillLevel
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.primitives.conventions import render_rules
@@ -529,9 +528,9 @@ async def map_competences(
             result.kept += 1
     if not todo:
         return result
-    tenant_settings = await ai_settings_service.get_or_default(db, tenant_id)
-    model = await ai_settings_service.get_effective_model_async(db, tenant_settings)
-    credentials = await ai_providers.resolve_generation_target(db, tenant_id, model)
+    tenant_settings, model, credentials = await ai_runtime.resolve_dispatch(
+        db, tenant_id
+    )
 
     # A shared row never shares a prompt with the tenant's own text: a
     # competence title and description are text the tenant writes, and one

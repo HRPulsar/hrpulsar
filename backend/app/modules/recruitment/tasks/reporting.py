@@ -56,6 +56,7 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
         _matrix_scale_from,
         competence_cells_from_run_data,
     )
+    from app.modules.recruitment.candidate_service import candidate_position
     from app.modules.recruitment.common import (
         candidate_display_name,
         normalize_competence_id,
@@ -922,36 +923,12 @@ def generate_report_task(self, export_id: str, tenant_id: str) -> dict:
                         cv.candidate.parsed_resume_jsonb.get("summary") or ""
                     )
 
-                # Resume parser stores the current role under
-                # ``current_position`` (top-level) and under
-                # ``experience[0].position``; the ``position`` top-level
-                # key does not exist — so fall back through both shapes.
-                position_value: str | None = None
-                if cv.candidate is not None:
-                    parsed = (
-                        cv.candidate.parsed_resume_jsonb
-                        if isinstance(cv.candidate.parsed_resume_jsonb, dict)
-                        else None
-                    )
-                    if parsed:
-                        position_value = parsed.get("current_position")
-                        if not position_value:
-                            experience = parsed.get("experience") or []
-                            if (
-                                isinstance(experience, list)
-                                and experience
-                                and isinstance(experience[0], dict)
-                            ):
-                                position_value = experience[0].get(
-                                    "position"
-                                ) or experience[0].get("title")
-                    if not position_value:
-                        position_value = getattr(cv.candidate, "current_position", None)
-
                 details_payload.append(
                     {
                         "candidate_name": _cv_display_name(cv),
-                        "position": position_value,
+                        "position": (
+                            candidate_position(cv.candidate) if cv.candidate else None
+                        ),
                         # HRP-525 — the header shows the funnel stage the
                         # candidate actually sits in; ``cv.status`` is only
                         # the active/removed flag and read as noise.

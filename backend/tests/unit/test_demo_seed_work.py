@@ -180,9 +180,10 @@ def test_every_step_is_estimated():
 
 @pytest.mark.asyncio
 async def test_seed_creates_the_containers_and_the_mapping(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
-    result = await _seed(db, tenant, user)
+    tenant = demo_world.tenant
+    result = demo_world.seeded
 
     assert result["work_containers"] == len(WORK_CONTAINERS)
     assert result["mapped_competences"] > 0
@@ -257,13 +258,11 @@ async def test_seed_creates_the_containers_and_the_mapping(
 
 
 @pytest.mark.asyncio
-async def test_the_seed_stores_the_summary_the_list_reads(
-    db: AsyncSession, tenant, user
-):
+async def test_the_seed_stores_the_summary_the_list_reads(db: AsyncSession, demo_world):
     """HRP-862: the list column reads ``coverage_summary``; a seeded
     process nobody has opened yet would otherwise show a dash where the
     demo means to show the figures."""
-    await _seed(db, tenant, user)
+    tenant = demo_world.tenant
 
     containers = (
         (
@@ -285,10 +284,8 @@ async def test_the_seed_stores_the_summary_the_list_reads(
         assert summary["hours"]["total"] > 0, container.title
 
 
-async def test_mapping_matches_the_fixture_per_competence(
-    db: AsyncSession, tenant, user
-):
-    await _seed(db, tenant, user)
+async def test_mapping_matches_the_fixture_per_competence(db: AsyncSession, demo_world):
+    tenant = demo_world.tenant
 
     rows = (
         await db.execute(
@@ -310,11 +307,11 @@ async def test_mapping_matches_the_fixture_per_competence(
 
 @pytest.mark.asyncio
 async def test_coverage_answers_with_agents_people_and_gaps(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """The whole point of the fixtures: the Coverage tab of the demo has
     an answer of every kind, not a page of "nobody here can do this"."""
-    await _seed(db, tenant, user)
+    tenant = demo_world.tenant
 
     containers = (
         (
@@ -331,7 +328,7 @@ async def test_coverage_answers_with_agents_people_and_gaps(
     shares_seen = False
     for container in containers:
         report = await coverage_service.compute(
-            db, tenant.id, container.id, user_id=user.id
+            db, tenant.id, container.id, user_id=demo_world.user_id
         )
         for row in report["steps"]:
             verdicts.add(row["verdict"])
@@ -364,11 +361,11 @@ PROCESS_KEYS = ("customer_requests", "management_reporting")
 
 @pytest.mark.asyncio
 async def test_both_processes_move_a_third_of_their_hours_to_an_agent(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """Counted by ``coverage.compute`` on the seeded tenant - the number a
     demo visitor reads off the screen - not re-derived from the fixture."""
-    await _seed(db, tenant, user)
+    tenant = demo_world.tenant
     title_of = {spec["key"]: spec["title"] for spec in WORK_CONTAINERS}
     assert set(PROCESS_KEYS) < set(title_of), "the agreed pair is gone"
 
@@ -382,7 +379,7 @@ async def test_both_processes_move_a_third_of_their_hours_to_an_agent(
             )
         ).scalar_one()
         report = await coverage_service.compute(
-            db, tenant.id, container.id, user_id=user.id
+            db, tenant.id, container.id, user_id=demo_world.user_id
         )
         assert report["shares"] is not None, key
         assert report["shares"]["moves"] >= MIN_MOVES_SHARE, (
@@ -402,13 +399,13 @@ async def test_both_processes_move_a_third_of_their_hours_to_an_agent(
 
 @pytest.mark.asyncio
 async def test_the_demo_keeps_one_boundary_step_and_one_hire_gap(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """What the module docstring promises: exactly one step out of scope,
     exactly one ``hire`` gap, and the ``agency`` gaps all in the ISO
     project - the internal audit and, since HRP-1278 took the sellers off
     them, the two audit stages."""
-    await _seed(db, tenant, user)
+    tenant = demo_world.tenant
     containers = (
         (
             await db.execute(
@@ -422,7 +419,7 @@ async def test_the_demo_keeps_one_boundary_step_and_one_hire_gap(
     gaps: dict[str, list[str]] = {"hire": [], "agency": []}
     for container in containers:
         report = await coverage_service.compute(
-            db, tenant.id, container.id, user_id=user.id
+            db, tenant.id, container.id, user_id=demo_world.user_id
         )
         for row in report["steps"]:
             if row["verdict"] == "out_of_scope":
@@ -513,12 +510,12 @@ def test_the_iso_project_follows_its_description():
 
 @pytest.mark.asyncio
 async def test_the_seeded_agents_automate_part_of_both_processes(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-1194: "Already automated" read 0 % - no step had an agent the
     company runs. Seeded ones take part of each process, not all of it: the
     demo shows the benefit and still leaves work on To do."""
-    await _seed(db, tenant, user)
+    tenant = demo_world.tenant
     agents = (
         (await db.execute(select(AIAgent).where(AIAgent.tenant_id == tenant.id)))
         .scalars()
@@ -541,7 +538,7 @@ async def test_the_seeded_agents_automate_part_of_both_processes(
             )
         ).scalar_one()
         report = await coverage_service.compute(
-            db, tenant.id, container.id, user_id=user.id
+            db, tenant.id, container.id, user_id=demo_world.user_id
         )
         hours = report["hours"]
         assert 0 < hours["automated"] < hours["moves"] + hours["to_review"], (

@@ -347,7 +347,9 @@ export function CandidateInterviewsSection({
                   ? t("uploadS3PutFailed", { status: err.status ?? 0 })
                   : err.code === "s3Unreachable"
                     ? t("uploadS3Unreachable")
-                    : t("uploadS3NoEtag")
+                    : err.code === "sessionExpired"
+                      ? t("uploadSessionExpired")
+                      : t("uploadS3NoEtag")
                 : err instanceof Error
                   ? err.message
                   : t("candidateInterviewsUploadFailed"),

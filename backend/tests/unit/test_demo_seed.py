@@ -9,6 +9,7 @@ analysis payload populated (the demo's first-screen promise).
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -25,7 +26,7 @@ from app.modules.assessment.models import (
     PDPItem,
     PDPItemMaterial,
 )
-from app.modules.company.models import Division
+from app.modules.company.models import Division, Tenant
 from app.modules.competence.models import Competence, Indicator, Material, SkillLevel
 from app.modules.demo.seed import (
     _held_interview_stage,
@@ -57,7 +58,11 @@ from app.modules.demo.seed_data_recruitment_extras import (
 )
 from app.modules.demo.seed_i18n import translate
 from app.modules.dictionary.models import DictionaryItem
-from app.modules.employee.issues import collect_issue_facts, issue_cohorts
+from app.modules.employee.issues import (
+    collect_issue_facts,
+    issue_cohorts,
+    latest_scored,
+)
 from app.modules.employee.models import Compensation, Employee, WorkExperience
 from app.modules.exam.models import Exam, MassExam
 from app.modules.grade_system.models import GradeSpecialization
@@ -80,8 +85,10 @@ from app.modules.talent_market.models import (
     TalentCard,
     TalentCardSpecialization,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from tests.conftest import sharing_demos
 
 
 async def _flag_demo(db, tenant) -> None:
@@ -106,10 +113,9 @@ def _seed_origin_levels(skill_levels):
 
 
 @pytest.mark.asyncio
-async def test_clone_seed_populates_expected_counts(db: AsyncSession, tenant, user):
-    await _flag_demo(db, tenant)
-    result = await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+async def test_clone_seed_populates_expected_counts(db: AsyncSession, demo_world):
+    tenant = demo_world.tenant
+    result = demo_world.seeded
 
     assert result["skipped"] is False
     # HRP-281 / S7: extras layer adds vacancies + candidates + interviews
@@ -147,7 +153,7 @@ async def test_clone_seed_populates_expected_counts(db: AsyncSession, tenant, us
 
 
 @pytest.mark.asyncio
-async def test_seeded_candidate_cards_serialise(db: AsyncSession, tenant, user):
+async def test_seeded_candidate_cards_serialise(db: AsyncSession, demo_world):
     """HRP-625: every seeded candidate answers 200, almost none has a Person.
 
     ``CandidateRead`` required ``person_id`` / ``person``, which the demo
@@ -159,9 +165,7 @@ async def test_seeded_candidate_cards_serialise(db: AsyncSession, tenant, user):
     from app.modules.recruitment import candidate_service
     from app.modules.recruitment.schemas import CandidateRead
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     seeded = (
         (await db.execute(select(Candidate).where(Candidate.tenant_id == tenant.id)))
@@ -184,11 +188,9 @@ async def test_seeded_candidate_cards_serialise(db: AsyncSession, tenant, user):
 
 @pytest.mark.asyncio
 async def test_clone_seed_marks_interviews_completed_with_analysis(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     interviews = (
         (await db.execute(select(Interview).where(Interview.tenant_id == tenant.id)))
@@ -236,7 +238,7 @@ async def test_clone_seed_marks_interviews_completed_with_analysis(
 
 @pytest.mark.asyncio
 async def test_every_seeded_citation_points_at_a_segment_that_holds_it(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-980: a click on a demo citation opens the place it quotes.
 
@@ -251,9 +253,7 @@ async def test_every_seeded_citation_points_at_a_segment_that_holds_it(
         InterviewSegment,
     )
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     segments = {
         str(seg.id): seg
@@ -435,7 +435,7 @@ async def test_without_object_storage_the_seed_stays_text_only(
 
 @pytest.mark.asyncio
 async def test_every_seeded_candidate_has_signed_the_consent(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-979: AI processing needs a signed, unrevoked consent request.
 
@@ -447,9 +447,7 @@ async def test_every_seeded_candidate_has_signed_the_consent(
 
     from app.modules.recruitment.models import ConsentRequest, ConsentTemplate
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     [template] = (
         (
@@ -504,12 +502,7 @@ async def test_every_seeded_candidate_has_signed_the_consent(
 
 @pytest.mark.asyncio
 async def test_annas_open_plan_is_built_from_her_q4_review(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
+    db: AsyncSession, demo_world
 ):
     """HRP-737 REDO (QA 29.09): the plan answers the review it is based on.
 
@@ -523,9 +516,7 @@ async def test_annas_open_plan_is_built_from_her_q4_review(
     from app.modules.auth.models import User as AuthUser
     from app.modules.employee.issues import is_gap, passing_bar
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     anna = (
         await db.execute(
@@ -609,7 +600,7 @@ async def test_annas_open_plan_is_built_from_her_q4_review(
 
 @pytest.mark.asyncio
 async def test_clone_seed_writes_ready_ai_assessments_with_citations(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-250 acceptance: the demo opens on a finished AI evaluation.
 
@@ -621,9 +612,7 @@ async def test_clone_seed_writes_ready_ai_assessments_with_citations(
     from app.modules.recruitment.common import normalize_competence_id
     from app.modules.recruitment.models import AIAssessment
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     rows = (
         (
@@ -777,12 +766,11 @@ async def test_clone_seed_opt_out_allows_non_demo_tenant(
 
 
 @pytest.mark.asyncio
-async def test_seed_creates_minimum_employees(db: AsyncSession, tenant, user):
+async def test_seed_creates_minimum_employees(db: AsyncSession, demo_world):
     """S3 must materialise at least 30 employee cards so the Employees
     page is no longer empty."""
-    await _flag_demo(db, tenant)
-    result = await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
+    result = demo_world.seeded
 
     assert result["employees"] >= 30
     rows = (
@@ -798,12 +786,10 @@ async def test_seed_creates_minimum_employees(db: AsyncSession, tenant, user):
 
 
 @pytest.mark.asyncio
-async def test_seed_division_tree_consistent(db: AsyncSession, tenant, user):
+async def test_seed_division_tree_consistent(db: AsyncSession, demo_world):
     """Every Division.parent_id must reference another Division in the
     same tenant — no orphan pointers."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     divisions = (
         (await db.execute(select(Division).where(Division.tenant_id == tenant.id)))
@@ -820,13 +806,11 @@ async def test_seed_division_tree_consistent(db: AsyncSession, tenant, user):
 
 
 @pytest.mark.asyncio
-async def test_seed_pdps_cover_all_statuses(db: AsyncSession, tenant, user):
+async def test_seed_pdps_cover_all_statuses(db: AsyncSession, demo_world):
     """S4 must produce PDPs in every status the demo shows (sent /
     in_progress / review / returned / done / cancelled) and no drafts:
     the demo does not show them (HRP-1076)."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     pdps = (
         (await db.execute(select(PDP).where(PDP.tenant_id == tenant.id)))
@@ -841,7 +825,7 @@ async def test_seed_pdps_cover_all_statuses(db: AsyncSession, tenant, user):
 
 @pytest.mark.asyncio
 async def test_every_seeded_plan_has_its_progress_dynamics(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-1076: the plan page draws "Progress dynamics" from the plan's
     versions (``analytics.pdp_progress_timeline``). Every seeded plan carries
@@ -853,9 +837,7 @@ async def test_every_seeded_plan_has_its_progress_dynamics(
     from app.modules.assessment.pdp_service import PDP_VERSION_STATUSES
     from app.modules.demo.seed import PDP_VERSION_PATH
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     pdps = (
         (await db.execute(select(PDP).where(PDP.tenant_id == tenant.id)))
@@ -890,14 +872,10 @@ async def test_every_seeded_plan_has_its_progress_dynamics(
 
 
 @pytest.mark.asyncio
-async def test_seed_exam_assignments_have_mix_of_statuses(
-    db: AsyncSession, tenant, user
-):
+async def test_seed_exam_assignments_have_mix_of_statuses(db: AsyncSession, demo_world):
     """S5 must populate Exam rows across done / in_progress / assigned
     so the assignments kanban has all columns populated."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     mass_exams = (
         (await db.execute(select(MassExam).where(MassExam.tenant_id == tenant.id)))
@@ -917,12 +895,10 @@ async def test_seed_exam_assignments_have_mix_of_statuses(
 
 
 @pytest.mark.asyncio
-async def test_seed_talent_cards_cover_every_status(db: AsyncSession, tenant, user):
+async def test_seed_talent_cards_cover_every_status(db: AsyncSession, demo_world):
     """S6 must produce TalentCards in every status (draft / published /
     completed / cancelled)."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     cards = (
         (await db.execute(select(TalentCard).where(TalentCard.tenant_id == tenant.id)))
@@ -936,7 +912,7 @@ async def test_seed_talent_cards_cover_every_status(db: AsyncSession, tenant, us
 
 @pytest.mark.asyncio
 async def test_seed_shows_one_internal_candidate_on_a_vacancy(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-679: the demo has an applicant the badge can actually mark.
 
@@ -951,9 +927,7 @@ async def test_seed_shows_one_internal_candidate_on_a_vacancy(
         list_vacancy_candidates_enriched,
     )
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     internal = [
         c
@@ -1145,14 +1119,7 @@ async def test_seed_talent_candidates_agree_with_the_matcher(
 
 
 @pytest.mark.asyncio
-async def test_seed_talent_card_leaves_a_gap_to_plan_for(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-):
+async def test_seed_talent_card_leaves_a_gap_to_plan_for(db: AsyncSession, demo_world):
     """HRP-664: the bench card's promise is a development plan.
 
     Its description says the gaps found here become development plans,
@@ -1163,9 +1130,7 @@ async def test_seed_talent_card_leaves_a_gap_to_plan_for(
     Every candidate on the card must clear the bar *and* still carry a
     gap: strong enough to keep, short enough to grow.
     """
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     card = (
         await db.execute(
@@ -1201,14 +1166,7 @@ async def test_seed_talent_card_leaves_a_gap_to_plan_for(
 
 
 @pytest.mark.asyncio
-async def test_seed_keeps_a_red_competence_without_a_plan(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-):
+async def test_seed_keeps_a_red_competence_without_a_plan(db: AsyncSession, demo_world):
     """HRP-661: the demo keeps one competence in the red band.
 
     The employee card paints a competence red below 50% and amber below
@@ -1218,18 +1176,16 @@ async def test_seed_keeps_a_red_competence_without_a_plan(
     fixture score would have quietly left the demo with four look-alike
     ambers and no red example at all.
     """
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
-    facts = await collect_issue_facts(db, tenant.id)
+    facts = await collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     without_plan = issue_cohorts(facts)["gaps_without_plan"]
     # 50 is the card's red band (below it the bar chart turns red);
     # `gaps_without_plan` is the same cohort the admin action queue lists.
     in_the_red = {
         emp_id
-        for emp_id, row in facts.latest_done.items()
-        if any(res.percent < 50 for res in facts.results_by_assessment.get(row.id, []))
+        for (emp_id, _), row in latest_scored(facts.scored).items()
+        if row.percent < 50
     }
     assert in_the_red & without_plan, (
         "no seeded employee carries a competence below 50% without an open "
@@ -1239,12 +1195,7 @@ async def test_seed_keeps_a_red_competence_without_a_plan(
 
 @pytest.mark.asyncio
 async def test_seed_experience_axis_is_measured_not_assumed(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
+    db: AsyncSession, demo_world
 ):
     """HRP-682: the Experience axis reads a real tenure.
 
@@ -1257,9 +1208,7 @@ async def test_seed_experience_axis_is_measured_not_assumed(
     from app.modules.talent_market.card_service import _compute_candidates_breakdown
     from sqlalchemy.orm import selectinload
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     # Every seeded employee has a Current Employment spell that starts on
     # their hire date — the row the matcher measures tenure from.
@@ -1423,21 +1372,12 @@ async def test_seed_cross_tenant_isolation(db: AsyncSession, tenant, user):
 
 
 @pytest.mark.asyncio
-async def test_seed_creates_assessments_across_statuses(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-    notification_templates,
-):
+async def test_seed_creates_assessments_across_statuses(db: AsyncSession, demo_world):
     """HRP-314: assessments are back. The demo tenant ships cycles in
     every kanban status (draft / in_progress / done / cancelled) so the
     /assessments page lands on real content."""
-    await _flag_demo(db, tenant)
-    result = await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
+    result = demo_world.seeded
 
     assert result["assessments"] > 0, "demo seed must create Assessment rows (HRP-314)"
     assert result["pdps"] > 0
@@ -1479,20 +1419,11 @@ async def test_seed_creates_assessments_across_statuses(
 
 
 @pytest.mark.asyncio
-async def test_seed_assessments_have_criteria_type_set(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-):
+async def test_seed_assessments_have_criteria_type_set(db: AsyncSession, demo_world):
     """HRP-314: every demo assessment must declare a criteria_type so the
     Draft → Sent transition (which checks criteria_type IS NOT NULL) does
     not block the cycle the moment a user tries to send it."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     assessments = (
         (await db.execute(select(Assessment).where(Assessment.tenant_id == tenant.id)))
@@ -1513,19 +1444,12 @@ async def test_seed_assessments_have_criteria_type_set(
 
 @pytest.mark.asyncio
 async def test_seed_180_360_assessments_have_division_manager(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
+    db: AsyncSession, demo_world
 ):
     """HRP-314: 180/360 cycles must pick up the assessee's Division
     Manager as a 'manager' participant — that's the whole point of those
     review types and the original HRP-300 cycles shipped without one."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     assessments = (
         (
@@ -1568,21 +1492,14 @@ async def test_seed_180_360_assessments_have_division_manager(
 
 @pytest.mark.asyncio
 async def test_seed_done_assessments_have_results_for_each_competence(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
+    db: AsyncSession, demo_world
 ):
     """HRP-314: every done cycle must produce one AssessmentResult per
     competence in its result_overrides so the /assessments/[id] results
     widget renders a populated table instead of an empty state."""
     from app.modules.demo.seed_data_assessments import ASSESSMENTS
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     done_specs = [s for s in ASSESSMENTS if s["status_code"] == "done"]
     assert done_specs, "expected demo seed to ship at least one done assessment"
@@ -1627,7 +1544,7 @@ async def test_seed_done_assessments_have_results_for_each_competence(
 
 @pytest.mark.asyncio
 async def test_seed_competences_have_indicators_per_skill_level(
-    db: AsyncSession, tenant, user, skill_levels
+    db: AsyncSession, demo_world
 ):
     """Each demo competence ships one indicator per ladder cell.
 
@@ -1638,9 +1555,7 @@ async def test_seed_competences_have_indicators_per_skill_level(
     on the same Advanced row (which is the duplicated-ladder UX HRP-299
     was meant to eliminate).
     """
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     competences = (
         (await db.execute(select(Competence).where(Competence.tenant_id == tenant.id)))
@@ -1687,13 +1602,7 @@ async def test_seed_competences_have_indicators_per_skill_level(
 
 @pytest.mark.asyncio
 async def test_seed_in_progress_and_done_assessments_have_answers(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-    notification_templates,
+    db: AsyncSession, demo_world
 ):
     """HRP-314: every in_progress / on_review / done cycle must produce
     at least one AssessmentAnswer per resolvable competence_key. Draft /
@@ -1702,9 +1611,7 @@ async def test_seed_in_progress_and_done_assessments_have_answers(
     in answers still fails the test."""
     from app.modules.demo.seed_data_assessments import ASSESSMENTS
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     for spec in ASSESSMENTS:
         assessment = (
@@ -1746,15 +1653,11 @@ async def test_seed_in_progress_and_done_assessments_have_answers(
 
 
 @pytest.mark.asyncio
-async def test_seed_uses_origin_skill_levels_only(
-    db: AsyncSession, tenant, user, skill_levels
-):
+async def test_seed_uses_origin_skill_levels_only(db: AsyncSession, demo_world):
     """HRP-299: demo no longer ships a 4-level custom skill ladder. After
     the seed runs the tenant must only see the 3 origin levels (Basic /
     Intermediate / Advanced), not a 3+N mix."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     tenant_levels = (
         (await db.execute(select(SkillLevel).where(SkillLevel.tenant_id == tenant.id)))
@@ -1768,9 +1671,7 @@ async def test_seed_uses_origin_skill_levels_only(
 
 
 @pytest.mark.asyncio
-async def test_seed_fills_plan_items_with_materials(
-    db: AsyncSession, tenant, user, skill_levels
-):
+async def test_seed_fills_plan_items_with_materials(db: AsyncSession, demo_world):
     """HRP-713: a seeded development plan opens with something to study.
 
     The seeder wrote PDPItem rows and stopped, so every in_progress /
@@ -1779,9 +1680,7 @@ async def test_seed_fills_plan_items_with_materials(
     3 of the sales script walks somebody else's plan and clicks a
     material, so the fixtures have to carry them too.
     """
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     items = (
         (
@@ -1855,14 +1754,12 @@ async def test_seed_fills_plan_items_with_materials(
 
 @pytest.mark.asyncio
 async def test_seed_attaches_materials_to_every_competence_level(
-    db: AsyncSession, tenant, user, skill_levels
+    db: AsyncSession, demo_world
 ):
     """HRP-298: every (competence × Basic/Intermediate/Advanced) cell
     must produce at least one Material row so the /competences "Materials"
     tab is non-empty."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     competences = (
         (await db.execute(select(Competence).where(Competence.tenant_id == tenant.id)))
@@ -1890,15 +1787,11 @@ async def test_seed_attaches_materials_to_every_competence_level(
 
 
 @pytest.mark.asyncio
-async def test_seed_grades_reuse_origin_dictionary_items(
-    db: AsyncSession, tenant, user, origin_grades
-):
+async def test_seed_grades_reuse_origin_dictionary_items(db: AsyncSession, demo_world):
     """HRP-302: demo no longer creates tenant-scoped Custom copies of the
     System grade dictionary — the Dictionaries → Grades page must render
     a single Junior / Middle / Senior / Lead / Principal set."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     tenant_grades = (
         (
@@ -1920,15 +1813,13 @@ async def test_seed_grades_reuse_origin_dictionary_items(
 
 @pytest.mark.asyncio
 async def test_seed_engineering_parent_has_manager_and_deputy(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-303: the Engineering parent division (no direct headcount,
     only sub-divisions) must still have manager_id + deputy_manager_id
     wired up so downstream assessment / PDP flows can resolve a Division
     Manager for any employee dragged under it."""
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     eng = (
         await db.execute(
@@ -2165,14 +2056,7 @@ async def test_seeded_results_survive_a_recompute(
     assert not drifted, f"recompute changed seeded results: {drifted}"
 
 
-async def test_seeded_tenant_tells_the_dev_loop_story(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
-):
+async def test_seeded_tenant_tells_the_dev_loop_story(db: AsyncSession, demo_world):
     """The demo's first screen is the dashboard dev-loop: the seed must
     produce below-the-bar employees without a plan (GTM storyline), an
     overdue plan and a stalled review — so a fresh demo session opens
@@ -2180,9 +2064,7 @@ async def test_seeded_tenant_tells_the_dev_loop_story(
     from app.modules.analytics.service import dev_loop
     from app.modules.auth.models import User as AuthUser
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     payload = await dev_loop(db, tenant.id, None)
     findings = {f["code"]: f for f in payload["findings"]}
@@ -2220,7 +2102,9 @@ async def test_seeded_tenant_tells_the_dev_loop_story(
             )
         )
     ).scalar_one()
-    anna_cohorts = issue_cohorts(await collect_issue_facts(db, tenant.id))
+    anna_cohorts = issue_cohorts(
+        await collect_issue_facts(db, tenant.id, visible_employee_ids=None)
+    )
     assert anna.id in anna_cohorts["competence_gap"], (
         "Anna's remaining gap is the premise — without it the Q4 plan is noise"
     )
@@ -2266,12 +2150,7 @@ async def test_seeded_tenant_tells_the_dev_loop_story(
 
 @pytest.mark.asyncio
 async def test_seeded_tenant_answers_each_period_differently(
-    db: AsyncSession,
-    tenant,
-    user,
-    assessment_statuses,
-    assessment_types,
-    default_answer_scale,
+    db: AsyncSession, demo_world
 ):
     """HRP-766: the 30 / 90 / 365 switch has to move numbers.
 
@@ -2280,9 +2159,7 @@ async def test_seeded_tenant_answers_each_period_differently(
     month -- so even after the code read the parameter, three periods
     would still have printed one snapshot three times.
     """
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     from app.modules.analytics.service import dev_loop
 
@@ -2324,7 +2201,7 @@ async def test_seeded_tenant_answers_each_period_differently(
 
 @pytest.mark.asyncio
 async def test_demo_recruiting_funnel_tells_the_recommendation_story(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-666: the vacancy the demo opens on must be readable at a glance.
 
@@ -2340,9 +2217,7 @@ async def test_demo_recruiting_funnel_tells_the_recommendation_story(
     """
     from app.modules.recruitment import candidate_service
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     vacancy = (
         await db.execute(
@@ -2382,9 +2257,7 @@ async def test_demo_recruiting_funnel_tells_the_recommendation_story(
 
 
 @pytest.mark.asyncio
-async def test_flagship_funnel_reads_as_a_real_pipeline(
-    db: AsyncSession, tenant, user
-):
+async def test_flagship_funnel_reads_as_a_real_pipeline(db: AsyncSession, demo_world):
     """HRP-657 (redo): three candidates, three obviously different matches.
 
     The complaint was a funnel that looked staged: resumes with empty
@@ -2401,9 +2274,7 @@ async def test_flagship_funnel_reads_as_a_real_pipeline(
     """
     from app.modules.recruitment.models import AIAnalysisRun, Candidate, Vacancy
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     vacancy = (
         await db.execute(
@@ -2472,7 +2343,7 @@ async def test_flagship_funnel_reads_as_a_real_pipeline(
 
 @pytest.mark.asyncio
 async def test_seeded_analysis_runs_back_the_candidate_card(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-666: AI Insights reads ``AIAnalysisRun``, not the interview.
 
@@ -2481,9 +2352,7 @@ async def test_seeded_analysis_runs_back_the_candidate_card(
     """
     from app.modules.recruitment.models import AIAnalysisRun
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     runs = (
         (
@@ -2509,9 +2378,7 @@ async def test_seeded_analysis_runs_back_the_candidate_card(
 
 
 @pytest.mark.asyncio
-async def test_seeded_resume_citations_open_the_resume(
-    db: AsyncSession, tenant, user
-):
+async def test_seeded_resume_citations_open_the_resume(db: AsyncSession, demo_world):
     """HRP-680: the AI Insights citation chips are click-to-locate into
     the parsed resume, and both halves only exist on a resume-only run —
     ``extract_resume_excerpts`` returns nothing for ``full``.
@@ -2519,9 +2386,7 @@ async def test_seeded_resume_citations_open_the_resume(
     from app.modules.recruitment import resume_analysis_service
     from app.modules.recruitment.models import AIAnalysisRun
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     candidate = (
         await db.execute(
@@ -2640,7 +2505,7 @@ def test_rouble_site_quotes_monthly_bands_whatever_the_locale(monkeypatch, local
 
 @pytest.mark.asyncio
 async def test_every_seeded_vacancy_row_has_the_card_behind_it(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-726: the candidates table is a summary, not an independent claim.
 
@@ -2661,9 +2526,7 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
     from app.modules.recruitment.models import AIAnalysisRun
     from app.modules.recruitment.schemas import CandidateCanonicalCardRead
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     vacancies = (
         (await db.execute(select(Vacancy).where(Vacancy.tenant_id == tenant.id)))
@@ -2756,16 +2619,14 @@ async def test_every_seeded_vacancy_row_has_the_card_behind_it(
 
 @pytest.mark.asyncio
 async def test_seed_individual_competences_carry_their_level(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-1171: every competence of an "individual competences" criteria
     names its level — Advanced, the level the seeded questionnaires reach —
     which the criteria drawer and PUT .../criteria now require."""
     from app.modules.assessment.models import AssessmentCompetence
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     rows = (
         await db.execute(
@@ -2785,9 +2646,7 @@ async def test_seed_individual_competences_carry_their_level(
 
 
 @pytest.mark.asyncio
-async def test_seeded_analyses_follow_the_prompt_contract(
-    db: AsyncSession, tenant, user
-):
+async def test_seeded_analyses_follow_the_prompt_contract(db: AsyncSession, demo_world):
     """HRP-1003 review round 3: a seeded analysis is shaped as the product
     writes one, so the candidate card and the vacancy table agree.
 
@@ -2804,9 +2663,7 @@ async def test_seeded_analyses_follow_the_prompt_contract(
     from app.modules.recruitment.assessment_service import get_assessment_matrix
     from app.modules.recruitment.models import AIAnalysisRun
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     rows = (
         await db.execute(
@@ -2845,7 +2702,7 @@ async def test_seeded_analyses_follow_the_prompt_contract(
 
 @pytest.mark.asyncio
 async def test_demo_recruitment_screens_have_no_empty_fields(
-    db: AsyncSession, tenant, user
+    db: AsyncSession, demo_world
 ):
     """HRP-1353: the fields the recruitment screens print are filled.
 
@@ -2864,9 +2721,7 @@ async def test_demo_recruitment_screens_have_no_empty_fields(
         vacancy_specializations_table,
     )
 
-    await _flag_demo(db, tenant)
-    await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
-    await db.commit()
+    tenant = demo_world.tenant
 
     vacancies = (
         (await db.execute(select(Vacancy).where(Vacancy.tenant_id == tenant.id)))
@@ -3139,3 +2994,186 @@ def test_every_ladder_cell_requires_a_competence():
     }
     for cell in GRADE_SPECIALIZATIONS:
         assert (cell["grade_key"], cell["specialization_key"]) in linked, cell
+
+
+# --- the shared demo tenant (conftest ``shared_demo``) ---
+
+
+@pytest.fixture
+def empty_clone(monkeypatch):
+    """The seed replaced with a counter: these are about who gets which tenant."""
+    clones: list[uuid.UUID] = []
+
+    async def fake(db, tenant_id, *, owner_user_id):
+        clones.append(tenant_id)
+        return {"skipped": False}
+
+    monkeypatch.setattr("app.modules.demo.seed.clone_seed_into_demo_tenant", fake)
+    return clones
+
+
+async def test_readers_of_one_variant_share_a_tenant(shared_demo, empty_clone):
+    variant = uuid.uuid4().hex
+    first = await shared_demo(variant)
+    again = await shared_demo(variant)
+    other = await shared_demo(uuid.uuid4().hex)
+
+    assert again.tenant.id == first.tenant.id
+    assert again.user_id == first.user_id
+    assert other.tenant.id != first.tenant.id
+    assert empty_clone == [first.tenant.id, other.tenant.id]
+
+
+async def test_the_shared_tenant_outlives_a_purge_by_the_clock(
+    db: AsyncSession, shared_demo, empty_clone
+):
+    world = await shared_demo(uuid.uuid4().hex)
+    await db.refresh(world.tenant)
+    assert world.tenant.is_demo is True
+    assert world.tenant.expires_at > datetime.now(UTC) + timedelta(hours=23)
+
+
+async def test_the_shared_tenant_ignores_the_settings_of_who_asks_first(
+    shared_demo, monkeypatch
+):
+    seen = {}
+
+    async def fake(db, tenant_id, *, owner_user_id):
+        seen.update(locale=settings.default_locale, mode=settings.deployment_mode)
+        return {"skipped": False}
+
+    monkeypatch.setattr("app.modules.demo.seed.clone_seed_into_demo_tenant", fake)
+    monkeypatch.setattr(settings, "default_locale", "de")
+    monkeypatch.setattr(settings, "deployment_mode", "saas")
+    await shared_demo(uuid.uuid4().hex)
+
+    assert seen == {"locale": "en", "mode": "onprem"}
+    assert settings.default_locale == "de"
+
+
+async def test_a_variant_is_prepared_once(db: AsyncSession, shared_demo, empty_clone):
+    variant = uuid.uuid4().hex
+    prepared = []
+
+    async def show_grades(world):
+        prepared.append(world.tenant.id)
+        world.tenant.directory_show_grades = True
+        await db.commit()
+
+    first = await shared_demo(variant, show_grades)
+    again = await shared_demo(variant, show_grades)
+
+    await db.refresh(again.tenant)
+    assert again.tenant.directory_show_grades is True
+    assert prepared == [first.tenant.id]
+
+
+async def test_a_request_on_the_shared_tenant_is_not_a_change(
+    db: AsyncSession, shared_demo, empty_clone
+):
+    """Any authenticated request moves ``last_active_at`` (HRP-1421)."""
+    variant = uuid.uuid4().hex
+    first = await shared_demo(variant)
+    await db.execute(
+        update(Tenant)
+        .where(Tenant.id == first.tenant.id)
+        .values(last_active_at=datetime.now(UTC) + timedelta(minutes=5))
+    )
+    await db.commit()
+
+    assert (await shared_demo(variant)).tenant.id == first.tenant.id
+
+
+async def test_a_deleted_shared_tenant_is_cloned_anew(
+    db: AsyncSession, shared_demo, empty_clone
+):
+    """The demo purge tests delete every demo tenant they find."""
+    variant = uuid.uuid4().hex
+    first_id = (await shared_demo(variant)).tenant.id
+    await db.execute(delete(Tenant).where(Tenant.id == first_id))
+    await db.commit()
+
+    second = await shared_demo(variant)
+    assert second.tenant.id != first_id
+    assert empty_clone == [first_id, second.tenant.id]
+
+
+@pytest.mark.parametrize(
+    "what", ["candidates", "employees", "assessments", "tenant", "a row edited"]
+)
+async def test_a_changed_shared_tenant_fails_the_next_reader_once(
+    db: AsyncSession,
+    shared_demo,
+    empty_clone,
+    assessment_types,
+    assessment_statuses,
+    what: str,
+):
+    variant = uuid.uuid4().hex
+
+    async def one_employee(world):
+        db.add(
+            Employee(
+                tenant_id=world.tenant.id,
+                user_id=world.user_id,
+                hire_date=date(2025, 1, 1),
+            )
+        )
+        await db.commit()
+
+    world = await shared_demo(variant, one_employee)
+    tenant_id = world.tenant.id
+    if what == "candidates":
+        db.add(Candidate(tenant_id=tenant_id, full_name="Stray Row"))
+    elif what == "employees":
+        await db.execute(delete(Employee).where(Employee.tenant_id == tenant_id))
+    elif what == "assessments":
+        employee_id = await db.scalar(
+            select(Employee.id).where(Employee.tenant_id == tenant_id)
+        )
+        db.add(
+            Assessment(
+                tenant_id=tenant_id,
+                title="Stray",
+                employee_id=employee_id,
+                type_id=assessment_types["self"].id,
+                status_id=assessment_statuses["sent"].id,
+                initiator_id=world.user_id,
+            )
+        )
+    elif what == "a row edited":
+        employee = await db.scalar(
+            select(Employee).where(Employee.tenant_id == tenant_id)
+        )
+        employee.position_title = "Stray"
+    else:
+        world.tenant.directory_show_grades = True
+    await db.commit()
+
+    column = {"tenant": "directory_show_grades", "a row edited": "employees"}.get(
+        what, what
+    )
+    with pytest.raises(
+        pytest.fail.Exception, match=f"was changed: .*'{column}'"
+    ) as hit:
+        await shared_demo(variant, one_employee)
+    assert "test_a_changed_shared_tenant_fails_the_next_reader_once" in str(hit.value)
+    assert "OWN" in str(hit.value)
+
+    # One failure, not every reader after it.
+    assert (await shared_demo(variant, one_employee)).tenant.id != tenant_id
+
+
+async def test_a_test_that_changed_the_shared_tenant_fails_itself(
+    db: AsyncSession, admin_role, empty_clone
+):
+    """The last test of a process has nobody after it to notice."""
+    variant = uuid.uuid4().hex
+    with pytest.raises(pytest.fail.Exception, match="last handed to the writer"):
+        async with sharing_demos(db, admin_role, "the writer") as shared:
+            world = await shared(variant)
+            world.tenant.directory_show_grades = True
+            await db.commit()
+
+    async with sharing_demos(db, admin_role, "a reader") as shared:
+        assert (await shared(variant)).tenant.id != world.tenant.id

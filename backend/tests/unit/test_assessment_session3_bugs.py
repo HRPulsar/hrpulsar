@@ -817,7 +817,7 @@ async def test_hrp112_results_admin_unrestricted(
     )
 
     results = await service.get_results(
-        db, tenant.id, uuid.UUID(str(a["id"]))
+        db, tenant.id, uuid.UUID(str(a["id"])), visible_employee_ids=None
     )
     assert isinstance(results, list)
 

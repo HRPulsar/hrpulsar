@@ -19,30 +19,20 @@ the test surface is just the spec from HRP-153 + the reporter's
 from datetime import UTC, date, datetime, timedelta
 
 import pytest_asyncio
-from app.modules.assessment.models import Assessment, AssessmentStatus
+from app.modules.assessment.models import Assessment, AssessmentType
 from app.modules.competence.models import Competence, CompetenceGroup, SkillLevel
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.employee.competence_overview import compute_competence_overview
 from app.modules.employee.models import Employee
 from app.modules.grade_system.models import GradeCompetenceLink, GradeSpecialization
 from app.modules.position.models import Position
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest_asyncio.fixture
-async def done_status(db: AsyncSession):
-    from sqlalchemy import select
-
-    result = await db.execute(
-        select(AssessmentStatus).where(AssessmentStatus.code == "done")
-    )
-    status = result.scalar_one_or_none()
-    if status is None:
-        status = AssessmentStatus(code="done", title="Done", sequence=6)
-        db.add(status)
-        await db.commit()
-        await db.refresh(status)
-    return status
+async def done_status(assessment_statuses):
+    return assessment_statuses["done"]
 
 
 @pytest_asyncio.fixture
@@ -151,20 +141,9 @@ async def _make_assessment(
     *,
     completed_at: datetime,
 ) -> Assessment:
-    # Bootstrap minimal assessment_types row if missing.
-    from app.modules.assessment.models import AssessmentType
-    from sqlalchemy import select
-
-    type_result = await db.execute(
-        select(AssessmentType).where(AssessmentType.code == "self")
-    )
-    atype = type_result.scalar_one_or_none()
-    if atype is None:
-        atype = AssessmentType(code="self", title="Self assessment")
-        db.add(atype)
-        await db.commit()
-        await db.refresh(atype)
-
+    atype = (
+        await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
+    ).scalar_one()
     a = Assessment(
         tenant_id=tenant.id,
         employee_id=employee.id,
@@ -799,9 +778,9 @@ class TestCompetenceOverview:
         done_status,
         monkeypatch,
     ):
-        # finished_at can be null on legacy rows -- the "latest" selection
-        # falls back to ended_at then updated_at so the row still
-        # populates deterministically.
+        # finished_at can be null on legacy rows -- such an assessment is the
+        # oldest (HRP-1419), but it still fills the row, and the date shown
+        # falls back to ended_at, then updated_at.
         a = await _make_assessment(
             db,
             tenant,
@@ -849,6 +828,7 @@ class TestCompetenceOverview:
         # avg(80, 60) = 70
         assert comp_a_row["percent"] == 70
         assert comp_a_row["assessment_id"] == a.id
+        assert comp_a_row["completed_at"] == a.updated_at
 
 
 class TestQueryCounts:

@@ -419,6 +419,69 @@ async def test_at_risk_replays_the_rule_against_the_plans_that_existed_then(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        # (competence, percent, days since it finished or None)
+        pytest.param([("X", 50, 120), ("Y", 90, 100)], (1, 1), id="narrow back then"),
+        pytest.param([("X", 50, 120), ("X", 90, 100)], (0, 0), id="closed back then"),
+        pytest.param([("X", 50, 120), ("X", 90, 10)], (1, 0), id="closed since"),
+        pytest.param([("X", 90, 120), ("X", 50, 10)], (0, 1), id="opened since"),
+        pytest.param([("X", 50, None)], (0, 1), id="undated"),
+    ],
+)
+async def test_at_risk_reads_the_latest_result_of_each_competence_then_and_now(
+    db: AsyncSession,
+    tenant,
+    assessment_statuses,
+    assessment_types,
+    results,
+    expected,
+):
+    """HRP-1419: both sides of the tile follow the rule of the dashboard."""
+    from app.modules.assessment.models import Assessment, AssessmentResult
+    from app.modules.competence.models import Competence, CompetenceGroup
+
+    emp = await _employee(db, tenant)
+    group = CompetenceGroup(tenant_id=tenant.id, title="G")
+    db.add(group)
+    await db.flush()
+    comps = {
+        title: Competence(tenant_id=tenant.id, group_id=group.id, title=title)
+        for title in ("X", "Y")
+    }
+    db.add_all(comps.values())
+    await db.flush()
+    for title, percent, days in results:
+        a = Assessment(
+            tenant_id=tenant.id,
+            title="Review",
+            employee_id=emp.id,
+            type_id=assessment_types["self"].id,
+            status_id=assessment_statuses["done"].id,
+            initiator_id=emp.user_id,
+            finished_at=(
+                None if days is None else datetime.now(UTC) - timedelta(days=days)
+            ),
+        )
+        db.add(a)
+        await db.flush()
+        db.add(
+            AssessmentResult(
+                assessment_id=a.id,
+                competence_id=comps[title].id,
+                avg_score=2.0,
+                percent=percent,
+            )
+        )
+    await db.commit()
+
+    metrics = _by_code(await hr_metrics(db, tenant.id, None, days=90))
+
+    assert (metrics["at_risk"]["before"], metrics["at_risk"]["now"]) == expected
+
+
+@pytest.mark.asyncio
 async def test_avg_match_is_the_mean_of_the_stored_scores(db: AsyncSession, tenant):
     a = await _employee(db, tenant, "A")
     b = await _employee(db, tenant, "B")

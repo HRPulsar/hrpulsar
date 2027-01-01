@@ -150,6 +150,13 @@ class AssessmentRead(BaseModel):
     # HRP-185: true while a reviewer is editing per-indicator Totals.
     # Participant submissions are blocked at the API while the flag is on.
     calibration_in_progress: bool = False
+    # HRP-1226: what the caller may do with this assessment, decided by
+    # ``scope.assessment_access``. The client reads these and derives
+    # nothing from the role, the status or the participants.
+    can_manage: bool = False
+    can_view_results: bool = False
+    # The self-versus-manager gap follows this one too.
+    can_view_detailed_results: bool = False
     model_config = {"from_attributes": True}
 
 
@@ -165,6 +172,8 @@ class AssessmentDetail(AssessmentRead):
     # declared here the response model silently dropped it, so the client
     # never saw the lock. No column, no migration: it is computed per read.
     has_calibrated_totals: bool = False
+    # HRP-1226: who started the assessment; the email when the name is empty.
+    initiator_name: str | None = None
     participants: list[ParticipantRead] = []
     competence_ids: list[uuid.UUID] = []
     competences: list[AssessmentCompetenceRead] = []
@@ -668,6 +677,8 @@ class BulkStatusSkipReasons(BaseModel):
     no_completed_participant: int = 0
     not_in_on_review: int = 0
     manual_in_progress_not_allowed: int = 0
+    # HRP-1226: the caller's own assessment, started by somebody else.
+    own_assessment: int = 0
 
 
 class BulkStatusChangeResult(BaseModel):

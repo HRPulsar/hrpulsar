@@ -37,18 +37,11 @@ RECRUITMENT = BACKEND / "app" / "modules" / "recruitment"
 SCAN_SKIP_FILES = frozenset({"e2e_seed.py"})
 
 # GET handlers that legitimately carry no authentication at all. Each one
-# takes a 256-bit opaque token and sits behind the per-IP limiter in
-# ``routers/common.py``: candidate consent, invited-evaluator canvas,
-# shared report links. Adding a name here must be a deliberate decision —
-# that is the whole point of the list.
+# takes a 256-bit opaque token and sits behind a per-IP limiter: candidate
+# consent, the invited evaluator's form, shared report links. Adding a name
+# here must be a deliberate decision — that is the whole point of the list.
 UNAUTHENTICATED_GET_ALLOWLIST = frozenset(
     {
-        # 256-bit opaque token in the path, per-IP limiter from
-        # ``routers/common.py``: candidate consent, invited-evaluator
-        # canvas, shared report links.
-        "assessments.py::get_invite",
-        "assessments.py::get_invite_canvas",
-        "assessments.py::get_invite_context",
         "consents.py::get_consent_by_token",
         "reports.py::open_shared_report",
         "manager_assessment_router.py::public_get_endpoint",

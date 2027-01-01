@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.celery_app import celery
-from app.modules.ai.tasks import _run_with_async_session
+from app.core.task_runner import run_with_async_session
 from app.modules.public_check import service
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ async def execute_check(
 @celery.task(bind=True, max_retries=0, name="public_check.run")
 def run_check(self, check_id_str: str) -> dict[str, Any]:
     check_id = uuid.UUID(check_id_str)
-    return _run_with_async_session(lambda sf: execute_check(sf, check_id))
+    return run_with_async_session(lambda sf: execute_check(sf, check_id))
 
 
 @celery.task(name="public_check.purge_expired")
@@ -60,6 +60,6 @@ def purge_expired() -> dict[str, int]:
         async with session_factory() as db:
             return await service.purge_expired(db)
 
-    result = _run_with_async_session(_purge)
+    result = run_with_async_session(_purge)
     logger.info("public check purge: %s", result)
     return result

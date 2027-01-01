@@ -182,7 +182,7 @@ class TestCorpus:
             assert 2 <= len(runs) <= 6, question["title"]
         system = prompts.build_system_prompt(catalog_data.PRIMITIVES)
         assert "`phase`: a short name, one to three words" in system
-        assert prompts.PROMPT_VERSION == "v2work.v16"
+        assert prompts.PROMPT_VERSION == "v2work.v17"
 
     def test_the_classification_takes_a_known_area_and_drops_the_rest(self):
         """HRP-1281: a key off the list, in another case or empty costs the
@@ -205,7 +205,7 @@ class TestCorpus:
         assert all(f"`{key}`" in task for key in SUBJECT_AREAS)
         used = {s["subject_area"] for _q, a in _examples.EXAMPLES for s in a["steps"]}
         assert None in used and used - {None} <= set(SUBJECT_AREAS)
-        assert prompts.PROMPT_VERSION == "v2work.v16"
+        assert prompts.PROMPT_VERSION == "v2work.v17"
 
     def test_a_reclassification_request_says_what_the_comment_may_do(self):
         """HRP-1328: the comment gives codes to a step that had none, changes
@@ -272,7 +272,7 @@ class TestCorpus:
             "A code you cannot tie to a fragment of the description gets "
             "confidence 0.5 or lower" in task
         )
-        assert prompts.PROMPT_VERSION == "v2work.v16"
+        assert prompts.PROMPT_VERSION == "v2work.v17"
 
     def test_a_phase_is_trimmed_and_cut_not_refused(self):
         """A paid answer is not failed over a stage name: blank is none and
@@ -623,7 +623,7 @@ class TestWorker:
     @pytest.mark.parametrize(
         "code", ["ai_no_allowed_processor", "ai_model_unavailable"]
     )
-    async def test_a_processor_refusal_keeps_its_own_code(
+    async def test_a_refusal_is_the_code_of_the_session(
         self, db, tenant, user, primitives, session_factory, monkeypatch, code
     ):
         # Review 01.10 (HRP-1005): a workspace whose processor list allows
@@ -632,8 +632,10 @@ class TestWorker:
         from app.core.errors import AppError
         from app.modules.ai import providers as ai_providers
 
+        refusal = AppError(code, 409, model="m")
+
         async def refuse(*_a, **_k):
-            raise AppError(code, 409, model="m")
+            raise refusal
 
         monkeypatch.setattr(ai_providers, "resolve_generation_target", refuse)
         c = await _container(db, tenant, user)
@@ -641,7 +643,7 @@ class TestWorker:
         result = await tasks.execute_session(session_factory, sess.id)
         assert result["status"] == "error"
         await db.refresh(sess)
-        assert sess.error_code == "no_allowed_processor"
+        assert (sess.error_code, sess.error_message) == (code, refusal.detail)
 
     async def test_failure_marks_error_without_payload(
         self, db, tenant, user, primitives, session_factory, monkeypatch
@@ -1165,6 +1167,9 @@ class TestApply:
         # HRP-1281: so does the area, as the model's, not a hand pick.
         assert [s["subject_area"] for s in steps] == ["legal", None, None]
         assert [r["subject_area"] for r in rows] == ["legal", None, None]
+        # HRP-1383: a session from before the mark carries no such keys.
+        assert "by_code" not in sess.payload["steps"][0]
+        assert {(s["by_code"], s["code_name"]) for s in steps} == {(False, None)}
         assert manual["id"] not in {s["id"] for s in steps}
         await db.refresh(c)
         assert c.source == "ai"

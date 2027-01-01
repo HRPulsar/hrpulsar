@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
+import { EmployeeCombobox } from "@/components/employee-combobox";
 import { EmployeeSummaryLine } from "@/components/employee/employee-summary-line";
 import {
   PDP_STATUS_OPTIONS,
@@ -18,7 +19,6 @@ import type {
   AssessmentDetail,
   DictionaryItem,
   Employee,
-  EmployeeList,
   GradeOption,
   PDP,
   Position,
@@ -46,7 +46,7 @@ import { Hint } from "@/components/ui/hint";
 import { MultiSelectFilter } from "@/components/multi-select-filter";
 import { usePermissions } from "@/hooks/use-permissions";
 import { SectionTabs, useSectionTab, useTodoCount } from "@/components/section-tabs";
-import { readCreateDeepLink } from "@/lib/employee-actions";
+import { loadDeepLinkEmployee, readCreateDeepLink } from "@/lib/employee-actions";
 import { toast } from "sonner";
 import Link from "next/link";
 import { Info, MoreHorizontal, Plus, Search, X } from "lucide-react";
@@ -58,6 +58,9 @@ import {
   parseFinishedDays,
   sortPdpsForList,
 } from "@/lib/pdp-filters";
+
+/** What `PDPCreate.title` accepts. */
+const PDP_TITLE_MAX = 100;
 
 const emptyForm = {
   title: "",
@@ -111,7 +114,6 @@ function DevelopmentList({
   const tRef = useTranslations("reference");
   const router = useRouter();
   const [pdps, setPdps] = useState<PDP[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [specializations, setSpecializations] = useState<DictionaryItem[]>([]);
   // HRP-293: grade options are server-side — chains of the selected
   // specialization minus tenant-deactivated grades (include_id keeps a
@@ -125,6 +127,10 @@ function DevelopmentList({
   // afterwards instead of a list the user did not ask to see.
   const [openedFromCard, setOpenedFromCard] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  const [createEmployee, setCreateEmployee] = useState<Employee | null>(null);
+  // The picked employee's specialization and grade are still on their way.
+  // Whatever makes that prefill stale also answers for this flag.
+  const [prefilling, setPrefilling] = useState(false);
 
   // HRP-292: the dropdowns offer only active dictionary items; a value
   // pre-filled from the employee's position stays selectable even if it
@@ -183,13 +189,11 @@ function DevelopmentList({
 
   async function load() {
     try {
-      const [pdpData, empData, specData] = await Promise.all([
+      const [pdpData, specData] = await Promise.all([
         api.get<PDP[]>(tab === "all" ? "/pdp" : `/pdp?tab=${tab}`),
-        api.get<EmployeeList>("/employees?limit=100"),
         api.get<DictionaryItem[]>("/dictionaries/specialization").catch(() => []),
       ]);
       setPdps(pdpData);
-      setEmployees(empData.items);
       setSpecializations(specData);
       setLoadError(false);
     } catch {
@@ -225,6 +229,8 @@ function DevelopmentList({
   // Monotonic token: a slow response for a previously selected
   // specialization must not overwrite the options of the current one.
   const gradeReqSeq = useRef(0);
+  // Leaving the page makes whatever is still on its way stale.
+  useEffect(() => () => void gradeReqSeq.current++, []);
 
   async function loadGradesForSpec(
     specId: string,
@@ -253,14 +259,14 @@ function DevelopmentList({
     // Manual specialization switch invalidates the grade — grades are
     // scoped to their specialization's chains.
     setForm((prev) => ({ ...prev, specialization_id: specId, grade_id: "" }));
+    setPrefilling(false);
     loadGradesForSpec(specId);
   }
 
-  // HRP-660: split out of handleEmployeeChange so the employee card's deep
-  // link gets the same specialization/grade prefill without a second copy
-  // of it. Takes the row rather than an id: the deep link may name someone
-  // the dialog's own (one page deep) employee list does not hold.
+  // HRP-660: a pick in the dialog and the employee card's deep link get the
+  // same specialization/grade prefill.
   async function prefillFromEmployee(emp: Employee) {
+    setCreateEmployee(emp);
     setForm((prev) => ({
       ...prev,
       employee_id: emp.id,
@@ -268,12 +274,16 @@ function DevelopmentList({
       grade_id: "",
     }));
     void loadGradesForSpec("");
+    // Another employee, another specialization or a plain Create since then
+    // asks for its own grades: this position is no longer wanted.
+    const seq = gradeReqSeq.current;
+    setPrefilling(!!emp.position_id);
     if (!emp.position_id) return;
     try {
       const pos = await api.get<Position>(`/positions/${emp.position_id}`);
+      if (seq !== gradeReqSeq.current) return;
       setForm((prev) => ({
         ...prev,
-        employee_id: emp.id,
         specialization_id: pos.specialization_id ?? "",
         // A position grade without a specialization would sit invisible
         // behind the disabled select and leak into the POST — drop it.
@@ -288,38 +298,30 @@ function DevelopmentList({
         // position grade not chained to the specialization is absent
         // from the options and must not linger as an invisible selection.
         // options === null means a newer request superseded this one.
-        if (
-          options &&
-          pos.grade_id &&
-          !options.some((g) => g.id === pos.grade_id)
-        ) {
+        if (!options) return;
+        if (pos.grade_id && !options.some((g) => g.id === pos.grade_id)) {
           setForm((prev) => ({ ...prev, grade_id: "" }));
         }
       }
     } catch {
       // employee position lookup failed — keep manual selection
+      if (seq !== gradeReqSeq.current) return;
     }
+    setPrefilling(false);
   }
 
-  async function handleEmployeeChange(employeeId: string) {
-    const emp = employees.find((e) => e.id === employeeId);
-    if (!emp) {
-      setForm((prev) => ({
-        ...prev,
-        employee_id: employeeId,
-        specialization_id: "",
-        grade_id: "",
-      }));
-      void loadGradesForSpec("");
-      return;
-    }
-    await prefillFromEmployee(emp);
+  function openCreate() {
+    void loadGradesForSpec("");
+    setPrefilling(false);
+    setOpenedFromCard(false);
+    setForm(emptyForm);
+    setCreateEmployee(null);
+    setDeepLinkAssessment(null);
+    setCreateOpen(true);
   }
 
   // HRP-660: `/development?create=1&employee_id=<id>` — the employee card
   // starts a plan here instead of growing its own copy of this dialog.
-  // Waits for the first load: `load()` replaces `employees` wholesale and
-  // would drop an employee fetched ahead of it.
   const deepLinkEmployeeId = useMemo(
     () => readCreateDeepLink(searchParams.toString()),
     // read once on mount — the filter mirror below strips the params
@@ -330,7 +332,8 @@ function DevelopmentList({
   // came out below the bar, so the plan closes exactly this assessment's
   // growth zones instead of the whole grade matrix. POST /pdp has taken an
   // explicit competence list since HRP-665 — only the caller is new.
-  const deepLinkAssessment = useMemo(() => {
+  // State: a plain Create after it is not about that assessment any more.
+  const [deepLinkAssessment, setDeepLinkAssessment] = useState(() => {
     const params = new URLSearchParams(searchParams.toString());
     const assessmentId = params.get("assessment_id");
     const competenceIds = (params.get("competence_ids") ?? "")
@@ -339,9 +342,7 @@ function DevelopmentList({
     return assessmentId && competenceIds.length
       ? { assessmentId, competenceIds }
       : null;
-    // read once on mount — the filter mirror below strips the params
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  });
   // HRP-731 review: competence -> assessed skill level, so plan items keep
   // the level cap the assessment measured at.
   const [assessmentLevels, setAssessmentLevels] = useState<
@@ -354,32 +355,25 @@ function DevelopmentList({
     if (!deepLinkEmployeeId || !canManage) return;
     deepLinkConsumed.current = true;
     void (async () => {
-      let emp = employees.find((e) => e.id === deepLinkEmployeeId);
-      if (!emp) {
-        try {
-          emp = await api.get<Employee>(`/employees/${deepLinkEmployeeId}`);
-        } catch {
-          toast.error(t("errorCreateFailed"));
-          return;
-        }
-        const fetched = emp;
-        setEmployees((prev) =>
-          prev.some((e) => e.id === fetched.id) ? prev : [...prev, fetched],
-        );
+      const seq = gradeReqSeq.current;
+      let emp: Employee;
+      try {
+        emp = await loadDeepLinkEmployee(deepLinkEmployeeId, () => seq === gradeReqSeq.current);
+      } catch {
+        if (seq === gradeReqSeq.current) toast.error(t("errorCreateFailed"));
+        return;
       }
       const name = emp.user_name?.trim() || emp.user_email || "";
-      setOpenedFromCard(true);
-      setCreateOpen(true);
+      // HRP-1257: every deep link names the plan after the employee. Cut here:
+      // the field's maxLength does not apply to a value set from code.
+      const title = t("defaultTitleFor", { name }).slice(0, PDP_TITLE_MAX);
       if (deepLinkAssessment) {
-        // HRP-257: the plan is named after the assessment it answers, and
-        // carries no development specialization / grade — its items come
-        // from the assessment, not from a target position.
-        let title = t("defaultTitleFor", { name });
+        // HRP-257: the plan carries no development specialization / grade —
+        // its items come from the assessment, not from a target position.
         try {
           const source = await api.get<AssessmentDetail>(
             `/assessments/${deepLinkAssessment.assessmentId}`,
           );
-          if (source.title) title = source.title;
           // HRP-731 review: carry each competence's assessed skill level
           // across. Without it the plan attaches every material the
           // competence has, at every level, instead of stopping at the
@@ -393,13 +387,15 @@ function DevelopmentList({
             ),
           );
         } catch {
-          // fall back to the employee-named default and unlevelled items
+          // fall back to unlevelled items
         }
-        setForm({ ...emptyForm, title, employee_id: emp.id });
-        return;
       }
-      setForm({ ...emptyForm, title: t("defaultTitleFor", { name }) });
-      await prefillFromEmployee(emp);
+      if (seq !== gradeReqSeq.current) return;
+      setOpenedFromCard(true);
+      setCreateEmployee(emp);
+      setForm({ ...emptyForm, title, employee_id: emp.id });
+      setCreateOpen(true);
+      if (!deepLinkAssessment) await prefillFromEmployee(emp);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, deepLinkEmployeeId, canManage]);
@@ -509,7 +505,7 @@ function DevelopmentList({
             with nothing on it and no word about why. The action stays
             denied; what changes is that it now says so. */}
         {canManage ? (
-          <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="development-btn-create">
+          <Button size="sm" onClick={openCreate} data-testid="development-btn-create">
             <Plus className="mr-1 h-4 w-4" />
             {t("createPlan")}
           </Button>
@@ -720,29 +716,20 @@ function DevelopmentList({
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
                 placeholder={t("titlePlaceholder")}
-                maxLength={100}
+                maxLength={PDP_TITLE_MAX}
               />
             </div>
             <div className="space-y-2">
               <Label>{tc("employee")}</Label>
               {/* HRP-257: the plan belongs to the assessed employee —
                   not something to re-pick here. */}
-              <Select
-                value={form.employee_id}
-                onValueChange={(val) => handleEmployeeChange(val ?? "")}
+              <EmployeeCombobox
+                value={createEmployee}
+                onValueChange={(employee) => { void prefillFromEmployee(employee); }}
+                placeholder={t("selectEmployee")}
                 disabled={!!deepLinkAssessment}
-              >
-                <SelectTrigger className="w-full" data-testid="development-create-employee">
-                  <SelectValue placeholder={t("selectEmployee")}>
-                    {(() => { const emp = employees.find((e) => e.id === form.employee_id); return emp ? (emp.user_name?.trim() || emp.user_email || emp.position_title) : undefined; })()}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {employees.map((e) => (
-                    <SelectItem key={e.id} value={e.id}>{e.user_name?.trim() || e.user_email || e.position_title}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                data-testid="development-create-employee"
+              />
             </div>
             {/* HRP-257: a plan built from an assessment has no development
                 specialization or grade — its items are the assessment's
@@ -822,7 +809,7 @@ function DevelopmentList({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={saving}>{tc("cancel")}</Button>
-            <Button onClick={handleCreate} disabled={saving} data-testid="development-create-submit">{saving ? t("creating") : t("create")}</Button>
+            <Button onClick={handleCreate} disabled={saving || prefilling} data-testid="development-create-submit">{saving ? t("creating") : prefilling ? tc("loading") : t("create")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -36,6 +36,37 @@ def _capture_publish(monkeypatch):
     return fake
 
 
+def test_a_failed_publish_silences_the_next_ones_for_a_while(monkeypatch):
+    """HRP-1422: with Redis down every event would cost its own timeout."""
+    from app.core import celery_signals
+
+    fake = _capture_publish(monkeypatch)
+    fake.publish.side_effect = ConnectionError("redis down")
+    celery_signals.publish_to_user("t", "u1", {})
+    celery_signals.publish_to_user("t", "u2", {})
+    assert fake.publish.call_count == 1
+
+    monkeypatch.setattr(celery_signals, "_paused_until", 0.0)  # the pause is over
+    celery_signals.publish_to_user("t", "u3", {})
+    assert fake.publish.call_count == 2
+
+
+def test_a_lost_start_does_not_silence_the_result_of_the_task(monkeypatch):
+    """HRP-1422: the screen waits for ``SUCCESS``; muted by the failed
+    ``STARTED`` it reported a timeout five minutes later."""
+    from app.core import celery_signals
+
+    fake = _capture_publish(monkeypatch)
+    fake.publish.side_effect = [ConnectionError("redis down"), 1]
+    sender = _sender({"tenant_id": "t", "user_id": "u"})
+    celery_signals.on_task_prerun(sender=sender, task_id="task-r")
+    celery_signals.on_task_postrun(
+        sender=sender, task_id="task-r", retval={}, state="SUCCESS"
+    )
+    sent = [json.loads(c.args[1])["payload"]["status"] for c in fake.publish.call_args_list]
+    assert sent == ["STARTED", "SUCCESS"]
+
+
 def test_prerun_publishes_started_event(monkeypatch):
     from app.core import celery_signals
 
@@ -61,6 +92,19 @@ def test_prerun_publishes_started_event(monkeypatch):
         "result": None,
         "error": None,
     }
+
+
+def test_publish_to_user_reaches_the_users_channel_and_never_raises(monkeypatch):
+    from app.core import celery_signals
+
+    fake = _capture_publish(monkeypatch)
+    celery_signals.publish_to_user("t1", "u1", {"type": "notification.new"})
+    channel, raw = fake.publish.call_args.args
+    assert channel == "ws:tenant:t1:user:u1"
+    assert json.loads(raw) == {"type": "notification.new"}
+
+    fake.publish.side_effect = ConnectionError("redis down")
+    celery_signals.publish_to_user("t1", "u1", {})
 
 
 def test_postrun_success_publishes_result(monkeypatch):

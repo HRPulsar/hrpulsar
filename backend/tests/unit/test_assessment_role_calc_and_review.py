@@ -288,7 +288,9 @@ class TestRoleMeanCalculation:
         )
         # service.create_assessment auto-adds the self participant for
         # the target employee.
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
         manager = await _add_participant_with_role(
@@ -387,7 +389,9 @@ class TestRoleMeanCalculation:
         a = await _create_360(
             db, tenant, user, employee, competence_id=comp_id, scale=scale
         )
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -425,7 +429,9 @@ class TestRoleMeanCalculation:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await service.change_status(db, tenant.id, a["id"], "on_review")
 
-        detailed = await service.get_detailed_results(db, tenant.id, a["id"])
+        detailed = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         assert len(detailed["competences"]) == 1
         assert detailed["competences"][0]["role_percents"] == {
             "self": 100,
@@ -502,7 +508,9 @@ class TestRoleMeanCalculation:
         db.add(AssessmentCompetence(assessment_id=a["id"], competence_id=comp_b))
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -545,7 +553,9 @@ class TestRoleMeanCalculation:
         await advance_to_in_progress(db, tenant.id, a["id"])
         await service.change_status(db, tenant.id, a["id"], "on_review")
 
-        detailed = await service.get_detailed_results(db, tenant.id, a["id"])
+        detailed = await service.get_detailed_results(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         by_comp = {c["competence_id"]: c for c in detailed["competences"]}
 
         assert by_comp[comp_a]["role_percents"] == {"self": 100, "manager": 50}
@@ -596,7 +606,9 @@ class TestRoleMeanCalculation:
         a_obj.criteria_type = "current_positions"
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -664,7 +676,9 @@ class TestRoleMeanCalculation:
         a_obj.criteria_type = "current_positions"
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -721,7 +735,9 @@ class TestRoleMeanCalculation:
         a_obj.criteria_type = "current_positions"
         await db.commit()
 
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
         await service.change_status(db, tenant.id, a["id"], "sent")
@@ -786,7 +802,9 @@ class TestOnReviewStatus:
         await db.commit()
 
         await service.change_status(db, tenant.id, a["id"], "sent")
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
         # The only participant answers the only indicator → completion
@@ -873,7 +891,9 @@ class TestOnReviewStatus:
         )
 
         await service.change_status(db, tenant.id, a["id"], "sent")
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
         # Only the self participant submits — manager remains pending.
@@ -945,7 +965,9 @@ class TestOnReviewStatus:
         await db.commit()
 
         await service.change_status(db, tenant.id, a["id"], "sent")
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
 
         await service.record_answer(
@@ -1015,7 +1037,9 @@ class TestOnReviewStatus:
         await db.commit()
 
         await service.change_status(db, tenant.id, a["id"], "sent")
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(
             p["id"] for p in detail["participants"] if p["role"] == "self"
         )
@@ -1151,7 +1175,9 @@ class TestOnReviewStatus:
         await db.commit()
 
         await service.change_status(db, tenant.id, a["id"], "sent")
-        detail = await service.get_assessment_detail(db, tenant.id, a["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, a["id"], visible_employee_ids=None
+        )
         self_part_id = next(p["id"] for p in detail["participants"] if p["role"] == "self")
         await service.record_answer(
             db,

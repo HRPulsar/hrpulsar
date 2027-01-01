@@ -322,7 +322,7 @@ async def _compute_candidates_breakdown(
     if comp_rows:
         required_pairs = {(r.competence_id, r.skill_level_id) for r in comp_rows}
         last_map = await _last_passed_percents(db, employee_ids, required_pairs)
-    threshold = card.match_percent if card.match_percent is not None else 80
+    threshold = card.match_percent
     current_pos_cache: dict[uuid.UUID, Position | None] = {}
     # HRP-665: plan state per candidate row, resolved in one statement.
     pdp_status_by_emp: dict[uuid.UUID, str] = {}

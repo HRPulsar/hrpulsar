@@ -15,13 +15,16 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from typing import Any
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket
 
 from app.config import settings
+from app.core.redis import LIVE_EVENT_PAUSE_S, LIVE_EVENT_TIMEOUT_S, redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +47,10 @@ class ConnectionManager:
         self._tenant_sockets: dict[str, set[WebSocket]] = defaultdict(set)
         self._redis: aioredis.Redis | None = None
         self._listener_task: asyncio.Task[None] | None = None
+        self._paused_until = 0.0
 
     async def _get_client(self) -> aioredis.Redis:
+        """The listener's client; publishing in the same process shares it."""
         if self._redis is None:
             self._redis = aioredis.from_url(settings.redis_url, decode_responses=True)
         return self._redis
@@ -72,21 +77,64 @@ class ConnectionManager:
             if not tenant_sockets:
                 self._tenant_sockets.pop(tenant_id, None)
 
-    async def publish_to_user(
-        self, tenant_id: str, user_id: str, payload: dict[str, Any]
+    async def _publish(
+        self, channel: str, payload: dict[str, Any], *, heed_pause: bool = True
     ) -> None:
+        message = json.dumps(payload)
+        if heed_pause and time.monotonic() < self._paused_until:
+            return
         try:
-            client = await self._get_client()
-            await client.publish(user_channel(tenant_id, user_id), json.dumps(payload))
+            async with asyncio.timeout(LIVE_EVENT_TIMEOUT_S):
+                await self._send(channel, message)
+        except Exception:
+            self._paused_until = time.monotonic() + LIVE_EVENT_PAUSE_S
+            raise
+
+    @contextlib.asynccontextmanager
+    async def one_client(self) -> AsyncIterator[None]:
+        """One connection for a run of events a worker sends in a row."""
+        if self._redis is not None:
+            yield
+            return
+        async with redis_client() as self._redis:
+            try:
+                yield
+            finally:
+                self._redis = None
+
+    async def _send(self, channel: str, message: str) -> None:
+        if self._redis is not None:
+            await self._redis.publish(channel, message)
+            return
+        # No listener here: a Celery worker, where every task is a new event
+        # loop. A client kept between them is bound to a closed one: the event
+        # still left, but reading the reply raised, and every second task
+        # logged a failure. This one lives as long as the call (HRP-1422).
+        async with redis_client() as client:
+            await client.publish(channel, message)
+
+    async def publish_to_user(
+        self,
+        tenant_id: str,
+        user_id: str,
+        payload: dict[str, Any],
+        *,
+        heed_pause: bool = True,
+    ) -> None:
+        """``heed_pause=False`` sends even right after a failed publish: for
+        events the screen that started the work is waiting for."""
+        try:
+            await self._publish(
+                user_channel(tenant_id, user_id), payload, heed_pause=heed_pause
+            )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("ws publish_to_user failed: %s", exc)
+            logger.warning("ws publish_to_user failed: %r", exc)
 
     async def publish_to_tenant(self, tenant_id: str, payload: dict[str, Any]) -> None:
         try:
-            client = await self._get_client()
-            await client.publish(tenant_channel(tenant_id), json.dumps(payload))
+            await self._publish(tenant_channel(tenant_id), payload)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("ws publish_to_tenant failed: %s", exc)
+            logger.warning("ws publish_to_tenant failed: %r", exc)
 
     async def _send_local(self, sockets: set[WebSocket], message: str) -> None:
         for ws in list(sockets):

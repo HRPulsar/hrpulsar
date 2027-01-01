@@ -17,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import ai_usage_hooks
 from app.core.celery_app import celery
-from app.modules.ai.tasks import _run_with_async_session
+
+# Under its old local name: the task below calls it, and tests swap it here.
+from app.core.task_runner import run_with_async_session as _run_with_async_session
 from app.modules.primitives import mapping_service
 
 logger = logging.getLogger(__name__)

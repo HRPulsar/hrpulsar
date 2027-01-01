@@ -18,6 +18,13 @@ import redis.asyncio as aioredis
 
 from app.config import settings
 
+# Live events are best effort and sent from inside a request, and the client has
+# no timeout of its own: a Redis host that stays silent held the caller for good.
+# One event waits this long, and the failure silences the next ones for the
+# pause, so a notice to forty people costs one wait. The bell polls for the rest.
+LIVE_EVENT_TIMEOUT_S = 2
+LIVE_EVENT_PAUSE_S = 5
+
 
 @asynccontextmanager
 async def redis_client() -> AsyncIterator[aioredis.Redis]:

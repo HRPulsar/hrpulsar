@@ -1,17 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
-import { dictionaryItemLabel } from "@/lib/reference-labels";
-import type {
-  AssessmentGroupDetail,
-  DictionaryItem,
-  Division,
-  Employee,
-  EmployeeList,
-  PositionList,
-} from "@/lib/types";
+import type { AssessmentGroupDetail } from "@/lib/types";
+import { EmployeeMultiPicker } from "@/components/employee-multi-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -31,7 +24,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, Users } from "lucide-react";
 import { isPastDeadline, todayLocalISO } from "@/lib/deadline";
@@ -58,7 +50,6 @@ export function MassCreateDialog({
 }: MassCreateDialogProps) {
   const t = useTranslations("assessments");
   const tc = useTranslations("common");
-  const tRef = useTranslations("reference");
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
 
@@ -68,19 +59,6 @@ export function MassCreateDialog({
   const [endedAt, setEndedAt] = useState("");
 
   // Step 2: employee selection
-  const [divisions, setDivisions] = useState<Division[]>([]);
-  const [positions, setPositions] = useState<{ id: string; title: string }[]>([]);
-  const [specializations, setSpecializations] = useState<DictionaryItem[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loadingEmployees, setLoadingEmployees] = useState(false);
-
-  const [filterDivision, setFilterDivision] = useState("");
-  const [filterPosition, setFilterPosition] = useState("");
-  const [filterSpecialization, setFilterSpecialization] = useState("");
-  const selectedFilterSpec = filterSpecialization
-    ? specializations.find((s) => s.id === filterSpecialization)
-    : undefined;
-
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const typeOptions = useMemo(
@@ -91,97 +69,17 @@ export function MassCreateDialog({
     [t],
   );
 
-  // Load filter options on open
-  useEffect(() => {
-    if (!open) return;
-    Promise.all([
-      api.get<Division[]>("/divisions").catch(() => []),
-      // HRP-225: /employees/positions was removed with the structured
-      // Position entity — filter by position id via /positions instead.
-      api
-        .get<PositionList>("/positions?limit=500&is_active=true")
-        .then((r) => r.items.map((p) => ({ id: p.id, title: p.title })))
-        .catch(() => []),
-      api.get<DictionaryItem[]>("/dictionaries/specialization").catch(() => []),
-    ]).then(([divs, pos, specs]) => {
-      setDivisions(divs);
-      setPositions(pos);
-      setSpecializations(specs);
-    });
-  }, [open]);
-
-  // Load employees when filters change. The sequence guard drops stale
-  // responses so select-all never acts on a superseded filter's cohort.
-  const reqSeq = useRef(0);
-  const loadEmployees = useCallback(async () => {
-    const seq = ++reqSeq.current;
-    setLoadingEmployees(true);
-    try {
-      const params = new URLSearchParams();
-      params.set("status", "active");
-      params.set("limit", "100");
-      if (filterDivision) params.set("division_id", filterDivision);
-      if (filterPosition) params.set("position_id", filterPosition);
-      if (filterSpecialization)
-        params.set("specialization_id", filterSpecialization);
-      const data = await api.get<EmployeeList>(`/employees?${params}`);
-      if (seq !== reqSeq.current) return;
-      setEmployees(data.items);
-    } catch {
-      // ignore
-    } finally {
-      if (seq === reqSeq.current) setLoadingEmployees(false);
-    }
-  }, [filterDivision, filterPosition, filterSpecialization]);
-
-  useEffect(() => {
-    if (open && step === 2) {
-      loadEmployees();
-    }
-  }, [open, step, loadEmployees]);
-
   function reset() {
     setStep(1);
     setTitle("");
     setTypeCode("360");
     setEndedAt("");
-    setFilterDivision("");
-    setFilterPosition("");
-    setFilterSpecialization("");
     setSelectedIds(new Set());
-    setEmployees([]);
   }
 
   function handleClose(val: boolean) {
     if (!val) reset();
     onOpenChange(val);
-  }
-
-  function toggleEmployee(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function toggleAll() {
-    const allVisible = employees.map((e) => e.id);
-    const allSelected = allVisible.every((id) => selectedIds.has(id));
-    if (allSelected) {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        allVisible.forEach((id) => next.delete(id));
-        return next;
-      });
-    } else {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        allVisible.forEach((id) => next.add(id));
-        return next;
-      });
-    }
   }
 
   async function handleCreate() {
@@ -220,27 +118,9 @@ export function MassCreateDialog({
     }
   }
 
-  const allVisibleSelected =
-    employees.length > 0 &&
-    employees.every((e) => selectedIds.has(e.id));
-
-  // Flatten division tree for dropdown
-  function flattenDivisions(divs: Division[], depth = 0): { id: string; name: string; depth: number }[] {
-    const result: { id: string; name: string; depth: number }[] = [];
-    for (const d of divs) {
-      result.push({ id: d.id, name: d.name, depth });
-      if (d.children?.length) {
-        result.push(...flattenDivisions(d.children, depth + 1));
-      }
-    }
-    return result;
-  }
-
-  const flatDivisions = flattenDivisions(divisions);
-
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg" data-testid="assessments-modal-mass-create">
+      <DialogContent className="sm:max-w-2xl" data-testid="assessments-modal-mass-create">
         <DialogHeader>
           <DialogTitle>
             {step === 1 && t("massStep1Title")}
@@ -301,121 +181,15 @@ export function MassCreateDialog({
           </div>
         )}
 
-        {step === 2 && (
-          <div className="space-y-4">
-            {/* Filters */}
-            <div className="grid grid-cols-3 gap-2">
-              <Select value={filterDivision} onValueChange={setFilterDivision}>
-                <SelectTrigger className="w-full" data-testid="assessments-mass-select-division">
-                  <SelectValue placeholder={t("filterDivision")}>
-                    {filterDivision
-                      ? flatDivisions.find((d) => d.id === filterDivision)?.name
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allDivisions")}</SelectItem>
-                  {flatDivisions.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {"  ".repeat(d.depth)}{d.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select value={filterPosition} onValueChange={setFilterPosition}>
-                <SelectTrigger className="w-full" data-testid="assessments-mass-select-position">
-                  <SelectValue placeholder={t("filterPosition")}>
-                    {filterPosition
-                      ? positions.find((p) => p.id === filterPosition)?.title
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allPositions")}</SelectItem>
-                  {positions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={filterSpecialization}
-                onValueChange={setFilterSpecialization}
-              >
-                <SelectTrigger className="w-full" data-testid="assessments-mass-select-specialization">
-                  <SelectValue placeholder={t("filterSpecialization")}>
-                    {selectedFilterSpec
-                      ? dictionaryItemLabel(tRef, selectedFilterSpec)
-                      : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">{t("allSpecializations")}</SelectItem>
-                  {specializations.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {dictionaryItemLabel(tRef, s)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Select all + employee list */}
-            <div className="rounded-md border">
-              <div className="flex items-center gap-2 border-b px-3 py-2">
-                <Checkbox
-                  data-testid="assessments-mass-checkbox-select-all"
-                  checked={allVisibleSelected}
-                  disabled={loadingEmployees || employees.length === 0}
-                  onCheckedChange={toggleAll}
-                />
-                <span className="text-sm text-muted-foreground">
-                  {t("selectAll", { count: employees.length })}
-                </span>
-              </div>
-              <div className="max-h-56 overflow-y-auto">
-                {loadingEmployees ? (
-                  <div className="py-6 text-center text-sm text-muted-foreground">
-                    {tc("loading")}
-                  </div>
-                ) : employees.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-muted-foreground">
-                    {t("noEmployeesMatch")}
-                  </div>
-                ) : (
-                  employees.map((e) => (
-                    <label
-                      key={e.id}
-                      className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted"
-                    >
-                      <Checkbox
-                        checked={selectedIds.has(e.id)}
-                        onCheckedChange={() => toggleEmployee(e.id)}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">
-                          {e.user_name?.trim() || e.user_email || "—"}
-                        </div>
-                        <div className="truncate text-xs text-muted-foreground">
-                          {[e.position_title, e.division_name]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </div>
-                    </label>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {selectedIds.size > 0 && (
-              <p className="text-sm font-medium">
-                {t("employeesSelected", { count: selectedIds.size })}
-              </p>
-            )}
-          </div>
-        )}
+        {/* Mounted through every step, so going back finds the filters and
+            the search text as they were left. */}
+        <div className={step === 2 ? "min-w-0" : "hidden"}>
+          <EmployeeMultiPicker
+            value={selectedIds}
+            onChange={setSelectedIds}
+            testIdPrefix="assessments-mass"
+          />
+        </div>
 
         {step === 3 && (
           <div className="space-y-3">

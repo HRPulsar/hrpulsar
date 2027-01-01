@@ -34,7 +34,7 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeGuard
+from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -44,7 +44,10 @@ from app.core import ai_usage_hooks, billing_hooks
 from app.core.celery_app import celery
 from app.core.errors import AppError, exception_summary
 from app.core.redis import redis_client
-from app.modules.ai.tasks import _run_with_async_session
+
+# Under its old local name: the tasks below call it, and tests swap it here.
+from app.core.task_runner import run_with_async_session as _run_with_async_session
+from app.modules.ai import runtime as ai_runtime
 from app.modules.work import prompts
 from app.modules.work.models import (
     ERROR_CODES,
@@ -185,7 +188,9 @@ async def _broadcast(
             payload["payload"]["error_code"] = error_code
         if error_message:
             payload["payload"]["error_message"] = error_message
-        await manager.publish_to_user(str(sess.tenant_id), str(sess.user_id), payload)
+        await manager.publish_to_user(
+            str(sess.tenant_id), str(sess.user_id), payload, heed_pause=False
+        )
     except Exception:  # noqa: BLE001
         logger.exception("work decomposition ws broadcast failed")
 
@@ -214,15 +219,6 @@ async def _terminate(
     return {"status": "error", "session_id": str(sess.id), "error_code": error_code}
 
 
-def _is_refusal(exc: BaseException) -> TypeGuard[AppError]:
-    """No AI provider allowed (HRP-1005), or the model gone with no
-    replacement (HRP-987): the reason is the message, a retry fixes nothing."""
-    return isinstance(exc, AppError) and exc.code in (
-        "ai_no_allowed_processor",
-        "ai_model_unavailable",
-    )
-
-
 async def _force_terminate_running(
     session_factory: async_sessionmaker[AsyncSession],
     session_id: uuid.UUID,
@@ -239,12 +235,10 @@ async def _force_terminate_running(
             return
         if tokens_used is not None:
             sess.tokens_used = tokens_used
-        if _is_refusal(exc):
+        if ai_runtime.is_refusal(exc):
             # A refusal with a reason (HRP-1005): "crashed" would send the
             # reader to try again, which changes nothing.
-            await _terminate(
-                db, sess, error_code="no_allowed_processor", message=str(exc.detail)
-            )
+            await _terminate(db, sess, error_code=exc.code, message=str(exc.detail))
             return
         await _terminate(
             db,
@@ -352,9 +346,9 @@ def _failure_message(exc: RuntimeError, phase: str) -> tuple[str, str]:
 
 # --- The two calls ----------------------------------------------------------
 # Both raise ``RuntimeError(error_code)`` after the retry budget, like
-# ``_generate_with_retries`` they wrap. ``container`` is the snapshot dict
-# (type / title / description / goal), ``primitives`` the active catalog
-# rows in catalog order.
+# ``ai_runtime.generate_with_retries`` they wrap. ``container`` is the
+# snapshot dict (type / title / description / goal), ``primitives`` the
+# active catalog rows in catalog order.
 
 
 def _language(tenant_settings: Any) -> str:
@@ -471,8 +465,6 @@ async def split_steps(
     the worker ends the run unbilled and releases its hold. The second call
     is made only while ``still_wanted()`` - the run was not cancelled during
     the first - and samples: a pinned request would repeat the answer."""
-    from app.modules.ai_competence_generation.tasks import _generate_with_retries
-
     language = f"{_language(tenant_settings)} {prompts.LANGUAGE_RULE}"
     attempts: tuple[tuple[str, dict[str, Any]], ...] = (
         ("", DETERMINISTIC_GENERATION),
@@ -483,7 +475,7 @@ async def split_steps(
             # Not an error code: the run is already over, and the worker's
             # handler returns its status as it finds it.
             raise RuntimeError("cancelled")
-        parsed, _ = await _generate_with_retries(
+        parsed, _ = await ai_runtime.generate_with_retries(
             # Restated last: the JSON schema and the English examples come
             # after the system prompt and would otherwise out-argue the
             # directive.
@@ -534,11 +526,9 @@ async def classify_steps(
     list, one entry per step in order. With ``only`` (a 0-based index) the
     same prompt classifies that one step, the rest being context, and the
     result is a one-element list."""
-    from app.modules.ai_competence_generation.tasks import _generate_with_retries
-
     language = _language(tenant_settings)
     schema = classification_schema(1 if only is not None else len(steps))
-    parsed, _ = await _generate_with_retries(
+    parsed, _ = await ai_runtime.generate_with_retries(
         user_prompt=(
             f"{prompts.build_classify_user_prompt(container, steps, only=only, comment=comment)}"
             f"\n\n{language}"
@@ -681,7 +671,6 @@ async def _execute_body(
     session_factory: async_sessionmaker[AsyncSession], session_id: uuid.UUID
 ) -> dict[str, Any]:
     from app.modules.ai import llm_client
-    from app.modules.ai import providers as ai_providers
     from app.modules.ai_settings import service as ai_settings_service
     from app.modules.primitives.models import Primitive
 
@@ -771,7 +760,7 @@ async def _execute_body(
                     error_code=exc.code if exc.code in ERROR_CODES else "service_error",
                     message="Could not start the decomposition",
                 )
-        credentials = await ai_providers.resolve_generation_target(
+        credentials = await ai_runtime.resolve_credentials(
             db, sess.tenant_id, effective_model
         )
         call: dict[str, Any] = {
@@ -961,6 +950,14 @@ async def _release_skill_hold(
     )
 
 
+def _skill_failure(exc: Exception) -> tuple[str, str]:
+    """``(message, code)`` of a failed generation: a refusal says why, of
+    anything else a reader gets the class name."""
+    if ai_runtime.is_refusal(exc):
+        return str(exc.detail), exc.code
+    return type(exc).__name__, "service_error"
+
+
 async def _fail_skill(
     db: AsyncSession,
     tenant_id: uuid.UUID,
@@ -998,7 +995,12 @@ async def _fail_skill(
     )
     if flipped.scalar_one_or_none() is None:
         await db.rollback()
-        return {"status": "superseded", "skill_id": str(skill_id)}
+        left = await db.scalar(
+            select(WorkStepSkill.id).where(WorkStepSkill.id == skill_id)
+        )
+        # Gone: the breakdown was replaced under a call that failed.
+        status = "missing" if left is None else "superseded"
+        return {"status": status, "skill_id": str(skill_id)}
     await _release_skill_hold(db, tenant_id, skill_id)
     await db.commit()
     return {"status": "failed", "skill_id": str(skill_id), "error": message[:200]}
@@ -1011,9 +1013,9 @@ async def _execute_skill_body(
     cost: float | None,
 ) -> dict[str, Any]:
     from app.modules.ai import llm_client
-    from app.modules.ai import providers as ai_providers
     from app.modules.ai_settings import service as ai_settings_service
     from app.modules.ai_workforce import service as agents_service
+    from app.modules.bot_skills import service as bot_skills_service
     from app.modules.primitives.models import Primitive
     from app.modules.work import coverage, skills
     from app.modules.work.models import WorkContainer, WorkStep, WorkStepPrimitive
@@ -1086,9 +1088,7 @@ async def _execute_skill_body(
         prompt = skills.build_user_prompt(
             container=container, step=step, primitives=primitives, indicators=indicators
         )
-        credentials = await ai_providers.resolve_generation_target(
-            db, row.tenant_id, model
-        )
+        credentials = await ai_runtime.resolve_credentials(db, row.tenant_id, model)
         pack_code, tenant_id, user_id = pack["code"], row.tenant_id, row.generated_by_id
         ai_usage_hooks.bind(
             tenant_id=tenant_id,
@@ -1098,7 +1098,10 @@ async def _execute_skill_body(
             entity_id=container.id,
             work_unit_id=ai_usage_hooks.work_unit_id_or(skill_id),
         )
-        title = step.title
+        title, step_id, container_id = step.title, step.id, container.id
+        # HRP-1363: the text this generation replaces; the library takes it
+        # into the history when it never got it.
+        previous_body = row.content
         # Last statement before the LLM call: the commit releases the
         # connection, so the idle-in-transaction timeout cannot kill it
         # under a long call. Nothing may touch ``db`` until the call ends.
@@ -1121,7 +1124,7 @@ async def _execute_skill_body(
                 tenant_id,
                 skill_id,
                 claimed_at,
-                type(exc).__name__,
+                *_skill_failure(exc),
                 tokens_used=llm_client.tokens_used(calls),
             )
         assert isinstance(parsed, GeneratedSkillSchema)
@@ -1133,6 +1136,16 @@ async def _execute_skill_body(
             parsed.body,
             fallback_name=title,
         )
+        # HRP-1363: the process, then the step, before the skill row below -
+        # the order a new breakdown takes them in. The library's foreign keys
+        # lock both anyway, and after the row that would be a deadlock.
+        for held in (
+            select(WorkContainer.id).where(WorkContainer.id == container_id),
+            select(WorkStep.id).where(WorkStep.id == step_id),
+        ):
+            if await db.scalar(held.with_for_update(read=True, key_share=True)) is None:
+                await db.rollback()  # the breakdown was replaced meanwhile
+                return {"status": "missing", "skill_id": str(skill_id)}
         # Guarded on the claim stamp, not merely on the status: a run
         # restarted after this one was read as stale holds the same row,
         # and the older answer must be dropped unbilled rather than
@@ -1161,6 +1174,17 @@ async def _execute_skill_body(
         if flipped.scalar_one_or_none() is None:
             await db.rollback()
             return {"status": "superseded", "skill_id": str(skill_id)}
+        # In the transaction that charges: a version nobody could write is a
+        # generation nobody pays for.
+        await bot_skills_service.record_generated(
+            db,
+            tenant_id=tenant_id,
+            step_id=step_id,
+            name=skill_name,
+            body=content,
+            user_id=user_id,
+            previous_body=previous_body,
+        )
         await billing_hooks.consume_action(
             db, tenant_id, user_id, "work_skill.generate", amount_override=cost
         )
@@ -1174,11 +1198,22 @@ async def execute_skill(
     skill_id: uuid.UUID,
     claimed_at: datetime,
     cost: float | None = None,
+    *,
+    tenant_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Drive one skill row generating -> ready/failed. Separate from the
-    Celery task so tests call it with their own session factory."""
+    Celery task so tests call it with their own session factory.
+
+    ``tenant_id`` is whose credits are held: a row that went with its step -
+    a new breakdown, a step or a process deleted - can no longer say."""
     try:
-        return await _execute_skill_body(session_factory, skill_id, claimed_at, cost)
+        done = await _execute_skill_body(session_factory, skill_id, claimed_at, cost)
+        if done["status"] == "missing" and tenant_id is not None:
+            # No row, so no other run the hold could belong to.
+            async with session_factory() as db:
+                await _release_skill_hold(db, tenant_id, skill_id)
+                await db.commit()
+        return done
     except Exception as exc:  # noqa: BLE001 - the row must not stay generating
         logger.exception("work skill %s crashed", skill_id)
         try:
@@ -1190,9 +1225,11 @@ async def execute_skill(
                         row.tenant_id,
                         skill_id,
                         claimed_at,
-                        str(exc.detail) if _is_refusal(exc) else type(exc).__name__,
-                        code=exc.code if _is_refusal(exc) else "service_error",
+                        *_skill_failure(exc),
                     )
+                elif tenant_id is not None:  # gone under the call, as above
+                    await _release_skill_hold(db, tenant_id, skill_id)
+                    await db.commit()
         except Exception:  # noqa: BLE001
             logger.exception("work skill %s: could not mark failed", skill_id)
         return {"status": "failed", "skill_id": str(skill_id)}
@@ -1204,8 +1241,11 @@ def generate_step_skill(
 ) -> dict[str, Any]:
     skill_id = uuid.UUID(skill_id_str)
     claimed_at = datetime.fromisoformat(claimed_at_iso)
+    # ``enqueue_task`` stamps it on the message.
+    tenant = (self.request.headers or {}).get("tenant_id")
+    tenant_id = uuid.UUID(tenant) if tenant else None
     return _run_with_async_session(
-        lambda sf: execute_skill(sf, skill_id, claimed_at, cost)
+        lambda sf: execute_skill(sf, skill_id, claimed_at, cost, tenant_id=tenant_id)
     )
 
 

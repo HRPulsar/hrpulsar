@@ -34,6 +34,30 @@ vi.mock("@/lib/api/public-check", async (importOriginal) => ({
   createCheck,
 }));
 
+/** jsdom has no layout: a test gives the paragraph its heights and says when
+ * its size changes. Clamped, it is three lines tall whatever it holds. */
+const LINE = 20;
+let textLines = 1;
+let resized: (() => void) | null = null;
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    constructor(private callback: () => void) {}
+    observe() {
+      // The browser's first call comes later: the first paint may not wait for it.
+      resized = this.callback;
+    }
+    disconnect() {
+      resized = null;
+    }
+  },
+);
+vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => textLines * LINE);
+vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+  const lines = this.classList.contains("line-clamp-3") ? Math.min(textLines, 3) : textLines;
+  return lines * LINE;
+});
+
 const { CheckResultPage, MAX_POLL_FAILURES, POLL_MS } = await import(
   "@/components/public-check/check-result"
 );
@@ -49,6 +73,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  textLines = 1;
   vi.useFakeTimers();
   getCheck.mockReset();
   createCheck.mockReset();
@@ -241,7 +266,15 @@ describe("a check that ended in error", () => {
 
   // HRP-1239: steps twice in the wrong language get the general message as
   // well - its "try again" holds, the retry samples anew.
-  it.each(["parse_error", "wrong_language"])(
+  // HRP-1424: a visitor cannot change the AI settings, so why they refused the
+  // call - under the old code or the new ones - is not told either.
+  it.each([
+    "parse_error",
+    "wrong_language",
+    "no_allowed_processor",
+    "ai_no_allowed_processor",
+    "ai_model_unavailable",
+  ])(
     "falls back to a general message for %s",
     async (code) => {
       getCheck.mockResolvedValue(check({ status: "error", error_code: code }));
@@ -365,6 +398,88 @@ describe("a ready result", () => {
     expect(byId("check-out-of-scope")).toBeNull();
     expect(byId("check-result-expires")).toBeNull();
   });
+});
+
+describe("the description (HRP-1379)", () => {
+  const LONG = "Collect the stories.\nEnrich them.\nDrop the duplicates.\nSend the issue.";
+  const toggle = () => byId("check-description-toggle");
+  const clamped = () => byId("check-description")!.classList.contains("line-clamp-3");
+  const show = async (lines: number, description = LONG) => {
+    textLines = lines;
+    getCheck.mockResolvedValue(check({ status: "ready", result: result(), description }));
+    await render();
+  };
+  const resizeTo = (lines: number) => {
+    textLines = lines;
+    act(() => resized!());
+  };
+
+  it("is cut to three lines with a button that opens it in place and folds it back", async () => {
+    await show(4);
+    expect(clamped()).toBe(true);
+    expect(toggle()!.textContent).toBe("Read more");
+    expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle()!.getAttribute("aria-controls")).toBe(byId("check-description")!.id);
+
+    act(() => toggle()!.click());
+    expect(clamped()).toBe(false);
+    expect(byId("check-description")!.textContent).toBe(LONG);
+    expect(byId("check-description")!.classList.contains("whitespace-pre-line")).toBe(true);
+    expect(toggle()!.textContent).toBe("Show less");
+    expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => toggle()!.click());
+    expect(clamped()).toBe(true);
+    expect(toggle()!.textContent).toBe("Read more");
+  });
+
+  it("has no button when it fits", async () => {
+    await show(3);
+    expect(byId("check-description")!.textContent).toBe(LONG);
+    expect(toggle()).toBeNull();
+  });
+
+  it("is not there without a text", async () => {
+    await show(0, "");
+    expect(byId("check-result")).not.toBeNull();
+    expect(byId("check-description")).toBeNull();
+    expect(toggle()).toBeNull();
+  });
+
+  it("measures again when the width changes, folded or open", async () => {
+    await show(3);
+    resizeTo(5);
+    expect(toggle()!.textContent).toBe("Read more");
+    resizeTo(2);
+    expect(toggle()).toBeNull();
+
+    resizeTo(5);
+    act(() => toggle()!.click());
+    resizeTo(6);
+    // Measured folded, left open.
+    expect(clamped()).toBe(false);
+    expect(toggle()!.textContent).toBe("Show less");
+    resizeTo(3);
+    expect(toggle()).toBeNull();
+    expect(clamped()).toBe(false);
+  });
+});
+
+it("numbers the steps by the process, not within their list (HRP-1379)", async () => {
+  const base = result();
+  getCheck.mockResolvedValue(
+    check({
+      status: "ready",
+      result: { ...base, buckets: { ...base.buckets, moves: [step(1), step(5), step(7)] } },
+    }),
+  );
+  await render();
+  const titles = (id: string) => [...byId(id)!.querySelectorAll("h3")].map((h) => h.textContent);
+  expect(titles("check-list-moves")).toEqual(["1. Step 1", "5. Step 5", "7. Step 7"]);
+  expect(titles("check-list-to-review")).toEqual(["2. Step 2"]);
+  expect(titles("check-list-stays")).toEqual(["4. Step 4"]);
+  expect(titles("check-out-of-scope")).toEqual(["3. Step 3"]);
+  expect(byId("check-step-number-7")!.textContent).toBe("7.");
 });
 
 describe("the share buttons of a result", () => {

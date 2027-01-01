@@ -77,11 +77,9 @@ async def test_full_lifecycle_start_activity_purge_cascade(
     # test asserts the SQL UPDATE actually fires, so skip the debounce.
     monkeypatch.setattr(activity, "_redis_client", lambda: None)
 
-    # HRP-276 / H1: touch_demo_tenant_activity now writes through its
-    # own dedicated session bound to ``app.database.async_session`` —
-    # which uses ``settings.database_url`` (dev DB), not the test DB.
-    # Redirect the factory at the test engine so the UPDATE lands in
-    # ``hrpulsar_test`` and this lifecycle assertion can see it.
+    # HRP-276 / H1: touch_demo_tenant_activity writes through its own
+    # dedicated session (``app.database.async_session`` by default, on the
+    # same test database). Give it an engine of this test's own.
     from sqlalchemy.ext.asyncio import (
         async_sessionmaker as _async_sessionmaker,
     )

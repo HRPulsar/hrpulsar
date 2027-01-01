@@ -17,10 +17,11 @@ from datetime import UTC, datetime
 import pytest
 import pytest_asyncio
 from app.modules.assessment.models import AnswerScale
+from app.modules.demo.seed import clone_seed_into_demo_tenant
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.conftest import ensure_default_answer_scale
+from tests.conftest import DemoWorld, ensure_default_answer_scale
 from tests.unit import test_demo_seed as seed_checks
 
 
@@ -88,14 +89,13 @@ async def test_seed_answers_after_a_bare_default_scale(
 ):
     scale = await ensure_default_answer_scale(db)
     assert scale.id == bare_origin_default
+    # A tenant of its own: the shared one may have been seeded before the bare
+    # default was put in place.
+    tenant.is_demo = True
+    seeded = await clone_seed_into_demo_tenant(db, tenant.id, owner_user_id=user.id)
+    await db.commit()
     await seed_checks.test_seed_in_progress_and_done_assessments_have_answers(
-        db,
-        tenant,
-        user,
-        assessment_statuses,
-        assessment_types,
-        scale,
-        notification_templates,
+        db, DemoWorld(tenant, user.id, seeded)
     )
 
 

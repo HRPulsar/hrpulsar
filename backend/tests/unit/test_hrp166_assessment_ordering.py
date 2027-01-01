@@ -84,7 +84,9 @@ class TestAssessmentOrdering:
         }
 
     async def test_grouped_ordering(self, db, tenant, trio):
-        items, total = await service.list_assessments(db, tenant.id)
+        items, total = await service.list_assessments(
+            db, tenant.id, visible_employee_ids=None
+        )
         assert total == 3
         codes = [r["status_code"] for r in items]
         # Active (draft) sits first; both terminal rows follow.
@@ -169,7 +171,9 @@ class TestAssessmentOrdering:
         cancel_row.finished_at = now - timedelta(hours=2)
         await db.commit()
 
-        items, total = await service.list_assessments_grouped(db, tenant.id)
+        items, total = await service.list_assessments_grouped(
+            db, tenant.id, visible_employee_ids=None
+        )
         # Active rows first (group_active + single_active), then single_done,
         # then group_cancelled. Order within active doesn't matter for the
         # bucket assertion — we just need to confirm both are ahead of
@@ -226,7 +230,9 @@ class TestAssessmentOrdering:
         second_row.created_at = first_row.created_at + timedelta(seconds=1)
         await db.commit()
 
-        items, _ = await service.list_assessments(db, tenant.id)
+        items, _ = await service.list_assessments(
+            db, tenant.id, visible_employee_ids=None
+        )
         ids = [r["id"] for r in items]
         assert ids[0] == uuid.UUID(str(second["id"]))
         assert ids[1] == uuid.UUID(str(first["id"]))

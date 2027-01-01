@@ -29,7 +29,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.ai_workforce.skill_templates import PIPELINE_PACKS, skeleton_for
+from app.modules.ai_workforce.skill_templates import construction_of, skeleton_for
+from app.modules.bot_skills.service import FILE_NAME_MAX, with_name
 from app.modules.competence.models import Indicator
 from app.modules.primitives.models import Primitive
 from app.modules.work.models import WorkContainer, WorkStep
@@ -42,9 +43,8 @@ PROMPT_VERSION = "v2skill.v3"
 # criteria, not the whole competence tree.
 MAX_COMPETENCES = 8
 MAX_INDICATORS_PER_COMPETENCE = 12
-# Agent Skills frontmatter limits: name ≤ 64 chars of [a-z0-9-],
-# description ≤ 1024 chars.
-NAME_MAX = 64
+# Agent Skills frontmatter limits: name ≤ ``FILE_NAME_MAX`` chars of
+# [a-z0-9-], description ≤ 1024 chars.
 DESCRIPTION_MAX = 1024
 # When no pack overlaps the step (P13 alone), the construction still has
 # to come from somewhere: acceptance for a draft verdict, pipeline else.
@@ -88,7 +88,7 @@ def slugify(name: str, fallback: str = "") -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     if not slug and fallback:
         slug = re.sub(r"[^a-z0-9]+", "-", fallback.lower()).strip("-")
-    return (slug or "step-skill")[:NAME_MAX].rstrip("-")
+    return (slug or "step-skill")[:FILE_NAME_MAX].rstrip("-")
 
 
 def _strip_frontmatter(text: str) -> str:
@@ -264,14 +264,15 @@ def render(
     scalar whatever it contains."""
     slug = slugify(name, fallback_name)
     body = _strip_frontmatter(body.strip())
-    construction = "pipeline" if pack_code in PIPELINE_PACKS else "acceptance"
     text = (
         "---\n"
         f"name: {slug}\n"
         f"description: {json.dumps(description[:DESCRIPTION_MAX], ensure_ascii=False)}\n"
         f"pack: {pack_code}\n"
-        f"construction: {construction}\n"
+        f"construction: {construction_of(pack_code)}\n"
         "---\n\n"
         f"{body.strip()}\n"
     )
-    return slug, text
+    # The library's own spelling of a name: quoted where YAML would read
+    # ``2024`` or ``on`` as something other than text (HRP-1363).
+    return slug, with_name(text, slug)

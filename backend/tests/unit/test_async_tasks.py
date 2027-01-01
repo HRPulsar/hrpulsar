@@ -14,6 +14,7 @@ kwargs accordingly.
 
 from unittest.mock import MagicMock, patch
 
+from app.modules.assessment.models import Assessment
 from httpx import AsyncClient
 
 
@@ -72,14 +73,34 @@ class TestAsyncAIEndpoints:
         assert resp.json()["task_id"] == "task-pos-1"
 
     @patch("app.modules.ai.tasks.suggest_pdp_task")
-    async def test_suggest_pdp_default_async(self, mock_task, auth_client: AsyncClient):
+    async def test_suggest_pdp_default_async(
+        self,
+        mock_task,
+        auth_client: AsyncClient,
+        db,
+        tenant,
+        user,
+        employee,
+        assessment_statuses,
+        assessment_types,
+    ):
+        # HRP-1226: an id that names nothing is refused before the queue.
+        assessment = Assessment(
+            tenant_id=tenant.id,
+            employee_id=employee.id,
+            type_id=assessment_types["360"].id,
+            status_id=assessment_statuses["done"].id,
+            initiator_id=user.id,
+        )
+        db.add(assessment)
+        await db.commit()
         mock_result = MagicMock()
         mock_result.id = "task-pdp-1"
         mock_task.apply_async.return_value = mock_result
 
         resp = await auth_client.post(
             "/api/ai/suggest-pdp",
-            json={"assessment_id": "00000000-0000-0000-0000-000000000099"},
+            json={"assessment_id": str(assessment.id)},
         )
         assert resp.status_code == 202
         assert resp.json()["task_id"] == "task-pdp-1"

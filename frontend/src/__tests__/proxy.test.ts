@@ -24,8 +24,11 @@ function mockCookies() {
 vi.mock("next/server", () => ({
   NextRequest: class {},
   // `new NextResponse(body, init)` - a bare status answer (D2: 404).
-  NextResponse: Object.assign(function (_body: unknown, init?: { status?: number }) {
-    return { type: "status", status: init?.status, headers: new Map(), cookies: mockCookies() };
+  NextResponse: Object.assign(function (
+    body: unknown,
+    init?: { status?: number; headers?: Record<string, string> },
+  ) {
+    return { type: "status", body, status: init?.status, headers: new Headers(init?.headers), cookies: mockCookies() };
   }, {
     redirect(url: string | URL, status?: number) {
       redirectTarget = url;
@@ -67,6 +70,8 @@ function makeRequest(
     acceptLanguage?: string;
     /** ?lang= carried by an invitation link (HRP-516). */
     lang?: string;
+    method?: string;
+    headers?: Record<string, string>;
     /** Other query params, e.g. the invite token. */
     query?: string;
   } = {},
@@ -77,9 +82,10 @@ function makeRequest(
   );
   const search = params.length ? `?${params.join("&")}` : "";
   const url = `https://${host}${path}${search}`;
-  const headerInit: Record<string, string> = { host };
+  const headerInit: Record<string, string> = { host, ...opts.headers };
   if (opts.acceptLanguage) headerInit["accept-language"] = opts.acceptLanguage;
   return {
+    method: opts.method ?? "GET",
     nextUrl: {
       pathname: path,
       search,
@@ -264,9 +270,13 @@ describe("app domain (app.hrpulsar.com)", () => {
     expect(redirectTarget.toString()).toContain("/dashboard");
   });
 
-  it("serves /recruitment/invite/<token> without auth (token-gated public)", () => {
-    const result = proxy(makeRequest("/recruitment/invite/some-token", { host }));
-    expect(result.type).toBe("next");
+  it("opens nothing around the retired /recruitment/invite/<token> to a guest (HRP-1431)", () => {
+    // The link itself never gets here: next.config.ts redirects it first.
+    for (const path of ["/recruitment/invite/some-token/more", "/recruitment/invite/"]) {
+      const result = proxy(makeRequest(path, { host }));
+      expect(result.type).toBe("redirect");
+      expect(redirectTarget.toString()).toContain("/login");
+    }
   });
 
   it("serves /recruitment/consent/<token> without auth (token-gated public)", () => {
@@ -521,7 +531,7 @@ describe("NEXT_LOCALE cookie", () => {
 
     it("overrides an existing cookie on the link visit itself", async () => {
       (await localizedProxy())(
-        makeRequest("/recruitment/invite/tok", {
+        makeRequest("/recruitment/consent/tok", {
           host,
           lang: "de",
           localeCookie: "en",
@@ -559,6 +569,64 @@ describe("NEXT_LOCALE cookie", () => {
 });
 
 // ─── Public process check host (HRP-924/925) ────────────────
+
+// HRP-1365: an MCP client whose key was refused asks for a login server here.
+describe("OAuth discovery", () => {
+  beforeEach(() => {
+    redirectTarget = "";
+  });
+
+  it.each([
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/api/mcp",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-authorization-server/api/mcp",
+    "/.well-known/openid-configuration",
+    "/.well-known/openid-configuration/api/mcp",
+  ])("answers 404 on %s, signed in or not", (path) => {
+    for (const hasToken of [false, true]) {
+      expect(proxy(makeRequest(path, { hasToken }))).toMatchObject({
+        type: "status",
+        status: 404,
+      });
+    }
+    expect(redirectTarget).toBe("");
+  });
+
+  it("answers a client that registers itself with a JSON 404", () => {
+    for (const hasToken of [false, true]) {
+      const response = proxy(makeRequest("/register", { method: "POST", hasToken })) as unknown as {
+        status: number;
+        body: string;
+        headers: Headers;
+      };
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toBe("application/json");
+      expect(JSON.parse(response.body)).toEqual({
+        error: "access_denied",
+        error_description: expect.stringMatching(/OAuth is not supported.*Authorization header/),
+      });
+    }
+  });
+
+  it("leaves the sign-up page, a server action and other posts alone", () => {
+    for (const [path, opts] of [
+      ["/register", {}],
+      ["/register", { method: "POST", headers: { "next-action": "x" } }],
+      ["/login", { method: "POST" }],
+    ] as const) {
+      expect(proxy(makeRequest(path, opts))).toMatchObject({ type: "next" });
+    }
+  });
+
+  it.each(["/.well-known/change-password", "/oauth-clients", "/x/.well-known/oauth-a"])(
+    "leaves %s behind the auth wall",
+    (path) => {
+      proxy(makeRequest(path));
+      expect(redirectTarget.toString()).toContain("/login?next=");
+    },
+  );
+});
 
 describe("public check host (check.hrpulsar.com)", () => {
   const host = "check.hrpulsar.com";
@@ -640,6 +708,12 @@ describe("public check host (check.hrpulsar.com)", () => {
       const res = proxy(makeRequest(path, { host }));
       expect(res.type).toBe("rewrite");
       expect(rewriteTarget).toBe(target);
+      expect(redirectTarget).toBe("");
+    });
+
+    it("answers OAuth discovery with a 404 itself", () => {
+      const path = "/.well-known/oauth-authorization-server";
+      expect(proxy(makeRequest(path, { host }))).toMatchObject({ status: 404 });
       expect(redirectTarget).toBe("");
     });
 

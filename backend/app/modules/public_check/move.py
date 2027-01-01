@@ -39,7 +39,12 @@ from app.modules.auth.models import User
 from app.modules.primitives.catalog_data import CATALOG_VERSION
 from app.modules.primitives.models import Primitive
 from app.modules.public_check.models import PublicCheck, PublicCheckEmail
-from app.modules.public_check.schemas import Answers, CheckCreate, CheckResult
+from app.modules.public_check.schemas import (
+    Answers,
+    CheckCreate,
+    CheckResult,
+    ResultStep,
+)
 from app.modules.public_check.service import (
     _kept,
     _magic_address,
@@ -114,7 +119,7 @@ async def _move_one(
     active: dict[str, uuid.UUID],
     now: datetime,
 ) -> None:
-    from app.modules.work import coverage
+    from app.modules.work import coverage, service
 
     result = CheckResult.model_validate(check.result)
     container = WorkContainer(
@@ -153,10 +158,13 @@ async def _move_one(
             tenant_id=tenant_id,
             container_id=container.id,
             position=position,
-            title=step.title,
-            description=step.description,
-            phase=step.phase,
-            subject_area=step.subject_area,
+            # HRP-1418: every stored field of a step the result declares,
+            # by the one list; the three below are kept in another form.
+            **{
+                name: getattr(step, name)
+                for name in service.STEP_FIELDS
+                if name in ResultStep.model_fields and name != "hours_per_run"
+            },
             responsibility=step.reason.responsibility,
             output_type=step.reason.output_type,
             hours_per_run=(
@@ -164,7 +172,6 @@ async def _move_one(
                 if step.hours_per_run is not None
                 else None
             ),
-            runs_per_year=step.runs_per_year,
             state="system_suggested",
         )
         db.add(row)

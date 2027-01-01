@@ -10,14 +10,6 @@ logger = logging.getLogger(__name__)
 
 # Event types that trigger notifications (mapped to notification template codes)
 EVENT_NOTIFICATION_MAP: dict[str, str] = {
-    "compensation_change": "compensation_changed",
-    "division_change": "division_changed",
-    "position_change": "position_changed",
-    "assessment_complete": "assessment_completed",
-    "pdp_complete": "pdp_completed",
-    "exam_complete": "exam_completed",
-    "certification_earned": "certification_earned",
-    "grade_change": "grade_changed",
     "termination": "employee_terminated",
     "status_inactive": "employee_inactive",
     "status_reactivated": "employee_reactivated",

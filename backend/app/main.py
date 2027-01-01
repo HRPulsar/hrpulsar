@@ -272,6 +272,7 @@ from app.modules.ai_workforce.router import router as ai_workforce_router  # noq
 from app.modules.analytics.router import router as analytics_router  # noqa: E402
 from app.modules.assessment.router import router as assessment_router  # noqa: E402
 from app.modules.auth.router import router as auth_router  # noqa: E402
+from app.modules.bot_skills.router import router as bot_skills_router  # noqa: E402
 from app.modules.company.router import router as company_router  # noqa: E402
 from app.modules.competence.router import router as competence_router  # noqa: E402
 from app.modules.data_import.router import router as data_import_router  # noqa: E402
@@ -287,6 +288,8 @@ from app.modules.primitives.router import (  # noqa: E402
     internal_router as primitives_internal_router,
 )
 from app.modules.primitives.router import router as primitives_router  # noqa: E402
+from app.modules.public_api.mcp import RpcError, rpc_error_handler  # noqa: E402
+from app.modules.public_api.mcp import router as mcp_router  # noqa: E402
 from app.modules.public_api.router import router as public_api_router  # noqa: E402
 from app.modules.public_check.router import router as public_check_router  # noqa: E402
 from app.modules.recruitment.manager_assessment_router import (
@@ -325,6 +328,7 @@ app.include_router(primitives_router, prefix="/api")
 app.include_router(primitives_internal_router, prefix="/api")
 app.include_router(ai_workforce_router, prefix="/api")
 app.include_router(work_router, prefix="/api")
+app.include_router(bot_skills_router, prefix="/api")
 app.include_router(specialization_router, prefix="/api")
 app.include_router(storage_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
@@ -332,6 +336,8 @@ app.include_router(ai_settings_router, prefix="/api")
 app.include_router(ai_compgen_router, prefix="/api")
 app.include_router(data_import_router, prefix="/api")
 app.include_router(public_api_router, prefix="/api")
+app.include_router(mcp_router, prefix="/api")
+app.add_exception_handler(RpcError, rpc_error_handler)  # type: ignore[arg-type]
 app.include_router(public_check_router, prefix="/api")
 app.include_router(recruitment_router, prefix="/api")
 app.include_router(recruitment_settings_router, prefix="/api")
@@ -402,6 +408,8 @@ _HIDDEN_TAGS = {
     "work-internal",
     # HRP-922: the check host's own pages call it; not an integration API.
     "public-check",
+    # HRP-1365: JSON-RPC for assistants; the protocol describes itself.
+    "mcp",
 }
 _HIDDEN_PATH_PREFIXES = ("/api/auth/dev/",)
 _original_openapi = app.openapi

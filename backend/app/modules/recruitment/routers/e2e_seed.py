@@ -1,4 +1,7 @@
-"""E2E-only seed endpoints behind E2E_MODE (HRP-181 REDO Stage 5)."""
+"""E2E-only seed endpoints (HRP-181 REDO Stage 5), behind
+``require_dev_endpoint`` on the router: outside E2E/dev it answers 404 before
+the body is validated, so an empty body does not give the route away.
+"""
 
 from __future__ import annotations
 
@@ -17,15 +20,20 @@ from app.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 
-router = APIRouter(tags=["recruitment"])
+# The caller first: the section gate lets a request without a token through to
+# the route's own ``get_current_user``, and it keeps answering 401.
+router = APIRouter(
+    tags=["recruitment"],
+    dependencies=[Depends(get_current_user), Depends(require_dev_endpoint)],
+)
 
 
 # ── HRP-181 REDO Stage 5 — E2E seed helpers ────────────────────────
 #
-# Two tiny endpoints behind ``E2E_MODE`` so the Playwright recruitment
-# spec can drive the bulk-upload modal and the AI verdict popover without
-# a Celery worker / live LLM key. ``include_in_schema=False`` keeps them
-# out of the public OpenAPI surface; production gets a 404.
+# Tiny endpoints so the Playwright recruitment specs can drive the
+# bulk-upload modal and the AI verdict popover without a Celery worker /
+# live LLM key. ``include_in_schema=False`` keeps them out of the public
+# OpenAPI surface.
 
 
 @router.post(
@@ -42,13 +50,11 @@ async def _test_seed_parsed_files(
 
     Payload: ``{"files": [{"file_id": "...", "parsed_data": {...}}]}``.
     ``parsed_data`` is optional — when omitted the row gets a deterministic
-    stub the dedup preview can read. E2E-only; returns 404 in prod.
+    stub the dedup preview can read.
     """
     from sqlalchemy import select
 
     from app.modules.recruitment.models import CandidateFile
-
-    require_dev_endpoint()
 
     raw_files = payload.get("files")
     if not isinstance(raw_files, list) or not raw_files:
@@ -130,8 +136,6 @@ async def _test_seed_verdict(
 
     from app.modules.recruitment.models import CandidateVacancy
 
-    require_dev_endpoint()
-
     try:
         cv_id = uuid.UUID(str(payload.get("candidate_vacancy_id")))
     except (ValueError, TypeError) as exc:
@@ -209,15 +213,13 @@ async def _test_get_assessment_invite_token(
     """Reveal a manager-assessment invite token for the public-link e2e.
 
     The real token travels only inside the invite email (the API returns
-    the invite row without it), so the cold-start spec needs this
-    E2E_MODE-gated reveal — same precedent as ``dev_get_invitation_token``
-    in the auth router. Tenant-scoped; production gets a 404.
+    the invite row without it), so the cold-start spec needs this reveal —
+    same precedent as ``dev_get_invitation_token`` in the auth router.
+    Tenant-scoped.
     """
     from sqlalchemy import select
 
     from app.modules.recruitment.models import AssessmentInvite
-
-    require_dev_endpoint()
 
     invite = (
         await db.execute(
@@ -245,13 +247,11 @@ async def _test_sign_candidate_consent(
 
     The real signature needs the token from the consent email; specs that
     exercise AI paths or the withdraw link sign through this instead. The
-    token comes back so the public page can be opened. Tenant-scoped;
-    production gets a 404.
+    token comes back so the public page can be opened. Tenant-scoped.
     """
     from app.modules.recruitment.common import _get_candidate
     from app.modules.recruitment.consent_service import _record_signed_consent
 
-    require_dev_endpoint()
     candidate = await _get_candidate(db, current_user.tenant_id, candidate_id)
     row = await _record_signed_consent(db, current_user.tenant_id, candidate)
     await db.commit()

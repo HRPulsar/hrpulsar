@@ -484,7 +484,7 @@ async def list_employees(
     limit: int = 50,
     division_id: list[uuid.UUID] | uuid.UUID | None = None,
     status_filter: list[str] | str | None = None,
-    visible_employee_ids: set[uuid.UUID] | None = None,
+    *, visible_employee_ids: set[uuid.UUID] | None,
     specialization_id: list[uuid.UUID] | uuid.UUID | None = None,
     position_id: list[uuid.UUID] | uuid.UUID | None = None,
     grade_id: list[uuid.UUID] | uuid.UUID | None = None,
@@ -812,7 +812,9 @@ async def employee_issue_codes(
     pagination — a card only has to explain itself.
     """
     alerts = await compute_employee_alerts_bulk_all(db, tenant_id, [emp])
-    facts = await collect_issue_facts(db, tenant_id, employee_ids={emp.id})
+    facts = await collect_issue_facts(
+        db, tenant_id, visible_employee_ids=None, employee_ids={emp.id}
+    )
     loop = issues_by_employee(issue_cohorts(facts))
     codes: list[str] = [*alerts.get(emp.id, []), *loop.get(emp.id, [])]
     # HRP-720: same pass, second answer — "when does it resolve?".

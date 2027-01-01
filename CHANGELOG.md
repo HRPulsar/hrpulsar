@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [2.9.0] - 2027-01-01
+
+### Added
+- Bot skills: a library of your bots' `SKILL.md` files in Discover, with search, filters and download - upload your own file or a zip with one, edit a skill's text, make any earlier version current, and choose who reads and edits each skill; every change is a new version, and only an admin deletes a skill; a role Coverage is closed to starts with Bot skills closed as well, and writing is limited to 30 versions a minute and 300 an hour per person (HRP-1359, HRP-1360, HRP-1361, HRP-1362, HRP-1366)
+- Bot skills over the API: an admin creates a library key on the new API keys page, which shows the address and the header to use, and `GET /api/v1/skills` lists the skills open to the whole company and returns their versions and `SKILL.md` files, read only (HRP-1364)
+- Bot skills over MCP: an assistant such as Claude Code or Cursor connects to `/mcp` (`/api/mcp` behind a proxy of your own) with a library key and lists, searches and reads the skills open to the whole company, any version, read only, with ready snippets on the API keys page (HRP-1365)
+- Coverage: a breakdown marks a step as done by code when the description says a script, a macro, an RPA robot or an n8n, Make or Zapier scenario does it, with the code's name where it is given, and estimates its hours as the same work done by hand (HRP-1383)
+- Coverage: putting a bot on a step asks whether to put it on the process's other steps of the same AI role that have no bot (HRP-1407)
+- Assessments: the assessment page names who created it, next to the type (HRP-1226)
+- Recruitment audit log now records interview question edits, changes to an external evaluator's notes (length only) and visits to evaluator links that are no longer valid (HRP-1415)
+
+### Changed
+- Coverage: a bot instruction generated for a step is saved as the next version of its skill in Bot skills; the step, the download and the bot kit give the skill's current version, the step links to it, and the access window of a process says that such skills keep their own access, as the window that deletes a process says they stay (HRP-1363)
+- Coverage: a step with an AI role is offered only the bots of that role; a step without one is still offered bots by capability (HRP-1408)
+- Coverage confirms a competence only when its latest scored result is above the passing score stored on that assessment (75% where none is stored), no longer against the passing score of the person's current grade - the same rule as on the employee card; in the coverage API `passing_score` moved from the person to each ground (HRP-1419)
+- Coverage: the step panel shows the type of a step together with what it means and says each reason once, and the "I have a bot for this" window wraps long bot names instead of scrolling sideways (HRP-1378)
+- Assessments: employees for a mass assessment and participants of a 360 are picked from one list with search and filters, several participants at a time; the exam assignment uses the same list, and the employee of a new assessment or development plan is found by typing a name, email or position; inactive and dismissed employees are no longer offered as participants (HRP-1409)
+- Recruitment: hiring notifications pop up live, and the bell names each one in the reader's language (HRP-1422)
+- Notifications: the unread count on the bell updates as soon as a notification arrives (HRP-1422)
+- Development: a plan built from an assessment is titled after the employee, not after the assessment (HRP-1257)
+- Analytics: the plan tiles read Total Development Plans and Avg Development Progress, with shorter hints (HRP-1121)
+
+### Removed
+- The first evaluator link API: `GET /api/recruitment/invite/{token}`, its `/canvas` and `/context`, `POST /api/recruitment/invite/{token}/assessments`, and `POST` and `GET /api/recruitment/candidate-vacancies/{cv_id}/invites`; use `/api/v1/candidate-vacancies/{cv_id}/manager-assessment-invites` and the page `/public/assessments/<token>` - links already sent redirect there (HRP-1431)
+- `RECRUITMENT_MAX_ATTACHMENT_MB`: vacancy attachments follow `MAX_UPLOAD_MB`, the limit the storage enforced all along (HRP-1425)
+
+### Fixed
+- Assessments: whoever is being assessed, administrators and managers included, sees the results of an assessment somebody else created only once it is done, and cannot change it (HRP-1226)
+- Assessments: peers and subordinates with an open questionnaire see a cancelled assessment in the bell, not only in their inbox (HRP-1422)
+- Assessments: Community installations keep the bell entries of a sent, completed or cancelled assessment, which used to be lost (HRP-1422)
+- Assessments: the bell entry of an assigned assessment follows the recipient's in-app setting, and assessment entries arrive live (HRP-1422)
+- Assessments: an assessment without a title is named in the recipient's language in letters and in the bell (HRP-1422)
+- Competence gaps on the employee card, the dashboard and the personal loop are read from the latest result of each competence, so a later assessment of other competences no longer hides them; talent-market matching no longer fails when a completed assessment has no finish date (HRP-1419)
+- Dashboard texts about competence gaps say "at or below the bar", matching how gaps are counted (HRP-1419)
+- Coverage: the hours of an AI or review step that no AI role takes stay with people until a role is chosen, and "code does it" needs an AI role on the step (HRP-1416)
+- Coverage: a second click in the step panel no longer saves the step twice, the Steps tab shows a step as it is after a bot is put on it, the access window no longer closes while it is saving, and Coverage editors warn before unsaved input is lost (HRP-1417)
+- Public process check: a long description opens in full with "Read more", and every step shows its number in the process (HRP-1379)
+- AI competence generation sessions record the model that actually answered and the version of the prompts used; `/api/ai-competence-generation/sessions` no longer returns `tokens_used` (HRP-1424)
+- A failed AI generation in Coverage and in competences says whether no AI provider is enabled or the selected model is not available, and the generation history shows the reason in words instead of a code (HRP-1424)
+- A server error while the profile is read again no longer signs you out of the open page (HRP-1363)
+- Vacancy candidates: experience is written in words of the interface language ("9 years"), and 0 reads as a dash (HRP-1380, HRP-1381)
+- Vacancy candidates and XLSX reports: the last position follows the Current position field of the candidate, and editing another part of the resume no longer undoes a corrected field, and an imported candidate gets the newest role of the resume (HRP-1381)
+- Candidate page: the years of experience field stops at 0 and 80 and takes digits only (HRP-1381)
+- Recruitment: notifications about attached candidates, stage changes, signed consents, transcripts and completed evaluations, and "AI analysis ready" for cached and demo analyses, name the candidate instead of "None" (HRP-1422)
+- Recruitment: a failed notification no longer marks a finished transcript or analysis as failed (HRP-1422)
+- Recruitment: adding, importing or moving a candidate on the vacancy page notifies the vacancy owner, and a move also whoever added the candidate; nobody is notified about their own action (HRP-1422)
+- Notifications: AI generation and employee-event entries are named instead of reading "Notification" (HRP-1422)
+- Notifications: a Redis host that does not answer no longer holds the live event of a request indefinitely (HRP-1422)
+- Interview uploads abandoned for 24 hours are cleaned up every hour - the partial file is dropped and the interview is marked as a failed upload - and continuing one says it is out of date (HRP-1423)
+- The GDPR export of a candidate includes the messages sent with assessment invites (HRP-1423)
+- Long interview recording uploads no longer lose the session: part confirmations and cancellation refresh an expired access token (HRP-1425)
+- A vacancy attachment that cannot be stored - wrong type, over the size limit, or storage down - is refused with the reason instead of being listed without its content; legacy DOC, XLS and PPT files can now be attached, and the page no longer applies a size limit of its own (HRP-1425)
+- The self-hosted demo seed gives its admin the employee role as well (HRP-1425)
+
+### Security
+- AI suggestions for a development plan are drafted only from an assessment of your own workspace (HRP-1226)
+- An evaluator link that was revoked, declined or otherwise no longer stands does not open at the old address either (HRP-1431)
+- Request addresses in the service logs, metrics and backend Sentry events no longer carry the tokens of public links and websocket sessions (HRP-1431)
+- The bundled Caddy configuration keeps API keys, the tokens of public links and the signatures of file links out of its access and error logs (HRP-1431)
+
 ## [2.8.2] - 2026-12-22
 
 ### Added

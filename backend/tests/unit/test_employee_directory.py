@@ -8,11 +8,14 @@ sub-resource behind the original read scope.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 import pytest_asyncio
 from app.config import settings
 from app.modules.auth.models import Role
 from app.modules.company.models import Tenant
+from app.modules.demo.service import switch_demo_view
 from app.modules.employee.models import Employee
 from app.modules.position.models import Position
 from httpx import AsyncClient
@@ -23,6 +26,11 @@ DEMO_EMPLOYEE_COUNT = 40
 # HRP-623 REDO: the directory lists active and on-leave people only; the demo
 # seed carries one inactive former teammate.
 DIRECTORY_COUNT = 39
+
+# HRP-1420: ``persona`` is read off a demo tenant the tests share. A test that
+# writes to it asks for a sandbox of its own, started the way a visitor does:
+# ``@pytest.mark.parametrize("persona", [OWN], indirect=True)``.
+OWN = "own"
 
 
 @pytest.fixture
@@ -75,22 +83,32 @@ class DemoPersona:
 
 @pytest_asyncio.fixture
 async def persona(
+    request: pytest.FixtureRequest,
     client: AsyncClient,
     db: AsyncSession,
     admin_role,
     employee_role,
     manager_role,
     enable_demo,
+    shared_demo,
 ) -> DemoPersona:
-    start = await client.post("/api/demo/start", json={})
-    assert start.status_code == 201, start.text
-    admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
+    if getattr(request, "param", None) == OWN:
+        start = await client.post("/api/demo/start", json={})
+        assert start.status_code == 201, start.text
+        admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
 
-    switched = await client.post(
-        "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
-    )
-    assert switched.status_code == 200, switched.text
-    headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+        switched = await client.post(
+            "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
+        )
+        assert switched.status_code == 200, switched.text
+        headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+        tenant_id = uuid.UUID(start.json()["tenant_id"])
+    else:
+        world = await shared_demo()
+        tenant_id = world.tenant.id
+        admin_headers = world.admin_headers
+        view = await switch_demo_view(db, tenant_id=tenant_id, persona="employee")
+        headers = {"Authorization": f"Bearer {view['access_token']}"}
 
     me = await client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200, me.text
@@ -101,15 +119,13 @@ async def persona(
 
     other_id = await db.scalar(
         select(Employee.id).where(
-            Employee.tenant_id == start.json()["tenant_id"],
+            Employee.tenant_id == tenant_id,
             Employee.id != own_id,
             Employee.position_id.is_not(None),
         )
     )
     assert other_id is not None
-    return DemoPersona(
-        start.json()["tenant_id"], admin_headers, headers, own_id, other_id
-    )
+    return DemoPersona(tenant_id, admin_headers, headers, own_id, other_id)
 
 
 @pytest.mark.asyncio
@@ -173,6 +189,7 @@ async def test_sub_resources_stay_closed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_grade_is_hidden_until_the_tenant_opts_in(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona
 ):
@@ -196,6 +213,7 @@ async def test_grade_is_hidden_until_the_tenant_opts_in(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_only_an_admin_flips_the_grade_flag(
     client: AsyncClient, persona: DemoPersona
 ):
@@ -430,6 +448,7 @@ async def test_manager_sees_people_of_a_division_outside_the_subtree(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_manager_search_by_job_title_reaches_outside_the_subtree(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona
 ):

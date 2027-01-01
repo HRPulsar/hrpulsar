@@ -29,6 +29,7 @@ vi.mock("@/hooks/use-cost-confirmation", () => ({
 vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn() } }));
 
 const { SkillDialog } = await import("@/components/coverage/skill-dialog");
+const { InProcess } = await import("./coverage-process-harness");
 
 const SKILL: StepSkill = {
   id: "sk-1",
@@ -37,6 +38,7 @@ const SKILL: StepSkill = {
   status: "ready",
   skill_name: null,
   content: null,
+  in_library: false,
   error_code: null,
   error_message: null,
   generated_at: "2026-01-01T00:00:00Z",
@@ -60,16 +62,25 @@ afterEach(() => {
   container.remove();
 });
 
-async function open(status: SkillStatus, onClose: () => void = () => {}) {
+async function open(
+  status: SkillStatus,
+  onClose: () => void = () => {},
+  { canEdit = true }: { canEdit?: boolean } = {},
+) {
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <SkillDialog
-          step={{ step_id: "s-1", position: 3, title: "Draft the offer", skill_status: status }}
-          canEdit
-          onClose={onClose}
-          onChanged={() => {}}
-        />
+        <InProcess canEdit={canEdit}>
+          <SkillDialog
+            step={{
+              step_id: "s-1",
+              position: 3,
+              title: "Draft the offer",
+              skill_status: status,
+            }}
+            onClose={onClose}
+          />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });
@@ -183,6 +194,19 @@ it("keeps the language line off a window with no file in it (HRP-1182)", async (
 
   expect(byId("coverage-modal-skill")).not.toBeNull();
   expect(document.body.textContent).not.toContain(enMessages.coverage.skillLanguageHint);
+});
+
+it.each([
+  ["by Regenerate, where the skill is in the library", true, true, enMessages.coverage.regenerateKeepsVersion],
+  ["not without a skill there", false, true, undefined],
+  ["not to a reader, who has no Regenerate", true, false, undefined],
+])("says what becomes of the text there is now: %s (HRP-1363)", async (_name, in_library, canEdit, text) => {
+  getSkill.mockResolvedValue({ ...SKILL, content: "# Draft the offer", in_library });
+
+  await open("ready", () => {}, { canEdit });
+
+  expect(byId("coverage-btn-skill-regenerate") !== null).toBe(canEdit);
+  expect(byId("coverage-skill-regenerate-note")?.textContent).toBe(text);
 });
 
 // HRP-1201: a demo visitor has no agent of their own - the dialog says in

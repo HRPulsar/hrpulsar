@@ -31,7 +31,12 @@ from app.core.sections import matrix_levels, require_section
 from app.database import get_db
 from app.modules.analytics import hr_metrics as hr_metrics_service
 from app.modules.analytics import service
-from app.modules.assessment.scope import pdp_status_scope, reads_plans
+from app.modules.assessment.scope import (
+    AssessmentViewer,
+    assessment_viewer,
+    pdp_status_scope,
+    reads_plans,
+)
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 
@@ -268,13 +273,15 @@ async def cpa_comparison(
     cpa_id_2: uuid.UUID = Query(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    viewer: AssessmentViewer = Depends(assessment_viewer),
 ):
     return await service.compare_cpa_rounds(
         db,
         current_user.tenant_id,
         cpa_id_1,
         cpa_id_2,
-        await get_visible_employee_ids(db, current_user),
+        visible_employee_ids=viewer.visible,
+        viewer=viewer,
     )
 
 

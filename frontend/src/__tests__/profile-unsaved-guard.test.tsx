@@ -8,7 +8,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/api", () => ({ api: { put: vi.fn(), post: vi.fn(), upload: vi.fn(), delete: vi.fn() } }));
+const { put } = vi.hoisted(() => ({ put: vi.fn() }));
+vi.mock("@/lib/api", () => ({ api: { put, post: vi.fn(), upload: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/context/auth-context", () => ({
   useAuth: () => ({
     user: {
@@ -23,7 +24,8 @@ vi.mock("@/context/auth-context", () => ({
       created_at: "2026-01-01T00:00:00Z",
       roles: ["admin"],
     },
-    refresh: vi.fn(),
+    // Could not read the account: `user` stays the one before the save.
+    refresh: async () => false,
   }),
 }));
 vi.mock("next-intl", () => ({
@@ -67,6 +69,23 @@ describe("profile page unsaved-changes guard", () => {
 
   it("turns on once a new password is typed", () => {
     type("settings-password-input-new", "new-secret-1");
+    expect(hasUnsavedChanges()).toBe(true);
+  });
+
+  // HRP-1363
+  it.each([
+    ["off once the profile is saved, the account read again or not", () => put.mockResolvedValue({}), false],
+    ["on when the save failed", () => put.mockRejectedValue(new Error("down")), true],
+  ])("is %s", async (_name, answer, unsaved) => {
+    answer();
+    type("settings-profile-input-firstname", "Augusta");
+    expect(hasUnsavedChanges()).toBe(true);
+    await act(async () =>
+      container.querySelector<HTMLElement>('[data-testid="settings-profile-btn-save"]')!.click(),
+    );
+    expect(put).toHaveBeenCalled();
+    expect(hasUnsavedChanges()).toBe(unsaved);
+    type("settings-profile-input-firstname", "Ada B");
     expect(hasUnsavedChanges()).toBe(true);
   });
 });

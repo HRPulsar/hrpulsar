@@ -27,10 +27,10 @@ Builds the two-block summary rendered on the rebuilt
 Resolution rules per the spec + product owner clarifications (2026-05-26):
 
 * For Current at required level R, only assessments whose targeted
-  level is >= R count. Among those, pick the latest by Done timestamp
-  (``finished_at``, then ``ended_at``, then ``updated_at`` as a
-  fallback). Compute percent = average of breakdown rows with
-  ``sort_index <= R.sort_index`` from that assessment.
+  level is >= R count. Among those, pick the latest in the order every
+  gap reader shares (``issues.NEWEST_FIRST``, HRP-1419: an assessment
+  without ``finished_at`` is the oldest). Compute percent = average of
+  breakdown rows with ``sort_index <= R.sort_index`` from that assessment.
 * For Other, derive the competence's "best" target level (max across
   Done assessments). Skip when Current already covers the competence
   at level >= that best target. Otherwise, take the latest Done
@@ -47,7 +47,6 @@ Resolution rules per the spec + product owner clarifications (2026-05-26):
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,12 +58,14 @@ from app.modules.assessment.models import (
     AssessmentStatus,
 )
 from app.modules.competence.models import Competence, SkillLevel
-from app.modules.employee.issues import DEFAULT_PASSING, passing_bar
+from app.modules.employee.issues import (
+    DEFAULT_PASSING,
+    newest_first_key,
+    passing_bar,
+)
 from app.modules.employee.models import Employee
 from app.modules.grade_system.models import GradeSpecialization
 from app.modules.position.models import Position
-
-_EPOCH = datetime.min
 
 
 async def _required_pairs(
@@ -209,6 +210,7 @@ async def compute_competence_overview(
             per_comp.setdefault(comp_id, []).append(
                 {
                     "assessment_id": a.id,
+                    "finished_at": a.finished_at,
                     "completed_at": completed_at,
                     "target_level_id": top["skill_level_id"],
                     "target_level_title": top["skill_level_title"],
@@ -221,11 +223,10 @@ async def compute_competence_overview(
                 }
             )
 
-    # Sort each competence's candidates newest-first; we'll filter and
-    # pick the first qualifying one below.
+    # Newest first; we'll filter and pick the first qualifying one below.
     for lst in per_comp.values():
         lst.sort(
-            key=lambda x: (x["completed_at"] or _EPOCH, str(x["assessment_id"])),
+            key=lambda x: newest_first_key(x["finished_at"], x["assessment_id"]),
             reverse=True,
         )
 

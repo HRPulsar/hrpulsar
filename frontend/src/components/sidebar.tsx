@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useLocale, useTranslations } from "next-intl";
 import { useSyncExternalStore } from "react";
+import { KeyRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useAuth } from "@/context/auth-context";
@@ -134,6 +135,17 @@ export const navigation: NavItem[] = [
     ),
   },
   {
+    id: "bot-skills",
+    labelKey: "botSkills",
+    href: "/bot-skills",
+    // HRP-1361: /auth/me opens it to the admin and to whoever sees a skill.
+    icon: (
+      <svg className="h-[15px] w-[15px]" fill="none" viewBox="0 0 24 24" strokeWidth={1.75} stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
+      </svg>
+    ),
+  },
+  {
     id: "recruitment",
     labelKey: "recruitment",
     href: "/recruitment",
@@ -204,19 +216,26 @@ export const navigation: NavItem[] = [
       </svg>
     ),
   },
+  {
+    id: "api-keys",
+    labelKey: "apiKeys",
+    href: "/settings/api-keys",
+    requireAdmin: true,
+    icon: <KeyRound className="h-[15px] w-[15px]" strokeWidth={1.75} />,
+  },
 ];
 
 // HRP-436 / HRP-831: the Admin section follows the tenant's matrix like the
 // rest - an entry shows when /auth/me opens its section, and the whole group
 // collapses for whoever it opens nothing to (the render loop drops empty
 // sections). Guard a new Admin page with `<RequireSection>` so a direct link
-// is denied too; `requireAdmin` is for the enterprise entries outside the
-// matrix (billing).
+// is denied too; `requireAdmin` is for the entries outside the matrix
+// (API keys, the enterprise billing), whose pages take `<RequireRole admin>`.
 const sections: NavSection[] = [
   { labelKey: "sectionWorkspace", items: ["dashboard", "employees", "company"] },
   { labelKey: "sectionTalent", items: ["assessments", "development", "exams", "competences"] },
-  { labelKey: "sectionDiscover", items: ["coverage", "talent-market", "recruitment", "analytics"] },
-  { labelKey: "sectionAdmin", items: ["dictionaries", "import", "invitations", "roles", "ai-settings", "billing"] },
+  { labelKey: "sectionDiscover", items: ["coverage", "bot-skills", "talent-market", "recruitment", "analytics"] },
+  { labelKey: "sectionAdmin", items: ["dictionaries", "import", "invitations", "roles", "ai-settings", "api-keys", "billing"] },
 ];
 
 export function Sidebar() {

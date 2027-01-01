@@ -35,6 +35,12 @@ describe("billing price-list labels", () => {
     expect(t.has("billingAction.mark_item")).toBe(true);
   });
 
+  it("keeps the label for the retired create_invite code (HRP-1431)", () => {
+    // recruitment.create_invite left the price list with the first evaluator
+    // API; tenants charged for it before still have the rows in their history.
+    expect(t.has("billingAction.create_invite")).toBe(true);
+  });
+
   it("labels every category the price list can render", () => {
     // The category column had no guard: `billingCategory.skill_level`
     // deliberately reads "Skill Levels" where humanizeAction produced

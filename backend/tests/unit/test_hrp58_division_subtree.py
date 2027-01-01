@@ -269,20 +269,32 @@ class TestListEmployeesIncludeSubDivisions:
         await _make_employee(db, tenant.id, l3)
 
         items, total = await employee_service.list_employees(
-            db, tenant.id, division_id=[l1], include_sub_divisions=True
+            db,
+            tenant.id,
+            division_id=[l1],
+            include_sub_divisions=True,
+            visible_employee_ids=None,
         )
         assert total == 4
         assert len(items) == 4
 
         # Third level: the case QA reported — one branch, its own people.
         items, total = await employee_service.list_employees(
-            db, tenant.id, division_id=[l3], include_sub_divisions=True
+            db,
+            tenant.id,
+            division_id=[l3],
+            include_sub_divisions=True,
+            visible_employee_ids=None,
         )
         assert total == 2
 
         # Middle level sees itself plus the level below, never the parent.
         _, total = await employee_service.list_employees(
-            db, tenant.id, division_id=[l2], include_sub_divisions=True
+            db,
+            tenant.id,
+            division_id=[l2],
+            include_sub_divisions=True,
+            visible_employee_ids=None,
         )
         assert total == 3
 
@@ -295,13 +307,17 @@ class TestListEmployeesIncludeSubDivisions:
         await _make_employee(db, tenant.id, l2)
 
         _, total = await employee_service.list_employees(
-            db, tenant.id, division_id=[l1]
+            db, tenant.id, division_id=[l1], visible_employee_ids=None
         )
         assert total == 1
 
     async def test_unknown_division_yields_nothing(self, db: AsyncSession, tenant):
         _, total = await employee_service.list_employees(
-            db, tenant.id, division_id=[uuid.uuid4()], include_sub_divisions=True
+            db,
+            tenant.id,
+            division_id=[uuid.uuid4()],
+            include_sub_divisions=True,
+            visible_employee_ids=None,
         )
         assert total == 0
 

@@ -135,6 +135,19 @@ describe("the share buttons", () => {
     expect(byId("check-social-copy")!.textContent).toBe(enMessages.publicCheck.shareCopied);
   });
 
+  it("claims no copy when the browser throws on the old way", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    document.execCommand = vi.fn(() => {
+      throw new Error("refused");
+    });
+    await render(result(2, 1, 1));
+
+    await act(async () => byId("check-social-copy")!.click());
+    expect(byId("check-social-copy")!.textContent).toBe(enMessages.publicCheck.shareCopy);
+    const field = byId("check-social-url") as HTMLInputElement;
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, CANONICAL.length]);
+  });
+
   it("claims no copy when both ways fail - the field stays selected for the visitor", async () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
     document.execCommand = vi.fn().mockReturnValue(false);

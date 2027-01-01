@@ -25,13 +25,18 @@ from app.config import settings
 from app.core.security import create_access_token
 from app.modules.auth.models import Role, user_roles
 from app.modules.company.models import Division, Tenant
+from app.modules.demo.service import switch_demo_view
 from app.modules.employee.models import Employee
 from app.modules.position.models import Position
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.unit.test_section_gate import _save
+from tests.unit.test_position_catalogue_rbac import (
+    GRADES_HIDDEN,
+    OWN,
+    open_company,
+)
 
 # Fields the directory shape must never carry — the HR process, not the
 # company phone book.
@@ -91,30 +96,40 @@ class DemoPersona:
 
 @pytest_asyncio.fixture
 async def persona(
+    request: pytest.FixtureRequest,
     client: AsyncClient,
     db: AsyncSession,
     admin_role,
     employee_role,
     manager_role,
     enable_demo,
+    shared_demo,
 ) -> DemoPersona:
-    start = await client.post("/api/demo/start", json={})
-    assert start.status_code == 201, start.text
-    admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
+    if getattr(request, "param", None) == OWN:
+        start = await client.post("/api/demo/start", json={})
+        assert start.status_code == 201, start.text
+        admin_headers = {"Authorization": f"Bearer {start.json()['access_token']}"}
 
-    switched = await client.post(
-        "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
-    )
-    assert switched.status_code == 200, switched.text
-    headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+        switched = await client.post(
+            "/api/demo/switch-view", json={"persona": "employee"}, headers=admin_headers
+        )
+        assert switched.status_code == 200, switched.text
+        headers = {"Authorization": f"Bearer {switched.json()['access_token']}"}
+        tenant_id = uuid.UUID(start.json()["tenant_id"])
+        await open_company(client, admin_headers)
+    else:
+        # One tenant with the catalogue tests when both files run in one
+        # process; CI puts them in different shards.
+        world = await shared_demo(
+            GRADES_HIDDEN, lambda world: open_company(client, world.admin_headers)
+        )
+        tenant_id = world.tenant.id
+        admin_headers = world.admin_headers
+        view = await switch_demo_view(db, tenant_id=tenant_id, persona="employee")
+        headers = {"Authorization": f"Bearer {view['access_token']}"}
 
-    tenant_id = start.json()["tenant_id"]
     me = await client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200, me.text
-    # HRP-622: a plain employee opens the position / specialization
-    # drill-downs only once the tenant raises them to ``manage`` on company;
-    # the trims checked here must hold for them then.
-    await _save(client, levels={"company": {"employee": "manage"}}, headers=admin_headers)
     own_id = await db.scalar(
         select(Employee.id).where(Employee.user_id == me.json()["id"])
     )
@@ -194,6 +209,7 @@ async def test_admin_rows_are_untouched(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["position", "specialization"])
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_grade_follows_the_tenant_flag(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona, route: str
 ):
@@ -223,6 +239,7 @@ async def test_grade_follows_the_tenant_flag(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["position", "specialization"])
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_hire_date_does_not_survive_as_the_sort_order(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona, route: str
 ):
@@ -389,6 +406,7 @@ async def test_a_manager_reads_hr_rows_only_inside_their_subtree(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["terminated", "inactive"])
+@pytest.mark.parametrize("persona", [OWN], indirect=True)
 async def test_a_colleague_who_left_is_not_listed_or_opened_as_a_trimmed_row(
     client: AsyncClient, db: AsyncSession, persona: DemoPersona, status: str
 ):

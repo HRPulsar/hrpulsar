@@ -62,7 +62,10 @@ async def _assessment_with_gaps(
     percents: list[int],
     *,
     finished_days_ago: int = 3,
-) -> Assessment:
+    comps: list[Competence] | None = None,
+) -> list[Competence]:
+    """A done assessment, one result per percent: of ``comps`` when given, of
+    new competences otherwise. Returns the competences."""
     a = Assessment(
         tenant_id=tenant.id,
         title=f"Review {uuid.uuid4().hex[:6]}",
@@ -77,12 +80,16 @@ async def _assessment_with_gaps(
     group = CompetenceGroup(tenant_id=tenant.id, title=f"G{uuid.uuid4().hex[:6]}")
     db.add(group)
     await db.flush()
-    for percent in percents:
-        comp = Competence(
-            tenant_id=tenant.id, group_id=group.id, title=f"C{uuid.uuid4().hex[:6]}"
-        )
-        db.add(comp)
+    if comps is None:
+        comps = [
+            Competence(
+                tenant_id=tenant.id, group_id=group.id, title=f"C{uuid.uuid4().hex[:6]}"
+            )
+            for _ in percents
+        ]
+        db.add_all(comps)
         await db.flush()
+    for comp, percent in zip(comps, percents, strict=True):
         db.add(
             AssessmentResult(
                 assessment_id=a.id,
@@ -92,7 +99,7 @@ async def _assessment_with_gaps(
             )
         )
     await db.commit()
-    return a
+    return comps
 
 
 async def _pdp(
@@ -120,11 +127,31 @@ async def test_more_gaps_outrank_fewer(db: AsyncSession, tenant, loop_fixtures):
     await _assessment_with_gaps(db, tenant, adams, statuses, types, [70])
     await _assessment_with_gaps(db, tenant, zorin, statuses, types, [70, 60, 50])
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     ordered = issues.sort_by_severity(
         facts, [adams, zorin], ["gaps_without_plan"]
     )
     assert [e.id for e in ordered] == [zorin.id, adams.id]
+
+
+@pytest.mark.asyncio
+async def test_gaps_of_several_assessments_add_up(
+    db: AsyncSession, tenant, loop_fixtures
+):
+    """HRP-1419: the severity counts every competence whose latest result is a
+    gap, whichever assessment gave it, and takes the depth of the worst."""
+    statuses, types = loop_fixtures
+    emp = await _employee(db, tenant, "Added")
+    await _assessment_with_gaps(
+        db, tenant, emp, statuses, types, [30, 70], finished_days_ago=30
+    )
+    await _assessment_with_gaps(db, tenant, emp, statuses, types, [60, 90])
+
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
+
+    assert facts.gap_competences == facts.gap_count[emp.id] == 3
+    assert facts.gap_worst_depth[emp.id] == 45
+    assert issues.issue_severity(facts, emp.id, "competence_gap") == 345.0
 
 
 @pytest.mark.asyncio
@@ -136,7 +163,7 @@ async def test_deeper_gap_breaks_the_tie(db: AsyncSession, tenant, loop_fixtures
     await _assessment_with_gaps(db, tenant, shallow, statuses, types, [70, 71])
     await _assessment_with_gaps(db, tenant, deep, statuses, types, [70, 20])
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     ordered = issues.sort_by_severity(facts, [shallow, deep], ["gaps_without_plan"])
     assert [e.id for e in ordered] == [deep.id, shallow.id]
 
@@ -158,7 +185,7 @@ async def test_a_result_exactly_on_the_bar_scores_as_a_zero_depth_gap(
     await _assessment_with_gaps(db, tenant, on_bar, statuses, types, [75])
     await _assessment_with_gaps(db, tenant, below, statuses, types, [70])
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     # Counted as a gap at all — the whole point of the inclusive rule.
     assert facts.gap_count[on_bar.id] == 1
     # Depth 0 is never stored, so the score falls through to the default.
@@ -184,7 +211,7 @@ async def test_never_assessed_outranks_long_ago(
         db, tenant, stale, statuses, types, [90], finished_days_ago=400
     )
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     ordered = issues.sort_by_severity(facts, [stale, never], ["assessment_stale"])
     assert [e.id for e in ordered] == [never.id, stale.id]
 
@@ -199,7 +226,7 @@ async def test_equal_severity_keeps_alphabetical_order(
     for emp in (a, b):
         await _assessment_with_gaps(db, tenant, emp, statuses, types, [70])
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     ordered = issues.sort_by_severity(facts, [b, a], ["gaps_without_plan"])
     assert [e.id for e in ordered] == [a.id, b.id]
 
@@ -217,7 +244,7 @@ async def test_severity_follows_the_cohort_rule(
     emp = await _employee(db, tenant, "Passing")
     await _assessment_with_gaps(db, tenant, emp, statuses, types, [90, 80])
 
-    facts = await issues.collect_issue_facts(db, tenant.id)
+    facts = await issues.collect_issue_facts(db, tenant.id, visible_employee_ids=None)
     assert emp.id not in facts.gap_employees
     assert issues.issue_severity(facts, emp.id, "gaps_without_plan") == 0.0
 
@@ -230,7 +257,9 @@ async def test_longer_overdue_outranks_shorter(db: AsyncSession, tenant):
     await _pdp(db, tenant, barely, status="in_progress", deadline=now - timedelta(days=2))
     await _pdp(db, tenant, ancient, status="in_progress", deadline=now - timedelta(days=90))
 
-    facts = await issues.collect_issue_facts(db, tenant.id, now=now)
+    facts = await issues.collect_issue_facts(
+        db, tenant.id, now=now, visible_employee_ids=None
+    )
     assert issues.issue_severity(facts, ancient.id, "pdp_overdue") == 90
     assert issues.issue_severity(facts, barely.id, "pdp_overdue") == 2
     ordered = issues.sort_by_severity(facts, [barely, ancient], ["pdp_overdue"])
@@ -249,7 +278,9 @@ async def test_longer_stuck_in_review_outranks_shorter(db: AsyncSession, tenant)
     old_plan.updated_at = now - timedelta(days=200)
     await db.commit()
 
-    facts = await issues.collect_issue_facts(db, tenant.id, now=now)
+    facts = await issues.collect_issue_facts(
+        db, tenant.id, now=now, visible_employee_ids=None
+    )
     assert issues.issue_severity(facts, forgotten.id, "pdp_stuck_review") == 200
     assert issues.issue_severity(facts, fresh.id, "pdp_stuck_review") == 20
     ordered = issues.sort_by_severity(facts, [fresh, forgotten], ["pdp_stuck_review"])
@@ -270,7 +301,10 @@ async def test_several_issue_codes_fall_back_to_newest_first(
     await _assessment_with_gaps(db, tenant, gapped, statuses, types, [10, 20, 30])
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue=["gaps_without_plan", "assessment_stale"]
+        db,
+        tenant.id,
+        issue=["gaps_without_plan", "assessment_stale"],
+        visible_employee_ids=None,
     )
     assert total == 2
     assert [i["id"] for i in items] == [gapped.id, never.id]
@@ -315,7 +349,7 @@ async def test_data_version_covers_the_named_employees(
     first = await _employee(db, tenant, "Aaa")
     second = await _employee(db, tenant, "Bbb")
     await _assessment_with_gaps(db, tenant, first, statuses, types, [70])
-    await _assessment_with_gaps(db, tenant, second, statuses, types, [70])
+    comps = await _assessment_with_gaps(db, tenant, second, statuses, types, [70])
 
     before = await analytics_service.dev_loop(db, tenant.id, None)
     names_before = [
@@ -329,7 +363,16 @@ async def test_data_version_covers_the_named_employees(
     # depth differs, so the order of the named five is the ONLY thing that can
     # move the payload. A deeper *and* wider gap would change the stage counts
     # too and the assertion would pass without the order being in the print.
-    await _assessment_with_gaps(db, tenant, second, statuses, types, [50])
+    await _assessment_with_gaps(
+        db,
+        tenant,
+        second,
+        statuses,
+        types,
+        [50],
+        finished_days_ago=1,
+        comps=comps,
+    )
 
     after = await analytics_service.dev_loop(db, tenant.id, None)
     names_after = [
@@ -358,14 +401,18 @@ async def test_issue_list_defaults_to_severity_order(
     await _assessment_with_gaps(db, tenant, mild, statuses, types, [70])
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue="gaps_without_plan"
+        db, tenant.id, issue="gaps_without_plan", visible_employee_ids=None
     )
     assert total == 2
     assert [i["id"] for i in items] == [severe.id, mild.id]
 
     # The explicit opt-out goes back to newest-first, which here is the reverse.
     by_created, _ = await employee_service.list_employees(
-        db, tenant.id, issue="gaps_without_plan", sort="created"
+        db,
+        tenant.id,
+        issue="gaps_without_plan",
+        sort="created",
+        visible_employee_ids=None,
     )
     assert [i["id"] for i in by_created] == [mild.id, severe.id]
 
@@ -386,10 +433,20 @@ async def test_issue_list_paginates_in_severity_order(
         made.append(emp)
 
     page1, total = await employee_service.list_employees(
-        db, tenant.id, skip=0, limit=2, issue="gaps_without_plan"
+        db,
+        tenant.id,
+        skip=0,
+        limit=2,
+        issue="gaps_without_plan",
+        visible_employee_ids=None,
     )
     page2, _ = await employee_service.list_employees(
-        db, tenant.id, skip=2, limit=2, issue="gaps_without_plan"
+        db,
+        tenant.id,
+        skip=2,
+        limit=2,
+        issue="gaps_without_plan",
+        visible_employee_ids=None,
     )
     assert total == 3
     ordered = [str(i["id"]) for i in page1] + [str(i["id"]) for i in page2]
@@ -439,7 +496,7 @@ async def test_gaps_without_plan_never_planned_first_then_oldest_closed(
     )
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue=["gaps_without_plan"]
+        db, tenant.id, issue=["gaps_without_plan"], visible_employee_ids=None
     )
     assert total == 4
     assert [i["id"] for i in items] == [
@@ -449,7 +506,9 @@ async def test_gaps_without_plan_never_planned_first_then_oldest_closed(
         cancelled_lately.id,
     ]
     # The dashboard chip reads the same comparator.
-    facts = await issues.collect_issue_facts(db, tenant.id, now=now)
+    facts = await issues.collect_issue_facts(
+        db, tenant.id, now=now, visible_employee_ids=None
+    )
     chip = issues.sort_by_severity(
         facts, [cancelled_lately, closed_long_ago, never_mild], ["gaps_without_plan"]
     )
@@ -486,7 +545,11 @@ async def test_profile_incomplete_filter_oldest_added_first(db: AsyncSession, te
     await _aged(db, gone, created_at=100)
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue=["profile_incomplete"], with_alerts=True
+        db,
+        tenant.id,
+        issue=["profile_incomplete"],
+        with_alerts=True,
+        visible_employee_ids=None,
     )
     assert total == 3
     assert [i["id"] for i in items] == [oldest.id, gone.id, recent.id]
@@ -494,7 +557,11 @@ async def test_profile_incomplete_filter_oldest_added_first(db: AsyncSession, te
     assert all("profile_incomplete" in {b["code"] for b in i["issues"]} for i in items)
 
     items, _ = await employee_service.list_employees(
-        db, tenant.id, issue=["profile_incomplete"], sort="created"
+        db,
+        tenant.id,
+        issue=["profile_incomplete"],
+        sort="created",
+        visible_employee_ids=None,
     )
     assert [i["id"] for i in items] == [recent.id, gone.id, oldest.id]
 
@@ -511,7 +578,7 @@ async def test_plan_awaiting_review_filter_longest_in_review_first(
     await _aged(db, await _pdp(db, tenant, sent_back, status="returned"), updated_at=90)
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue=["pdp_pending_review"]
+        db, tenant.id, issue=["pdp_pending_review"], visible_employee_ids=None
     )
     assert total == 2
     assert [i["id"] for i in items] == [longest.id, lately.id]
@@ -541,7 +608,7 @@ async def test_assessment_overdue_filter_earliest_deadline_first(
     await db.commit()
 
     items, total = await employee_service.list_employees(
-        db, tenant.id, issue=["assessment_overdue"]
+        db, tenant.id, issue=["assessment_overdue"], visible_employee_ids=None
     )
     assert total == 2
     assert [i["id"] for i in items] == [badly.id, slightly.id]

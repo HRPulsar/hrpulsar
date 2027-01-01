@@ -18,7 +18,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import (
     ColumnElement,
@@ -114,26 +114,13 @@ NON_CONTENT_FIELDS = (
     | ASSIGNEE_FIELDS
 )
 
-STEP_FIELDS = (
-    "title",
-    "description",
-    "phase",
-    "subject_area",
-    "responsibility",
-    "reversibility",
-    "hours_per_run",
-    "runs_per_year",
-    "output_type",
-    "gap_label",
-    "notes",
-    "accountable_employee_id",
-    "review_human_share",
-    "manual_mode",
-    "manual_pack_id",
-    "manual_agent_id",
-    "by_code",
-    "code_name",
-    "hourly_rate",
+# HRP-1395: the stored fields of a step, by name and in the schema's order -
+# what a PATCH may set (``StepUpdate``) but the people who do the step, who
+# are rows of their own (HRP-1197). A step is read off its row, planned and
+# applied from a breakdown by this list, so a field the schema gains is not
+# named a second time here.
+STEP_FIELDS = tuple(
+    name for name in StepUpdate.model_fields if name != "executor_employee_ids"
 )
 
 
@@ -408,7 +395,19 @@ def _log_access(
     )
 
 
-def _rule_key(rule: AccessRuleRef | WorkContainerAccessRule) -> tuple[str, str]:
+class AccessTarget(Protocol):
+    """Whom one access rule names, by exactly one of the three: a rule of a
+    process or of a skill in the library (HRP-1360), stored or sent."""
+
+    @property
+    def role_code(self) -> str | None: ...
+    @property
+    def position_id(self) -> uuid.UUID | None: ...
+    @property
+    def employee_id(self) -> uuid.UUID | None: ...
+
+
+def rule_key(rule: AccessTarget) -> tuple[str, str]:
     if rule.role_code is not None:
         return ("role_code", rule.role_code)
     if rule.position_id is not None:
@@ -416,10 +415,10 @@ def _rule_key(rule: AccessRuleRef | WorkContainerAccessRule) -> tuple[str, str]:
     return ("employee_id", str(rule.employee_id))
 
 
-async def _rule_labels(
+async def rule_labels(
     db: AsyncSession,
     tenant_id: uuid.UUID,
-    rules: Sequence[AccessRuleRef | WorkContainerAccessRule],
+    rules: Sequence[AccessTarget],
 ) -> dict[tuple[str, str], str]:
     """Titles of the positions and names of the employees the rules name,
     within the tenant - a key missing here is a stranger's id."""
@@ -452,7 +451,7 @@ async def _user_names(
     db: AsyncSession, tenant_id: uuid.UUID, user_ids: set[uuid.UUID]
 ) -> dict[uuid.UUID, str]:
     """Names within the tenant - an id from anywhere else stays unnamed,
-    the way ``_rule_labels`` leaves a stranger's id unlabelled."""
+    the way ``rule_labels`` leaves a stranger's id unlabelled."""
     if not user_ids:
         return {}
     rows = await db.execute(
@@ -517,7 +516,7 @@ async def owner_summaries(
     return out
 
 
-async def _ensure_current_employee(
+async def ensure_current_employee(
     db: AsyncSession, tenant_id: uuid.UUID, employee_id: uuid.UUID
 ) -> None:
     """A rule may name anyone still with the company - on leave included,
@@ -608,7 +607,7 @@ async def get_container_access(
         .scalars()
         .all()
     )
-    labels = await _rule_labels(db, tenant_id, rules)
+    labels = await rule_labels(db, tenant_id, rules)
     names = await _user_names(
         db, tenant_id, {e.actor_id for e in log if e.actor_id is not None}
     )
@@ -624,7 +623,7 @@ async def get_container_access(
                 "role_code": r.role_code,
                 "position_id": r.position_id,
                 "employee_id": r.employee_id,
-                "label": labels.get(_rule_key(r)),
+                "label": labels.get(rule_key(r)),
             }
             for r in rules
         ],
@@ -669,9 +668,9 @@ async def set_container_access(
         targets = (ref.role_code, ref.position_id, ref.employee_id)
         if sum(v is not None for v in targets) != 1:
             raise AppError("work_access_rule_invalid", 422)
-        wanted.setdefault(_rule_key(ref), ref)
+        wanted.setdefault(rule_key(ref), ref)
     current = {
-        _rule_key(r): r
+        rule_key(r): r
         for r in (
             await db.execute(
                 select(WorkContainerAccessRule).where(
@@ -682,15 +681,15 @@ async def set_container_access(
     }
     added = [ref for key, ref in wanted.items() if key not in current]
     removed = [row for key, row in current.items() if key not in wanted]
-    labels = await _rule_labels(db, tenant_id, [*added, *removed])
+    labels = await rule_labels(db, tenant_id, [*added, *removed])
     for ref in added:
         if ref.employee_id is not None:
-            await _ensure_current_employee(db, tenant_id, ref.employee_id)
-        elif ref.position_id is not None and _rule_key(ref) not in labels:
+            await ensure_current_employee(db, tenant_id, ref.employee_id)
+        elif ref.position_id is not None and rule_key(ref) not in labels:
             raise AppError("work_access_position_invalid", 422)
 
     def payload(rule: AccessRuleRef | WorkContainerAccessRule) -> dict[str, Any]:
-        kind, target = _rule_key(rule)
+        kind, target = rule_key(rule)
         return {kind: target, "label": labels.get((kind, target))}
 
     if data.visibility != container.visibility:
@@ -1146,6 +1145,16 @@ async def update_step(
             changes["manual_agent_id"] = None
             if standing is not None and role is not None:
                 _keep_code(step, standing, changes, fields)
+    # HRP-1416: the mark works only under an AI role (``code_does``), so
+    # asking for it without one is refused, not stored to no effect. Only what
+    # the request itself turns on: a mark already stored, or kept by
+    # ``_keep_code``, is not asked about.
+    if (
+        fields.get("by_code") is True
+        and changes.get("by_code")
+        and await _role_after(db, tenant_id, step, changes) is None
+    ):
+        raise AppError("work_step_code_no_role", 422)
     # HRP-1324: code does a step marked so - no AI bot stands on it; asked
     # for through the API only, the screen offers no such pair.
     if (fields.get("by_code") or fields.get("manual_agent_id") is not None) and (
@@ -1362,8 +1371,7 @@ async def reclassify_step(
     in context. The answer replaces the step's codes, responsibility and
     output type; the other steps are context only. A failure raises, so
     the billing wrapper charges only a delivered classification."""
-    from app.modules.ai import providers as ai_providers
-    from app.modules.ai_settings import service as ai_settings_service
+    from app.modules.ai import runtime as ai_runtime
     from app.modules.work import tasks
 
     step, container = await _writable_step(db, tenant_id, step_id)
@@ -1387,9 +1395,9 @@ async def reclassify_step(
         .scalars()
         .all()
     )
-    tenant_settings = await ai_settings_service.get_or_default(db, tenant_id)
-    model = await ai_settings_service.get_effective_model_async(db, tenant_settings)
-    credentials = await ai_providers.resolve_generation_target(db, tenant_id, model)
+    tenant_settings, model, credentials = await ai_runtime.resolve_dispatch(
+        db, tenant_id
+    )
     # Release the connection for the duration of the call.
     await db.commit()
     try:

@@ -1,0 +1,107 @@
+{
+  "src/app/(auth)/forgot-password/page.tsx": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/app/(auth)/reset-password/page.tsx": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/development/[id]/page.tsx": {
+    "no-alert": {
+      "count": 2
+    }
+  },
+  "src/app/(dashboard)/recruitment/candidates/[id]/gdpr/page.tsx": {
+    "no-alert": {
+      "count": 2
+    }
+  },
+  "src/app/(dashboard)/recruitment/requisitions/[id]/edit/page.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/recruitment/requisitions/_components/VacancyCompetencesSection.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/recruitment/requisitions/_components/VacancyOverviewSection.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/recruitment/settings/llm-providers/page.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/recruitment/settings/scales/page.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/recruitment/settings/transcription-providers/page.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/(invite)/recruitment/consent/[token]/page.tsx": {
+    "no-restricted-globals": {
+      "count": 3
+    }
+  },
+  "src/app/(platform)/platform/tenants/[id]/page.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/app/reports/share/[token]/page.tsx": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/components/language-switcher.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/components/public-check/share-card.tsx": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/components/recruitment/vacancy-attachments.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/components/specialization/ai-review-modal.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/context/auth-context.tsx": {
+    "no-alert": {
+      "count": 1
+    }
+  },
+  "src/hooks/use-celery-health.ts": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/lib/api/public-check.ts": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  },
+  "src/lib/interview-upload.ts": {
+    "no-restricted-globals": {
+      "count": 1
+    }
+  }
+}

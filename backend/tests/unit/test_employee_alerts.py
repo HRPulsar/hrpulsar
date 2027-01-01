@@ -4,13 +4,10 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-import pytest_asyncio
 from app.core.security import hash_password
 from app.modules.assessment.models import (
     PDP,
     Assessment,
-    AssessmentStatus,
-    AssessmentType,
 )
 from app.modules.auth.models import User
 from app.modules.company.models import Division
@@ -94,44 +91,6 @@ async def _make_full_employee(
     return refreshed
 
 
-@pytest_asyncio.fixture
-async def assessment_status_map(db: AsyncSession):
-    """Seed the assessment statuses POS6 alerts depend on."""
-    needed = [
-        ("draft", "Draft", 0),
-        ("sent", "Sent", 1),
-        ("in_progress", "In progress", 2),
-        ("await_result", "Await result", 3),
-        ("done", "Done", 5),
-    ]
-    out: dict[str, AssessmentStatus] = {}
-    for code, title, seq in needed:
-        existing = (
-            await db.execute(
-                select(AssessmentStatus).where(AssessmentStatus.code == code)
-            )
-        ).scalar_one_or_none()
-        if existing is None:
-            existing = AssessmentStatus(code=code, title=title, sequence=seq)
-            db.add(existing)
-        out[code] = existing
-    await db.commit()
-    return out
-
-
-@pytest_asyncio.fixture
-async def assessment_type_self(db: AsyncSession):
-    existing = (
-        await db.execute(select(AssessmentType).where(AssessmentType.code == "self"))
-    ).scalar_one_or_none()
-    if existing is None:
-        existing = AssessmentType(code="self", title="Self assessment")
-        db.add(existing)
-        await db.commit()
-        await db.refresh(existing)
-    return existing
-
-
 # ---------------------------------------------------------------------------
 # Priority order is stable
 # ---------------------------------------------------------------------------
@@ -175,15 +134,15 @@ class TestSingleEmployeeAlert:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         emp = await _make_full_employee(db, tenant)
         a = Assessment(
             tenant_id=tenant.id,
             employee_id=emp.id,
-            type_id=assessment_type_self.id,
-            status_id=assessment_status_map["in_progress"].id,
+            type_id=assessment_types["self"].id,
+            status_id=assessment_statuses["in_progress"].id,
             initiator_id=user.id,
             ended_at=datetime.now(UTC) - timedelta(days=1),
         )
@@ -197,15 +156,15 @@ class TestSingleEmployeeAlert:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         emp = await _make_full_employee(db, tenant)
         a = Assessment(
             tenant_id=tenant.id,
             employee_id=emp.id,
-            type_id=assessment_type_self.id,
-            status_id=assessment_status_map["await_result"].id,
+            type_id=assessment_types["self"].id,
+            status_id=assessment_statuses["await_result"].id,
             initiator_id=user.id,
         )
         db.add(a)
@@ -232,8 +191,8 @@ class TestSingleEmployeeAlert:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         # Profile incomplete (priority 2) AND PDP pending review (priority 5).
         emp = await _make_full_employee(db, tenant)
@@ -259,15 +218,15 @@ class TestSingleEmployeeAlert:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("assessment_type_self")
+@pytest.mark.usefixtures("assessment_types")
 class TestBulkAlerts:
     async def test_bulk_dispatches_correct_codes(
         self,
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         clean = await _make_full_employee(db, tenant)
         inactive = await _make_full_employee(db, tenant, user_active=False)
@@ -281,8 +240,8 @@ class TestBulkAlerts:
             Assessment(
                 tenant_id=tenant.id,
                 employee_id=overdue.id,
-                type_id=assessment_type_self.id,
-                status_id=assessment_status_map["sent"].id,
+                type_id=assessment_types["self"].id,
+                status_id=assessment_statuses["sent"].id,
                 initiator_id=user.id,
                 ended_at=datetime.now(UTC) - timedelta(hours=1),
             )
@@ -303,8 +262,8 @@ class TestBulkAlerts:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         # Ten employees with mixed signals — bulk fetch must stay O(1) round
         # trips regardless of cohort size.
@@ -318,8 +277,8 @@ class TestBulkAlerts:
                     Assessment(
                         tenant_id=tenant.id,
                         employee_id=emp.id,
-                        type_id=assessment_type_self.id,
-                        status_id=assessment_status_map["in_progress"].id,
+                        type_id=assessment_types["self"].id,
+                        status_id=assessment_statuses["in_progress"].id,
                         initiator_id=user.id,
                         ended_at=datetime.now(UTC) - timedelta(days=2),
                     )
@@ -363,8 +322,8 @@ class TestBulkAlerts:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         """Mixed-tenant cohort: alerts must never reference rows from another
         tenant, and off-tenant employees come back with ``None``."""
@@ -385,8 +344,8 @@ class TestBulkAlerts:
             Assessment(
                 tenant_id=other_tenant.id,
                 employee_id=outsider.id,
-                type_id=assessment_type_self.id,
-                status_id=assessment_status_map["in_progress"].id,
+                type_id=assessment_types["self"].id,
+                status_id=assessment_statuses["in_progress"].id,
                 initiator_id=user.id,
                 ended_at=datetime.now(UTC) - timedelta(days=1),
             )
@@ -408,16 +367,16 @@ class TestAllAlertsPerEmployee:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         emp = await _make_full_employee(db, tenant, user_active=False)
         db.add(
             Assessment(
                 tenant_id=tenant.id,
                 employee_id=emp.id,
-                type_id=assessment_type_self.id,
-                status_id=assessment_status_map["in_progress"].id,
+                type_id=assessment_types["self"].id,
+                status_id=assessment_statuses["in_progress"].id,
                 initiator_id=user.id,
                 ended_at=datetime.now(UTC) - timedelta(days=1),
             )
@@ -433,8 +392,8 @@ class TestAllAlertsPerEmployee:
         db: AsyncSession,
         tenant,
         user,
-        assessment_status_map,
-        assessment_type_self,
+        assessment_statuses,
+        assessment_types,
     ):
         """The narrowing wrapper must agree with the full scan."""
         emp = await _make_full_employee(db, tenant, user_active=False)

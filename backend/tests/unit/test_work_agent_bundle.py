@@ -44,11 +44,8 @@ def _row(
     # ``review_human_share`` the way ``coverage.review_share`` sets it: the
     # default share inside the review bucket, nothing outside it. HRP-1325: a
     # bot on a row is one the company put on the step.
-    share = (
-        coverage.DEFAULT_REVIEW_HUMAN_SHARE
-        if mode is not None and coverage.BUCKET_OF_MODE[mode] == "to_review"
-        else None
-    )
+    bucket = coverage.BUCKET_OF_MODE[mode] if mode is not None else None
+    share = coverage.DEFAULT_REVIEW_HUMAN_SHARE if bucket == "to_review" else None
     return {
         "step_id": uuid.uuid4(),
         "position": position,
@@ -57,6 +54,7 @@ def _row(
         "mode": mode,
         "hours_per_year": hours,
         "review_human_share": share,
+        "hours_lane": coverage.LANE_OF_BUCKET[bucket] if bucket else None,
         "agent": pack
         and {
             "pack_id": None,

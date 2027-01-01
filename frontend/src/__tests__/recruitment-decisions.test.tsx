@@ -312,6 +312,50 @@ function held<T>() {
   return { promise, settle, fail };
 }
 
+// HRP-1380 / HRP-1381: the years in words, in every language the app ships.
+// Catalogues by directory listing: a language may be absent from a build.
+const YEARS: Record<string, Array<[number | null, string]>> = {
+  en: [[null, "—"], [0, "—"], [1, "1 year"], [2, "2 years"], [9, "9 years"]],
+  de: [[null, "—"], [0, "—"], [1, "1 Jahr"], [2, "2 Jahre"], [9, "9 Jahre"]],
+  ru: [
+    [null, "—"],
+    [0, "—"],
+    [1, "1 \u0433\u043e\u0434"],
+    [2, "2 \u0433\u043e\u0434\u0430"],
+    [5, "5 \u043b\u0435\u0442"],
+    [21, "21 \u0433\u043e\u0434"],
+  ],
+};
+describe("Experience in the Decisions list (HRP-1380)", () => {
+  const dir = resolve(__dirname, "../../messages");
+  const locales = readdirSync(dir)
+    .map((f) => basename(f, ".json"))
+    .filter((l) => l in YEARS);
+
+  it.each(locales)("reads as words in the table and on the phone card: %s", async (locale) => {
+    const messages = JSON.parse(
+      readFileSync(resolve(dir, `${locale}.json`), "utf8"),
+    );
+    rows = YEARS[locale].map(([years], i) =>
+      mkRow(`y${i}`, "needs_decision", { years_of_experience: years }),
+    );
+    await act(async () => {
+      root.render(
+        <NextIntlClientProvider locale={locale} messages={messages}>
+          <VacancyCandidatesTable vacancyId="vac-1" reloadToken={0} />
+        </NextIntlClientProvider>,
+      );
+    });
+    await flush();
+    YEARS[locale].forEach(([, text], i) => {
+      const cells = q(`vacancy-candidates-row-y${i}`)!.querySelectorAll("td");
+      expect(cells[2].textContent).toBe(text);
+      const card = q(`vacancy-candidates-mobile-row-y${i}`)!;
+      expect(card.querySelector("p.tabular-nums")!.textContent).toBe(text);
+    });
+  });
+});
+
 describe("Decisions and Pipeline are one set of people (HRP-1322)", () => {
   it("opens on Decisions, shows the same people in Pipeline and remembers the view", async () => {
     await mount();

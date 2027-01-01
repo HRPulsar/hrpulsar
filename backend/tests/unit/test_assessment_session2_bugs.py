@@ -341,7 +341,9 @@ class TestHRP30NeutralOptionContract:
         # Use service.set_assessment_scale to pin the scale to the assessment.
         await service.set_assessment_scale(db, tenant.id, created["id"], scale.id)
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         assert detail["scale"] is not None
         opts = {o["code"]: o for o in detail["scale"]["options"]}
         assert opts["dontknow"]["is_neutral"] is True
@@ -401,7 +403,9 @@ class TestHRP39CompetenceLevelIncludesTitle:
             ),
         )
 
-        detail = await service.get_assessment_detail(db, tenant.id, created["id"])
+        detail = await service.get_assessment_detail(
+            db, tenant.id, created["id"], visible_employee_ids=None
+        )
         comp_rows = detail["competences"]
         assert len(comp_rows) == 1
         row = comp_rows[0]

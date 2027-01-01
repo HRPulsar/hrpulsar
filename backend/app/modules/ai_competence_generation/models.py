@@ -38,8 +38,11 @@ ERROR_CODES = (
     # the maximum budget — retrying is pointless, the user must narrow
     # the generation scope instead.
     "output_truncated",
-    # HRP-1005: the workspace's processor list allows no AI provider -
-    # retrying changes nothing until an admin changes the list.
+    # HRP-1005, HRP-987: why the AI settings refused the call - ``REFUSAL_CODES``
+    # of ``ai.runtime``. Retrying changes nothing until an admin changes them.
+    "ai_no_allowed_processor",
+    "ai_model_unavailable",
+    # Either of the two, on rows from before HRP-1424.
     "no_allowed_processor",
 )
 

@@ -97,7 +97,9 @@ class TestEmployeeNameOnReload:
         await service.add_question(db, tenant.id, me["id"], _question())
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
 
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert len(results) == 1
         assert results[0]["employee_name"] == "Alice Worker"
         assert results[0]["employee_id"] == employee.id
@@ -128,7 +130,9 @@ class TestEmployeeNameOnReload:
         )
         await service.add_question(db, tenant.id, me["id"], _question())
         await service.assign_employees(db, tenant.id, me["id"], [emp.id])
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         # admin user has names "Test User" → display is "Test User".
         assert results[0]["employee_name"] == "Test User"
 
@@ -167,7 +171,9 @@ class TestEmployeeSeesAssignedExam:
         await service.add_question(db, tenant.id, me["id"], _question())
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
 
-        my_exams = await service.list_my_exams(db, tenant.id, employee.id)
+        my_exams = await service.list_my_exams(
+            db, tenant.id, employee.id, visible_employee_ids=None
+        )
         assert my_exams == []  # draft never visible
 
 
@@ -193,7 +199,9 @@ class TestAssignEmployeesFilters:
         assert len(first) == 1
         second = await service.assign_employees(db, tenant.id, me["id"], [employee.id])
         assert second == []
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert len(results) == 1
 
 
@@ -212,6 +220,8 @@ class TestHRP333EmployeeSummary:
         await service.add_question(db, tenant.id, me["id"], _question())
         await service.assign_employees(db, tenant.id, me["id"], [employee.id])
 
-        results = await service.list_mass_exam_results(db, tenant.id, me["id"])
+        results = await service.list_mass_exam_results(
+            db, tenant.id, me["id"], visible_employee_ids=None
+        )
         assert results[0]["position_title"] == employee.position_title
         assert results[0]["employee_status"] == employee.status

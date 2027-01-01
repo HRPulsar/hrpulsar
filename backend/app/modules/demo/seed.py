@@ -25,7 +25,6 @@ import secrets
 import uuid
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -35,12 +34,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.currency import installation_currency
 from app.core.security import hash_password
 from app.models import Person
-from app.modules.ai_workforce.models import AIAgent, AIAgentKey, AIAgentPack
-from app.modules.ai_workforce.service import (
-    RUN_KEY_PREFIX,
-    RUN_KEY_SHOWN,
-    run_key_hash,
-)
 from app.modules.assessment.models import (
     PDP,
     AnswerOption,
@@ -70,13 +63,10 @@ from app.modules.competence.models import (
 from app.modules.demo.seed_data import (
     ELENA_INTERVIEW_ANALYSIS,
     INVESTOR_MARKER,
-    PARSED_RESUMES,
     PRIYA_RESUME_ANALYSIS,
     TOMAS_INTERVIEW_ANALYSIS,
-    VACANCIES,
     analysis_scores,
     build_candidate_analysis,
-    candidates,
     load_transcript,
     parse_transcript_segments,
 )
@@ -111,19 +101,15 @@ from app.modules.demo.seed_data_misc import (
     CUSTOM_DICTIONARIES,
     NOTIFICATIONS,
 )
-from app.modules.demo.seed_data_recruitment_extras import (
-    EXTRA_CANDIDATES,
-    EXTRA_PARSED_RESUMES,
-    EXTRA_VACANCIES,
-    INTERVIEW_SHAPES,
+from app.modules.demo.seed_data_recruitment import (
+    candidate_specs,
+    of_layer,
+    vacancy_specs,
 )
+from app.modules.demo.seed_data_recruitment_extras import INTERVIEW_SHAPES
 from app.modules.demo.seed_data_talent_market import TALENT_CARDS
-from app.modules.demo.seed_data_work import (
-    COMPETENCE_PRIMITIVES,
-    DEMO_AGENTS,
-    WORK_CONTAINERS,
-)
 from app.modules.demo.seed_i18n import localize, seed_locale, translate
+from app.modules.demo.seed_work import _seed_work
 from app.modules.dictionary.models import DictionaryItem
 from app.modules.employee.models import Employee, WorkExperience
 from app.modules.exam.models import (
@@ -140,26 +126,12 @@ from app.modules.notification.models import (
     NotificationTemplate,
 )
 from app.modules.position.models import Position
-from app.modules.primitives.catalog_data import CATALOG_VERSION
-from app.modules.primitives.mapping_service import apply_mapping
-from app.modules.primitives.models import (
-    CompetenceMappingState,
-    Primitive,
-)
 from app.modules.talent_market.models import (
     TalentCandidate,
     TalentCard,
     TalentCardCompetence,
     TalentCardRequirement,
     TalentCardSpecialization,
-)
-from app.modules.work import coverage, fit_service
-from app.modules.work.models import (
-    WorkContainer,
-    WorkStep,
-    WorkStepCompetenceFit,
-    WorkStepPrimitive,
-    WorkStepRun,
 )
 
 # Stable, ASCII-only keys for the two completed-interview candidates,
@@ -1808,210 +1780,23 @@ async def _seed_recruitment_extras(
     archived_at IS NULL)`` (which matches the partial unique index
     shipped by the recruitment migration).
     """
-    extra_vacancies: dict[str, Vacancy] = dict(legacy_vacancies)
-    vacancy_count = candidate_count = interview_count = 0
-
-    for spec in localize(EXTRA_VACANCIES):
-        existing_vac = (
-            await db.execute(
-                select(Vacancy).where(
-                    Vacancy.tenant_id == tenant_id,
-                    Vacancy.title == spec["title"],
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_vac is not None:
-            extra_vacancies[spec["key"]] = existing_vac
-            continue
-        anchor_division = ctx.divisions.get(spec.get("anchor_division_key", ""))
-        vacancy = Vacancy(
-            tenant_id=tenant_id,
-            title=spec["title"],
-            description=spec["description"],
-            status=spec["status"],
-            owner_id=owner_user_id,
-            language=spec["language"],
-            location=spec["location"],
-            employment_type=spec["employment_type"],
-            salary_min=_seed_salary(spec["salary_min"]),
-            salary_max=_seed_salary(spec["salary_max"]),
-            salary_currency=installation_currency(),
-            division_id=anchor_division.id if anchor_division is not None else None,
-            position_id=_position_id(ctx, spec),
-            **_vacancy_overview(ctx, spec),
-        )
-        db.add(vacancy)
-        await db.flush()
-        await _link_position_pool(db, ctx, vacancy, spec)
-        extra_vacancies[spec["key"]] = vacancy
-        vacancy_count += 1
-
-        db.add(
-            VacancyProfile(
-                tenant_id=tenant_id,
-                vacancy_id=vacancy.id,
-                profile_data=spec["profile"],
-                version=1,
-                language=spec["language"],
-                generated_by="ai",
-            )
-        )
-        # HRP-726: same library-linked requirements the headline vacancy
-        # has carried since HRP-667. Without them the vacancy opens on
-        # the "add competences from the library first" banner and the
-        # internal-candidate match has nothing to score.
-        _add_library_competences(db, tenant_id, ctx, vacancy, spec)
-        await db.flush()
-
-    # Keyed by candidate email → ``(CandidateVacancy, spec)`` so the
-    # interview-creation pass below can pull the original spec without a
-    # second lookup. The legacy ``_create_candidates`` helper at line
-    # 1409 stores bare ``CandidateVacancy`` values under the same local
-    # name; the shapes are intentionally different so don't unify the
-    # two locals without rewriting both call sites.
-    cv_for_interview: dict[str, tuple[CandidateVacancy, dict]] = {}
+    extra_candidates = of_layer(candidate_specs(), "extras")
+    localized_candidates = localize(extra_candidates)
     # Keyed by the *fixture* email so the manager-round and analysis
     # passes below can look a row up by the spec they came from — the
     # internal applicant's Candidate carries his employee address, not
     # the fixture one.
-    cv_by_spec_email: dict[str, CandidateVacancy] = {}
-    extra_resumes = localize(EXTRA_PARSED_RESUMES)
-    localized_candidates = localize(EXTRA_CANDIDATES)
-    stage_ids = await _seed_funnel_stages(db, tenant_id)
-    for spec in localized_candidates:
-        extra_vac = extra_vacancies.get(spec["vacancy_key"])
-        if extra_vac is None:
-            # Legacy vacancy key the base seed didn't carry — skip
-            # rather than fan out a misleading orphan candidate.
-            continue
-        # HRP-679: an ``employee_index`` spec is the internal applicant —
-        # someone already on staff here applying for an open role. Both
-        # halves of his identity come off the seeded ``User`` rather than
-        # the spec: ``localized_name_pool`` translates the name *and* the
-        # email, so a de/ru demo would otherwise pair an English candidate
-        # with a localized employee and the two would read as strangers.
-        employee_index = spec.get("employee_index")
-        internal_user = (
-            ctx.employee_users[employee_index] if employee_index is not None else None
-        )
-        if internal_user is not None:
-            cand_email = internal_user.email
-            cand_name = f"{internal_user.first_name} {internal_user.last_name}"
-        else:
-            # HRP-666 / HRP-1000: name and email both follow the seed
-            # locale (see ``_create_candidates``).
-            cand_email = translate(spec["email"])
-            cand_name = translate(f"{spec['first_name']} {spec['last_name']}")
-        existing_cand = (
-            await db.execute(
-                select(Candidate).where(
-                    Candidate.tenant_id == tenant_id,
-                    Candidate.email == cand_email,
-                    Candidate.archived_at.is_(None),
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_cand is not None:
-            continue
-        # HRP-679: ``is_employee`` is a join Candidate.person_id →
-        # persons.id ← User.person_id, so the badge needs one Person row
-        # shared by the candidate and the employee's user. Reusing an
-        # already-linked Person keeps a re-seed of the same tenant from
-        # minting a second one. Everyone else stays NULL (HRP-276 / H2
-        # below): Person is a tenant-less registry, and only rows a
-        # demo Candidate points at get swept by
-        # ``purge_expired_demo_tenants``.
-        person_id = None
-        if internal_user is not None:
-            if internal_user.person_id is None:
-                person = Person(
-                    email=cand_email,
-                    first_name=internal_user.first_name,
-                    last_name=internal_user.last_name,
-                )
-                db.add(person)
-                await db.flush()
-                internal_user.person_id = person.id
-            person_id = internal_user.person_id
-        candidate = Candidate(
-            tenant_id=tenant_id,
-            person_id=person_id,
-            full_name=cand_name,
-            email=cand_email,
-            # HRP-1353: the card prints both; the catalog spells them for
-            # the localized name, the internal applicant's included.
-            phone=_translate_optional(spec.get("phone")),
-            linkedin_url=_translate_optional(spec.get("linkedin")),
-            location=spec.get("location"),
-            current_position=spec.get("current_position"),
-            years_of_experience=spec.get("years"),
-            source=INVESTOR_MARKER,
-            notes=spec.get("recruiter_note"),
-        )
-        # HRP-726: the candidate card's whole left column reads this
-        # payload. Looked up by the *spec* email because the internal
-        # applicant's real address comes off his seeded User row.
-        resume = extra_resumes.get(spec["email"])
-        if resume is not None:
-            candidate.parsed_resume_jsonb = {
-                **resume,
-                "full_name": cand_name,
-                "contacts": {
-                    "email": cand_email,
-                    "phone": _translate_optional(spec.get("phone")),
-                    "linkedin": _translate_optional(spec.get("linkedin")),
-                },
-            }
-        db.add(candidate)
-        await db.flush()
-        candidate_count += 1
-
-        # ai_readiness is the funnel's signal that a transcript is
-        # attached. When ``with_interviews=False`` the seed never
-        # materialises the Interview row, so the badge must stay at
-        # ``resume_only`` regardless of the spec's interview_kind —
-        # otherwise the recruiter clicks through to a CV with no
-        # corresponding Interview.
-        #
-        # HRP-726: a *scheduled* or still-uploading interview is not a
-        # transcript. ``apply_ai_analysis_state`` recomputes this column
-        # from the interviews it can see, so a mirror that claims more
-        # than the data supports is a value the list overwrites on the
-        # next read — the demo used to show both, depending on screen.
-        # An archived interview does not count either: both product
-        # derivations filter ``archived_at IS NULL``
-        # (``apply_ai_analysis_state``, the reporting task), so a mirror
-        # claiming a transcript here is overwritten on the next read.
-        shape = INTERVIEW_SHAPES.get(spec["interview_kind"] or "")
-        has_transcript = spec.get("analysis_mode") == "full" or (
-            (shape or {}).get("transcription_status") == "completed"
-            and (shape or {}).get("status") != "archived"
-        )
-        if has_transcript and with_interviews:
-            ai_readiness_value = "resume_and_transcript"
-        else:
-            ai_readiness_value = "resume_only"
-        cv = CandidateVacancy(
-            tenant_id=tenant_id,
-            candidate_id=candidate.id,
-            vacancy_id=extra_vac.id,
-            status=spec["status"],
-            stage_id=stage_ids.get(_STATUS_TO_STAGE_CODE.get(spec["status"], "new")),
-            attached_by=owner_user_id,
-            ai_readiness=ai_readiness_value,
-            ai_verdict=spec["ai_verdict"],
-            ai_verdict_summary=spec["ai_summary"],
-            ai_key_strength=spec["ai_strength"],
-            ai_key_risk=spec["ai_risk"],
-            ai_risk_mitigation=spec["ai_mitigation"],
-        )
-        db.add(cv)
-        await db.flush()
-        cv.ai_score = cv.ai_score_normalized = _seeded_ai_score(tenant_id, cv.id, spec)
-        cv_by_spec_email[spec["email"]] = cv
-
-        if spec["interview_kind"] is not None:
-            cv_for_interview[cand_email] = (cv, spec)
+    _vacancies, cv_by_spec_email, vacancy_count = await _create_recruitment_layer(
+        db,
+        tenant_id,
+        ctx,
+        "extras",
+        owner_user_id=owner_user_id,
+        known_vacancies=legacy_vacancies,
+        with_interviews=with_interviews,
+    )
+    candidate_count = len(cv_by_spec_email)
+    interview_count = 0
 
     # HRP-726: manager rounds and analysis runs for the extras, through
     # exactly the same helpers the headline funnel uses. Rounds first,
@@ -2023,7 +1808,7 @@ async def _seed_recruitment_extras(
         owner_user_id=owner_user_id,
         cv_by_email=cv_by_spec_email,
         now=now,
-        specs=EXTRA_CANDIDATES,
+        specs=extra_candidates,
     )
 
     for spec in localized_candidates:
@@ -2045,7 +1830,10 @@ async def _seed_recruitment_extras(
         return (vacancy_count, candidate_count, 0)
 
     localized_shapes = localize(INTERVIEW_SHAPES)
-    for cv, spec in cv_for_interview.values():
+    for spec in localized_candidates:
+        cv = cv_by_spec_email.get(spec["email"])
+        if cv is None or spec["interview_kind"] is None:
+            continue
         shape = localized_shapes[spec["interview_kind"]]
         interview_date = now - timedelta(days=shape["days_ago"])
         duration_minutes = shape["duration_minutes"]
@@ -2101,8 +1889,7 @@ async def _seeded_candidacies(
     seed locale, so he keeps his fixture place too.
     """
     specs = {
-        translate(spec["email"]): (n, spec)
-        for n, spec in enumerate([*candidates(), *EXTRA_CANDIDATES])
+        translate(spec["email"]): (n, spec) for n, spec in enumerate(candidate_specs())
     }
     rows = (
         await db.execute(
@@ -2455,256 +2242,6 @@ async def _seed_misc(
     return (dict_count, notification_count)
 
 
-async def _seed_work(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    ctx: CompanyContext,
-    *,
-    owner_user_id: uuid.UUID,
-    now: datetime,
-) -> tuple[int, int]:
-    """Competence → primitive mapping + the work containers Coverage reads.
-
-    Returns ``(mapped_competence_count, container_count)``.
-
-    Idempotent on both halves: the mapping is upserted per competence, the
-    containers are matched by ``(tenant_id, title)``. The mapping goes in
-    first — a container is useless to the human layer without it.
-    """
-    primitives = {
-        p.code: p
-        for p in (
-            (await db.execute(select(Primitive).where(Primitive.retired_in.is_(None))))
-            .scalars()
-            .all()
-        )
-    }
-    # An empty catalog means migration ``v2prim01`` has not run on this
-    # database. Nothing to link to, so the work fixtures are skipped whole
-    # rather than half-seeded.
-    if not primitives:
-        logger.warning("demo seed: primitive catalog is empty, skipping work fixtures")
-        return (0, 0)
-
-    mapped = 0
-    for competence_key, codes in COMPETENCE_PRIMITIVES.items():
-        competence = ctx.competences.get(competence_key)
-        if competence is None:
-            continue
-        existing = (
-            await db.execute(
-                select(CompetenceMappingState).where(
-                    CompetenceMappingState.competence_id == competence.id
-                )
-            )
-        ).scalar_one_or_none()
-        if existing is not None:
-            continue
-        # Through the service, so the seed cannot drift from the invariant
-        # it keeps (``tenant_id`` on both tables mirrors the competence).
-        # ``reviewed``, not ``ai_suggested``: the demo tenant must look
-        # like a company that has confirmed its mapping, and coverage
-        # leaves a confirmed mapping alone instead of scheduling an LLM
-        # run the moment a visitor opens the page.
-        await apply_mapping(
-            db,
-            competence,
-            [code for code in codes if code in primitives],
-            status="reviewed",
-            reviewed_by_id=owner_user_id,
-            commit=False,
-        )
-        mapped += 1
-    await db.flush()
-
-    # HRP-1194: the agents the company already runs - the row "I already use
-    # this" writes, a name and a built-in agent type. Before the containers:
-    # the summary stored below counts the work they do.
-    packs = {
-        p.code: p.id
-        for p in (
-            await db.execute(
-                select(AIAgentPack).where(
-                    AIAgentPack.tenant_id.is_(None), AIAgentPack.is_active.is_(True)
-                )
-            )
-        ).scalars()
-    }
-    agent_ids: dict[str, uuid.UUID] = {}
-    keyed = set(
-        (
-            await db.execute(
-                select(AIAgentKey.agent_id).where(
-                    AIAgentKey.tenant_id == tenant_id, AIAgentKey.revoked_at.is_(None)
-                )
-            )
-        ).scalars()
-    )
-    for agent_spec in localize(DEMO_AGENTS):
-        if agent_spec["pack"] not in packs:
-            continue
-        taken = (
-            await db.execute(
-                select(AIAgent.id).where(
-                    AIAgent.tenant_id == tenant_id,
-                    func.lower(AIAgent.name) == agent_spec["name"].lower(),
-                )
-            )
-        ).scalar()
-        if taken is None:
-            agent = AIAgent(
-                tenant_id=tenant_id,
-                name=agent_spec["name"],
-                pack_id=packs[agent_spec["pack"]],
-                category=agent_spec["category"],
-                data_classification=agent_spec["data_classification"],
-            )
-            db.add(agent)
-            await db.flush()
-            taken = agent.id
-        agent_ids[agent_spec["key"]] = taken
-        # HRP-1295: reporting, with a key nobody holds - the hash of bytes
-        # thrown away here.
-        if agent_spec.get("run_key") and taken not in keyed:
-            raw = RUN_KEY_PREFIX + secrets.token_urlsafe(32)
-            db.add(
-                AIAgentKey(
-                    tenant_id=tenant_id,
-                    agent_id=taken,
-                    key_hash=run_key_hash(raw),
-                    prefix=raw[:RUN_KEY_SHOWN],
-                    created_by=owner_user_id,
-                )
-            )
-    await db.flush()
-
-    container_count = 0
-    for spec in localize(WORK_CONTAINERS):
-        existing_id = (
-            await db.execute(
-                select(WorkContainer.id).where(
-                    WorkContainer.tenant_id == tenant_id,
-                    WorkContainer.title == spec["title"],
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_id is not None:
-            continue
-        accepted = spec["status"] == "active"
-        container = WorkContainer(
-            tenant_id=tenant_id,
-            type=spec["type"],
-            title=spec["title"],
-            description=spec["description"],
-            goal=spec["goal"],
-            status=spec["status"],
-            owner_id=owner_user_id,
-            created_by_id=owner_user_id,
-            source=spec["source"],
-            catalog_version=CATALOG_VERSION,
-            gap_default_label=spec["gap_default_label"],
-            # HRP-810: the demo shows Coverage to every persona.
-            visibility="company",
-        )
-        db.add(container)
-        await db.flush()
-        # 1-based, like every other writer of WorkStep.position: the UI
-        # prints the position verbatim.
-        for position, step_spec in enumerate(spec["steps"], start=1):
-            step = WorkStep(
-                tenant_id=tenant_id,
-                container_id=container.id,
-                position=position,
-                title=step_spec["title"],
-                description=step_spec["description"],
-                phase=step_spec["phase"],
-                subject_area=step_spec["subject_area"],
-                responsibility=step_spec["responsibility"],
-                hours_per_run=Decimal(str(step_spec["hours_per_run"])),
-                runs_per_year=step_spec["runs_per_year"],
-                output_type=step_spec["output_type"],
-                state="accepted" if accepted else "system_suggested",
-                # HRP-1291 / HRP-1325: the bot the company put on the step,
-                # with its role where that is not the one the step's
-                # capabilities give - what the step's PATCH would store.
-                manual_agent_id=agent_ids.get(step_spec.get("bot", "")),
-                manual_pack_id=packs.get(step_spec.get("pack", "")),
-            )
-            db.add(step)
-            await db.flush()
-            # HRP-1295: what the bot reported over the 30 days before the
-            # sandbox opened, spread a day apart.
-            reported = step_spec.get("runs_30d")
-            if reported and reported["agent"] in agent_ids:
-                db.add_all(
-                    WorkStepRun(
-                        tenant_id=tenant_id,
-                        container_id=container.id,
-                        step_id=step.id,
-                        agent_id=agent_ids[reported["agent"]],
-                        status=status,
-                        count=total // 30 + (day < total % 30),
-                        finished_at=now - timedelta(days=day, hours=2),
-                    )
-                    for status, total in reported.items()
-                    if status != "agent"
-                    for day in range(30)
-                    if total // 30 + (day < total % 30)
-                )
-            db.add_all(
-                WorkStepPrimitive(
-                    tenant_id=tenant_id,
-                    step_id=step.id,
-                    primitive_id=primitives[code].id,
-                    source="system_suggested",
-                    # The company confirmed the model's codes when it
-                    # accepted the breakdown; a draft one is still the
-                    # model's word alone.
-                    confirmed_at=now if accepted else None,
-                )
-                for code in step_spec["primitives"]
-                if code in primitives
-            )
-            # HRP-1278: the demo calls no model, so the "not about this
-            # step" verdicts are authored; fresh, so nothing asks again.
-            db.add_all(
-                WorkStepCompetenceFit(
-                    tenant_id=tenant_id,
-                    step_id=step.id,
-                    competence_id=ctx.competences[key].id,
-                    fits=False,
-                    fingerprint=fit_service.fingerprint_of(
-                        container, step, ctx.competences[key]
-                    ),
-                )
-                for key in step_spec.get("unfit", ())
-                if key in ctx.competences
-            )
-        # HRP-862: the list column reads the summary stored on the
-        # container, and nobody has opened a freshly seeded process yet -
-        # without this the demo opens on a dash where the figures belong.
-        # In the seed's own transaction, so it is one write, not a commit.
-        # A process seeded without steps (HRP-1176) has no figures yet.
-        await db.flush()
-        if spec["steps"]:
-            container.coverage_summary = coverage.summary_of(
-                await coverage.compute(
-                    db,
-                    tenant_id,
-                    container.id,
-                    user_id=owner_user_id,
-                    schedule_mapping=False,
-                    # The summary follows the modes and the agents: the
-                    # tenant's people are not queried once per container.
-                    people=False,
-                )
-            )
-        container_count += 1
-    await db.flush()
-
-    return (mapped, container_count)
-
-
 async def _seed_consents(
     db: AsyncSession, tenant_id: uuid.UUID, *, now: datetime
 ) -> int:
@@ -2902,12 +2439,33 @@ async def _create_vacancies(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     ctx: CompanyContext,
+    specs: list[dict],
     *,
     owner_user_id: uuid.UUID,
     anchor_division_id: uuid.UUID | None,
-) -> dict[str, Vacancy]:
+) -> tuple[dict[str, Vacancy], int]:
+    """One vacancy per spec of ``seed_data_recruitment`` (already
+    localized), with its competency profile and library requirements.
+
+    Returns the vacancies by fixture key and how many of them were created
+    here: an ``idempotent`` spec whose title the tenant already carries
+    hands that row back instead.
+    """
     vacancy_objs: dict[str, Vacancy] = {}
-    for spec in localize(VACANCIES):
+    created = 0
+    for spec in specs:
+        if spec["idempotent"]:
+            existing = (
+                await db.execute(
+                    select(Vacancy).where(
+                        Vacancy.tenant_id == tenant_id,
+                        Vacancy.title == spec["title"],
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                vacancy_objs[spec["key"]] = existing
+                continue
         vacancy = Vacancy(
             tenant_id=tenant_id,
             title=spec["title"],
@@ -2939,6 +2497,7 @@ async def _create_vacancies(
         await db.flush()
         await _link_position_pool(db, ctx, vacancy, spec)
         vacancy_objs[spec["key"]] = vacancy
+        created += 1
 
         db.add(
             VacancyProfile(
@@ -2951,12 +2510,17 @@ async def _create_vacancies(
             )
         )
 
-        # HRP-667: library-linked requirements, so "search inside first"
-        # has something the talent-market matcher can score employees on.
+        # HRP-667, HRP-726: library-linked requirements, so "search inside
+        # first" has something the talent-market matcher can score
+        # employees on. Without them the vacancy opens on the "add
+        # competences from the library first" banner.
         _add_library_competences(db, tenant_id, ctx, vacancy, spec)
 
+    # The last vacancy's profile and requirements. Those of a vacancy before
+    # it go out with the next write: the flush of the next vacancy, or the
+    # lookup that precedes it.
     await db.flush()
-    return vacancy_objs
+    return vacancy_objs, created
 
 
 # HRP-666: the demo tenant is created outside ``auth.service.register``,
@@ -2999,61 +2563,115 @@ async def _seed_funnel_stages(
 async def _create_candidates(
     db: AsyncSession,
     tenant_id: uuid.UUID,
+    ctx: CompanyContext,
+    specs: list[dict],
     *,
     owner_user_id: uuid.UUID,
-    vacancy_objs: dict[str, Vacancy],
+    vacancies: dict[str, Vacancy],
     with_interviews: bool = True,
 ) -> dict[str, CandidateVacancy]:
-    """Seed the base candidates; returns every ``CandidateVacancy`` by email.
+    """One candidate and one candidacy per spec of ``seed_data_recruitment``
+    (already localized); returns every ``CandidateVacancy`` created.
 
-    HRP-666: the caller needs the rows for two follow-up passes (the
-    completed interviews and the manager assessment rounds), so this
-    returns all of them rather than only the interviewed ones — the
-    ``interview`` / ``manager_scores`` flags on the spec decide who gets
-    what.
+    HRP-666: the caller needs the rows for the follow-up passes (the manager
+    assessment rounds, the analyses, the interviews), so this returns all of
+    them rather than only the interviewed ones. They are keyed by the
+    *fixture* email: ASCII in every locale, so the localized
+    ``Candidate.full_name`` cannot break the lookups, and the internal
+    applicant's Candidate carries his employee address, not the fixture one.
     """
     cv_by_email: dict[str, CandidateVacancy] = {}
     stage_ids = await _seed_funnel_stages(db, tenant_id)
-    for spec in localize(candidates()):
-        # HRP-276 / H2: do not mint Person rows for demo seed candidates.
-        # Person is a tenant-less global registry — every demo session
-        # otherwise leaks 8 orphan rows that survive Tenant deletion
-        # (CASCADE goes Person → Candidate, not the other way round).
-        # Candidate.person_id has been nullable since HRP-181 REDO, and
-        # all displayable fields (full_name, email, phone) are already
-        # denormalised onto Candidate itself.
-        candidate = Candidate(
-            tenant_id=tenant_id,
-            person_id=None,
+    for spec in specs:
+        if spec["idempotent"] and spec["vacancy_key"] not in vacancies:
+            # Legacy vacancy key the base seed didn't carry — skip
+            # rather than fan out a misleading orphan candidate.
+            continue
+        vacancy = vacancies[spec["vacancy_key"]]
+        # HRP-679: an ``employee_index`` spec is the internal applicant —
+        # someone already on staff here applying for an open role. Both
+        # halves of his identity come off the seeded ``User`` rather than
+        # the spec: ``localized_name_pool`` translates the name *and* the
+        # email, so a de/ru demo would otherwise pair an English candidate
+        # with a localized employee and the two would read as strangers.
+        employee_index = spec.get("employee_index")
+        internal_user = (
+            ctx.employee_users[employee_index] if employee_index is not None else None
+        )
+        if internal_user is not None:
+            cand_email = internal_user.email
+            cand_name = f"{internal_user.first_name} {internal_user.last_name}"
+        else:
             # HRP-666: candidate names are display text, same as employee
             # names — a ru/de demo staffed by a Latin cast reads as a bug.
             # HRP-1000: so is everything else on the card that names the
             # person — email, phone, LinkedIn follow the localized name
             # through explicit catalog entries, the way employee emails
-            # do (HRP-647). The *spec* email stays the fixture's key
-            # (``cv_by_email``, the resume lookup).
-            full_name=translate(f"{spec['first_name']} {spec['last_name']}"),
-            email=translate(spec["email"]),
+            # do (HRP-647). The *spec* email stays the fixture's key.
+            cand_email = translate(spec["email"])
+            cand_name = translate(f"{spec['first_name']} {spec['last_name']}")
+        if spec["idempotent"]:
+            existing = (
+                await db.execute(
+                    select(Candidate).where(
+                        Candidate.tenant_id == tenant_id,
+                        Candidate.email == cand_email,
+                        Candidate.archived_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                continue
+        # HRP-679: ``is_employee`` is a join Candidate.person_id →
+        # persons.id ← User.person_id, so the badge needs one Person row
+        # shared by the candidate and the employee's user. Reusing an
+        # already-linked Person keeps a re-seed of the same tenant from
+        # minting a second one. Everyone else stays NULL (HRP-276 / H2):
+        # Person is a tenant-less global registry — every demo session
+        # would otherwise leak orphan rows that survive Tenant deletion
+        # (CASCADE goes Person → Candidate, not the other way round), and
+        # only rows a demo Candidate points at get swept by
+        # ``purge_expired_demo_tenants``. Candidate.person_id has been
+        # nullable since HRP-181 REDO, and all displayable fields
+        # (full_name, email, phone) are denormalised onto Candidate itself.
+        person_id = None
+        if internal_user is not None:
+            if internal_user.person_id is None:
+                person = Person(
+                    email=cand_email,
+                    first_name=internal_user.first_name,
+                    last_name=internal_user.last_name,
+                )
+                db.add(person)
+                await db.flush()
+                internal_user.person_id = person.id
+            person_id = internal_user.person_id
+        candidate = Candidate(
+            tenant_id=tenant_id,
+            person_id=person_id,
+            full_name=cand_name,
+            email=cand_email,
+            # HRP-1353: the card prints both; the catalog spells them for
+            # the localized name, the internal applicant's included.
             phone=_translate_optional(spec.get("phone")),
+            linkedin_url=_translate_optional(spec.get("linkedin")),
             location=spec.get("location"),
             current_position=spec.get("current_position"),
             years_of_experience=spec.get("years"),
-            linkedin_url=_translate_optional(spec.get("linkedin")),
             source=INVESTOR_MARKER,
             notes=spec.get("recruiter_note"),
         )
-        # HRP-680: the resume-only citation chips are click-to-locate
-        # into this payload — without it the drill-down had nowhere to
-        # go. ``full_name`` and ``contacts`` come off the row rather
-        # than the fixture, so the localized name does not need a second
-        # set of catalog entries.
-        resume = PARSED_RESUMES.get(spec["email"])
-        if resume is not None:
+        # HRP-680, HRP-726: the candidate card's whole left column reads
+        # this payload, and the resume-only citation chips are
+        # click-to-locate into it. ``full_name`` and ``contacts`` come off
+        # the row rather than the fixture, so the localized name does not
+        # need a second set of catalog entries.
+        if spec["resume"] is not None:
             candidate.parsed_resume_jsonb = {
-                **localize(resume),
-                "full_name": candidate.full_name,
+                **spec["resume"],
+                "full_name": cand_name,
                 "contacts": {
-                    "email": candidate.email,
+                    "email": cand_email,
                     "phone": candidate.phone,
                     "linkedin": candidate.linkedin_url,
                 },
@@ -3061,22 +2679,29 @@ async def _create_candidates(
         db.add(candidate)
         await db.flush()
 
-        # HRP-726: with ``with_interviews=False`` an interview-backed
-        # candidate is genuinely un-analysed — same rule as
-        # ``_seed_spec_analysis`` and the extras: readiness stays
-        # ``resume_only`` and the verdict mirror stays at the row default
-        # instead of advertising a run no Interview row stands behind.
-        analysed = with_interviews or not spec["interview"]
+        # ``ai_readiness`` is the funnel's signal that a transcript is
+        # attached. When ``with_interviews=False`` the seed never
+        # materialises the Interview row, so the badge must stay at
+        # ``resume_only`` whatever the spec says — otherwise the recruiter
+        # clicks through to a CV with no corresponding Interview.
+        #
+        # HRP-726: with ``with_interviews=False`` a base candidate who has
+        # an interview is genuinely un-analysed: the verdict mirror stays
+        # at the row default instead of advertising a run no Interview row
+        # stands behind (``verdict_needs_interview``). An extra is written
+        # with its verdict; ``_seed_spec_analysis`` clears it later where
+        # the analysis is a full one.
+        analysed = with_interviews or not spec["verdict_needs_interview"]
         cv = CandidateVacancy(
             tenant_id=tenant_id,
             candidate_id=candidate.id,
-            vacancy_id=vacancy_objs[spec["vacancy_key"]].id,
+            vacancy_id=vacancy.id,
             status=spec["status"],
             stage_id=stage_ids.get(_STATUS_TO_STAGE_CODE.get(spec["status"], "new")),
             attached_by=owner_user_id,
             ai_readiness=(
                 "resume_and_transcript"
-                if spec["interview"] and with_interviews
+                if spec["has_transcript"] and with_interviews
                 else "resume_only"
             ),
             ai_verdict=spec["ai_verdict"] if analysed else "pending",
@@ -3091,13 +2716,51 @@ async def _create_candidates(
             cv.ai_score = cv.ai_score_normalized = _seeded_ai_score(
                 tenant_id, cv.id, spec
             )
-
-        # Key by the ASCII-only email instead of the display name so
-        # locale-dependent ``Candidate.full_name`` (HRP-666) can't
-        # silently break the lookups below.
         cv_by_email[spec["email"]] = cv
 
     return cv_by_email
+
+
+async def _create_recruitment_layer(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    ctx: CompanyContext,
+    layer: str,
+    *,
+    owner_user_id: uuid.UUID,
+    anchor_division_id: uuid.UUID | None = None,
+    known_vacancies: dict[str, Vacancy] | None = None,
+    with_interviews: bool = True,
+) -> tuple[dict[str, Vacancy], dict[str, CandidateVacancy], int]:
+    """HRP-1405: the vacancies and the candidates of one layer of the
+    recruitment fixtures, each with what hangs off it — the one place the
+    seed constructs a ``Vacancy``, a ``VacancyProfile``, a ``Candidate`` or
+    a ``CandidateVacancy``. What the base funnel and the extras do
+    differently is a field of the spec (``seed_data_recruitment``).
+
+    Returns the layer's vacancies by fixture key, the candidacies created
+    by fixture email, and how many vacancies were created. A candidate may
+    name a vacancy of ``known_vacancies`` too: the extras add applicants to
+    the base funnel's roles.
+    """
+    vacancies, created = await _create_vacancies(
+        db,
+        tenant_id,
+        ctx,
+        localize(of_layer(vacancy_specs(), layer)),
+        owner_user_id=owner_user_id,
+        anchor_division_id=anchor_division_id,
+    )
+    cv_by_email = await _create_candidates(
+        db,
+        tenant_id,
+        ctx,
+        localize(of_layer(candidate_specs(), layer)),
+        owner_user_id=owner_user_id,
+        vacancies={**(known_vacancies or {}), **vacancies},
+        with_interviews=with_interviews,
+    )
+    return vacancies, cv_by_email, created
 
 
 async def _seed_manager_rounds(
@@ -3107,7 +2770,7 @@ async def _seed_manager_rounds(
     owner_user_id: uuid.UUID,
     cv_by_email: dict[str, CandidateVacancy],
     now: datetime,
-    specs: list[dict] | None = None,
+    specs: list[dict],
 ) -> int:
     """Lay down completed manager assessment rounds (HRP-666).
 
@@ -3136,10 +2799,10 @@ async def _seed_manager_rounds(
     )
 
     scored = 0
-    # HRP-726: the extras call this with their own fixture list — the
+    # HRP-726: each layer calls this with its own fixture list — the
     # supporting funnels need the MANAGER column filled by the same
     # production path, not by a second hand-rolled writer.
-    for spec in candidates() if specs is None else specs:
+    for spec in specs:
         levels: dict[str, int] = spec.get("manager_scores") or {}
         cv = cv_by_email.get(spec["email"])
         if not levels or cv is None:
@@ -3806,18 +3469,14 @@ async def clone_seed_into_demo_tenant(
         owner_user_id=owner_user_id,
         now=now,
     )
-    vacancy_objs = await _create_vacancies(
+    base_candidates = of_layer(candidate_specs(), "base")
+    vacancy_objs, cv_by_email, _created = await _create_recruitment_layer(
         db,
         tenant_id,
         company_ctx,
+        "base",
         owner_user_id=owner_user_id,
         anchor_division_id=anchor_division_id,
-    )
-    cv_by_email = await _create_candidates(
-        db,
-        tenant_id,
-        owner_user_id=owner_user_id,
-        vacancy_objs=vacancy_objs,
         with_interviews=with_completed_interviews,
     )
     # HRP-666: manager rounds before the interviews so the Compact matrix,
@@ -3829,6 +3488,7 @@ async def clone_seed_into_demo_tenant(
         owner_user_id=owner_user_id,
         cv_by_email=cv_by_email,
         now=now,
+        specs=base_candidates,
     )
 
     # HRP-680: the one resume-only run. Outside the interview branch on
@@ -3853,7 +3513,7 @@ async def clone_seed_into_demo_tenant(
     # eight competences) that the generic builder is not meant to
     # replace, and this ticket does not touch the headline funnel.
     interview_count = 0
-    for base_spec in localize(candidates()):
+    for base_spec in localize(base_candidates):
         base_cv = cv_by_email.get(base_spec["email"])
         if base_cv is None or not base_spec.get("analysis_mode"):
             continue
@@ -3891,7 +3551,7 @@ async def clone_seed_into_demo_tenant(
                 now=now,
                 transcript=next(
                     spec["transcript"]
-                    for spec in localize(candidates())
+                    for spec in localize(base_candidates)
                     if spec["email"] == _TOMAS_KEY
                 ),
             )
@@ -3991,7 +3651,7 @@ async def clone_seed_into_demo_tenant(
 
     return {
         "vacancies": len(vacancy_objs) + extra_vac_count,
-        "candidates": len(candidates()) + extra_cand_count,
+        "candidates": len(base_candidates) + extra_cand_count,
         "interviews": interview_count + extra_iv_count,
         "divisions": len(company_ctx.divisions),
         "positions": len(company_ctx.positions),

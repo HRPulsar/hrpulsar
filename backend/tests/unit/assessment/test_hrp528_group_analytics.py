@@ -299,7 +299,9 @@ class TestGroupAnalytics:
         emp = await _make_employee(db, tenant, "cancel1")
         await _add_child(db, tenant, user, group, emp, "cancelled", [(comp, 90)])
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["done_count"] == 0
         assert data["excluded_count"] == 1
@@ -326,7 +328,9 @@ class TestGroupAnalytics:
             db, tenant, user, group, inflight_emp, "in_progress", [(comp, 100)]
         )
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["done_count"] == 1
         assert data["excluded_count"] == 2
@@ -346,7 +350,9 @@ class TestGroupAnalytics:
             db, tenant, user, group, emp, "done", [(comp_a, 80), (comp_b, 40)]
         )
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["employees"][0]["percent"] == 60
         assert data["employees"][0]["all_dont_know"] is False
@@ -361,7 +367,9 @@ class TestGroupAnalytics:
         await _add_child(db, tenant, user, group, scored, "done", [(comp, 90)])
         await _add_child(db, tenant, user, group, unknown, "done", [(comp, None)])
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         by_employee = {e["employee_id"]: e for e in data["employees"]}
         assert len(by_employee) == 2
@@ -384,7 +392,9 @@ class TestGroupAnalytics:
         emp = await _make_employee(db, tenant, "no-results")
         await _add_child(db, tenant, user, group, emp, "done", [])
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["done_count"] == 1
         assert data["employees"][0]["percent"] is None
@@ -442,7 +452,9 @@ class TestGroupAnalytics:
 
         monkeypatch.setattr(ga, "compute_grade_percents", fake_grade_percents)
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["is_all_grades"] is True
         by_employee = {e["employee_id"]: e for e in data["employees"]}
@@ -466,7 +478,9 @@ class TestGroupAnalytics:
         await _add_child(db, tenant, user, group, first, "done", [(comp, 100)])
         await _add_child(db, tenant, user, group, second, "done", [(comp, 50)])
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert [g["percent"] for g in data["growth_zones"]] == [75]
         assert data["top_competences"] == []
@@ -482,7 +496,9 @@ class TestGroupAnalytics:
         emp = await _make_employee(db, tenant, "layout1")
         await _add_child(db, tenant, user, group, emp, "done", [(comp, 60)])
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["is_all_grades"] is False
         assert data["criteria_type"] == "current_positions"
@@ -491,7 +507,9 @@ class TestGroupAnalytics:
 
     async def test_unknown_group_is_404(self, db: AsyncSession, tenant):
         with pytest.raises(AppError) as exc:
-            await get_group_analytics(db, tenant.id, uuid.uuid4())
+            await get_group_analytics(
+                db, tenant.id, uuid.uuid4(), visible_employee_ids=None
+            )
         assert exc.value.status_code == 404
 
     async def test_group_of_another_tenant_is_404(self, db: AsyncSession, tenant, user):
@@ -505,7 +523,7 @@ class TestGroupAnalytics:
         group = await _make_group(db, tenant, user)
 
         with pytest.raises(AppError) as exc:
-            await get_group_analytics(db, other.id, group.id)
+            await get_group_analytics(db, other.id, group.id, visible_employee_ids=None)
         assert exc.value.status_code == 404
 
     async def test_scoped_caller_without_visible_children_is_404(
@@ -533,7 +551,9 @@ class TestGroupAnalytics:
     ):
         group = await _make_group(db, tenant, user)
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["done_count"] == 0
         assert data["excluded_count"] == 0
@@ -912,7 +932,9 @@ class TestGroupAnalyticsGradeMatrixBatching:
         monkeypatch.setattr(ga, "load_grade_matrix_prefetch", counting_loader)
         monkeypatch.setattr(ga, "compute_grade_percents", fake_grade_percents)
 
-        data = await get_group_analytics(db, tenant.id, group.id)
+        data = await get_group_analytics(
+            db, tenant.id, group.id, visible_employee_ids=None
+        )
 
         assert data["done_count"] == 3
         # One bulk load, covering every done child …

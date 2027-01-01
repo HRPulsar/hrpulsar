@@ -70,6 +70,19 @@ describe("SectionGate (HRP-820)", () => {
     expect(replace).toHaveBeenCalledWith("/dashboard");
   });
 
+  it.each([
+    "/bot-skills",
+    "/bot-skills/s-1",
+  ])("bounces a direct link to %s from who sees no skill (HRP-1361)", async (path) => {
+    await render(path, { employees: "view" });
+    expect(container.querySelector('[data-testid="page"]')).toBeNull();
+    expect(replace).toHaveBeenCalledWith("/dashboard");
+    replace.mockClear();
+    await render(path, { "bot-skills": "view" });
+    expect(container.querySelector('[data-testid="page"]')).not.toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it("asks for manage where the page needs it (HRP-823)", async () => {
     sections = { exams: "view" };
     // The mass exam's page asks for "manage" from whoever reads no list

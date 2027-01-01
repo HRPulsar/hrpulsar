@@ -32,8 +32,10 @@ import {
   rateOutOfRange,
   shareOutOfRange,
 } from "@/components/coverage/hours-fields";
+import { useSaveSteps } from "@/components/coverage/process-context";
 import { RATE_SETTINGS_HREF } from "@/components/coverage/process-hours";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import {
   type Coverage,
   type StepPatch,
@@ -41,7 +43,6 @@ import {
   HOURS_PER_RUN_MAX,
   HOURS_PER_RUN_MIN,
   RUNS_PER_YEAR_MAX,
-  workApi,
 } from "@/lib/api/work";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -51,7 +52,6 @@ export function HoursEditor({
   coverage,
   t,
   onClose,
-  onSaved,
 }: {
   steps: WorkStep[];
   /** HRP-861: which steps sit in the review bucket, and the share each one
@@ -59,7 +59,6 @@ export function HoursEditor({
   coverage: Coverage;
   t: Translate;
   onClose: () => void;
-  onSaved: (updated: Map<string, WorkStep>, keepOpen?: boolean) => void;
 }) {
   // HRP-622: only the admin role edits the company rate (see ProcessHours).
   const { canAdminister } = usePermissions();
@@ -118,6 +117,11 @@ export function HoursEditor({
     }
     return patch;
   }
+  const edits = steps
+    .map((step) => ({ stepId: step.id, patch: patchOf(step) }))
+    .filter(({ patch }) => Object.keys(patch).length > 0);
+  useUnsavedChangesGuard(edits.length > 0);
+  const saveSteps = useSaveSteps();
 
   async function save() {
     // Out of range is answered by the backend with a 422 per row: say it
@@ -146,25 +150,16 @@ export function HoursEditor({
       return;
     }
     setSaving(true);
-    const updated = new Map<string, WorkStep>();
-    try {
-      for (const step of steps) {
-        const patch = patchOf(step);
-        if (Object.keys(patch).length === 0) continue;
-        updated.set(step.id, await workApi.updateStep(step.id, patch));
-      }
-      onSaved(updated);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"));
-      // Keep what did save: a retry must not patch (and pay for) it again.
-      // The dialog stays open — the rows that did not save are still typed in.
-      if (updated.size > 0) onSaved(updated, true);
-      setSaving(false);
-    }
+    const { error } = await saveSteps(edits);
+    if (!error) return onClose();
+    // What did save is in `steps` now: a retry does not patch (and pay for) it
+    // again. The dialog stays open - the rows that did not are still typed in.
+    toast.error(error.message);
+    setSaving(false);
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent className="sm:max-w-2xl" data-testid="coverage-weights-wizard">
         <DialogHeader>
           <DialogTitle>{t("hoursEditorTitle")}</DialogTitle>
@@ -212,6 +207,7 @@ export function HoursEditor({
               <div className="flex flex-wrap gap-2">
                 <HoursFields
                   value={valueOf(step)}
+                  disabled={saving}
                   testId={`coverage-weights-step-${step.id}`}
                   labels={{ hours: t("attrHoursPerRun"), runs: t("attrRunsPerYear") }}
                   onChange={(next) => setValues((prev) => ({ ...prev, [step.id]: next }))}
@@ -223,7 +219,7 @@ export function HoursEditor({
                     min={0}
                     max={100}
                     step={1}
-                    disabled={false}
+                    disabled={saving}
                     placeholder={String(coverage.review_human_share_default)}
                     testId={`coverage-weights-step-${step.id}-input-review-share`}
                     onChange={(raw) => setShares((prev) => ({ ...prev, [step.id]: raw }))}
@@ -235,7 +231,7 @@ export function HoursEditor({
                   min={STEP_RATE_MIN}
                   max={STEP_RATE_MAX}
                   step="any"
-                  disabled={false}
+                  disabled={saving}
                   placeholder={companyRate === null ? undefined : String(companyRate)}
                   testId={`coverage-weights-step-${step.id}-input-rate`}
                   onChange={(raw) => setRates((prev) => ({ ...prev, [step.id]: raw }))}
@@ -245,7 +241,7 @@ export function HoursEditor({
           ))}
         </ol>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={saving} onClick={onClose}>
             {t("cancel")}
           </Button>
           <Button disabled={saving} onClick={save} data-testid="coverage-btn-weights-save">

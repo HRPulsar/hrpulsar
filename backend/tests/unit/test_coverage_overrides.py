@@ -68,6 +68,16 @@ class TestManualMode:
         await _patch(db, tenant, moved, manual_mode="automatable")
         row, result = await _row(db, tenant, c, moved["id"])
         assert (row["mode"], row["mode_manual"]) == ("automatable", True)
+        # HRP-1416: the card is in the AI lane, the hours are people's while
+        # no AI role takes the step.
+        assert (row["lane"], row["hours_lane"]) == ("ai", "people")
+        assert (result["hours"]["moves"], result["hours"]["stays"]) == (0, 600)
+        assert result["shares"] is None
+        assert result["candidate_step_ids"] == [moved["id"]]
+
+        await _patch(db, tenant, moved, manual_pack_id=await _pack_id(db, "drafting"))
+        row, result = await _row(db, tenant, c, moved["id"])
+        assert (row["lane"], row["hours_lane"]) == ("ai", "ai")
         # Hours, shares and the candidate list are read off the effective mode.
         assert result["hours"]["moves"] == 300
         assert result["hours"]["stays"] == 300
@@ -189,7 +199,8 @@ class TestStoredSummary:
         """HRP-858 (the seam of HRP-862 and HRP-863): the list column is the
         summary the coverage read stores. A mode set by hand moves the
         hours, so the next read has to store the new figures - otherwise the
-        list keeps the shares the process had before the override."""
+        list keeps the shares the process had before the override. HRP-1416:
+        they move once an AI role takes the step."""
         c = await _container(db, tenant, user)
         moved = await _step(db, tenant, c, ["P6"], hours_per_run=3, runs_per_year=100)
 
@@ -198,11 +209,51 @@ class TestStoredSummary:
         before = (await db.get(WorkContainer, c.id)).coverage_summary
         assert before["hours"]["stays"] == 300
 
-        await _patch(db, tenant, moved, manual_mode="automatable")
+        await _patch(
+            db,
+            tenant,
+            moved,
+            manual_mode="automatable",
+            manual_pack_id=await _pack_id(db, "drafting"),
+        )
         result = await coverage.compute(db, tenant.id, c.id, schedule_mapping=False)
         assert await coverage.remember_summary(db, tenant.id, c.id, result)
         after = (await db.get(WorkContainer, c.id)).coverage_summary
         assert (after["hours"]["moves"], after["hours"]["stays"]) == (300, 0)
+
+    async def test_a_summary_of_the_old_rule_is_replaced_on_the_next_read(
+        self, db, tenant, user, seeded, auth_client
+    ):
+        """HRP-1416: a process nobody changed since the hours of a step with
+        no AI role counted as AI's. The list keeps those figures until the
+        process is opened, and then says what its page says."""
+        c = await _container(db, tenant, user)
+        # P5+P9 spans two packs: to review by its codes, and no role takes it.
+        await _step(db, tenant, c, ["P5", "P9"], hours_per_run=1, runs_per_year=100)
+        result = await coverage.compute(db, tenant.id, c.id, schedule_mapping=False)
+        old = coverage.summary_of(result)
+        old["hours"] |= {"to_review": 100, "to_review_after": 50}
+        old["hours"] |= {"stays": 0, "freed": 50}
+        await db.execute(
+            update(WorkContainer)
+            .where(WorkContainer.id == c.id)
+            .values(coverage_summary=old)
+        )
+
+        async def listed():
+            res = await auth_client.get("/api/work/containers")
+            assert res.status_code == 200, res.text
+            (item,) = (i for i in res.json()["items"] if i["id"] == str(c.id))
+            return item["coverage_summary"]["hours"]
+
+        assert ((await listed())["stays"], (await listed())["freed"]) == (0, 50)
+
+        res = await auth_client.get(f"/api/work/containers/{c.id}/coverage")
+        assert res.status_code == 200, res.text
+        page = res.json()["hours"]
+        assert (page["to_review"], page["stays"], page["freed"]) == (0, 100, 0)
+        shown = await listed()
+        assert shown == {key: page[key] for key in shown}
 
     async def test_every_step_of_the_container_gets_a_row(
         self, db, tenant, user, seeded
@@ -257,9 +308,9 @@ class TestManualPack:
     async def test_the_tenants_agents_of_the_named_pack_are_offered(
         self, db, tenant, user, seeded
     ):
-        """The company named the role, so the codes are not asked: its bots
-        are the ones offered. HRP-1325: offered - none stands on the step
-        until the company puts it there."""
+        """The bots of the step's role are the ones offered - the role its
+        codes find (HRP-1408), then the one the company named. HRP-1325:
+        offered - none stands on the step until the company puts it there."""
         c = await _container(db, tenant, user)
         step = await _step(db, tenant, c, ["P1"])
         other = await _agent(db, tenant, user, "extraction", name="Matcher")
@@ -270,8 +321,8 @@ class TestManualPack:
 
         row, _ = await _row(db, tenant, c, step["id"])
         assert (row["agent"]["agent_id"], row["agent"]["pack_manual"]) == (None, False)
-        # Matcher is of the step's role; Writer holds P1 and brings its own.
-        assert offered(row) == [other["id"], mine["id"]]
+        # Matcher is of the step's role; Writer holds P1 and is of another.
+        assert offered(row) == [other["id"]]
 
         await _patch(db, tenant, step, manual_pack_id=await _pack_id(db, "drafting"))
         row, _ = await _row(db, tenant, c, step["id"])
@@ -292,7 +343,7 @@ class TestManualPack:
             row["agent"]["pack_manual"],
             row["agent"]["agent_id"],
         ) == ("extraction", False, None)
-        assert offered(row) == [other["id"], mine["id"]]
+        assert offered(row) == [other["id"]]
 
     async def test_a_blocked_step_keeps_the_named_pack_out_of_the_match(
         self, db, tenant, user, seeded
@@ -322,6 +373,51 @@ class TestManualPack:
         assert [g["kind"] for g in await coverage.gaps(db, tenant.id, c.id)] == [
             "not_automated_yet"
         ]
+
+    @pytest.mark.parametrize("gone", ["switched off", "deleted"])
+    async def test_the_hours_return_to_people_with_the_role_gone(
+        self, db, tenant, user, seeded, gone
+    ):
+        """HRP-1416: the named role was the only one to take the step. Its
+        "code does it" mark stays stored, silently and to no effect."""
+        c = await _container(db, tenant, user)
+        step = await _step(
+            db, tenant, c, ["P5", "P9"], hours_per_run=1, runs_per_year=100
+        )
+        pack = _own_pack(tenant.id)
+        db.add(pack)
+        await db.commit()
+        await _patch(db, tenant, step, manual_pack_id=pack.id, by_code=True)
+        row, result = await _row(db, tenant, c, step["id"])
+        assert (row["hours_lane"], row["code_does"]) == (row["lane"], True)
+        assert result["hours"]["stays"] == 0
+
+        if gone == "switched off":
+            pack.is_active = False
+        else:
+            await db.delete(pack)
+        await db.commit()
+        row, result = await _row(db, tenant, c, step["id"])
+        assert row["agent"] is None
+        assert (row["hours_lane"], result["hours"]["stays"]) == ("people", 100)
+        assert result["hours"]["freed"] == 0
+        assert (row["by_code"], row["code_does"]) == (True, False)
+
+    async def test_the_hours_do_not_depend_on_reading_the_people(
+        self, db, tenant, user, seeded
+    ):
+        """HRP-1416: ``people=False`` - the list, a move of a public check -
+        gives the hours the process screen gives."""
+        c = await _container(db, tenant, user)
+        for codes in (["P1"], ["P1", "P5"], ["P5", "P9"], ["P11", "P12"], ["P6"]):
+            await _step(db, tenant, c, codes, hours_per_run=1, runs_per_year=100)
+        with_people, without = [
+            await coverage.compute(db, tenant.id, c.id, people=people)
+            for people in (True, False)
+        ]
+        assert with_people["hours"]["stays"] == 300
+        for key in ("hours", "shares"):
+            assert with_people[key] == without[key]
 
     async def test_a_named_executor_still_outranks_the_agent(
         self, db, tenant, user, seeded
@@ -370,9 +466,9 @@ class TestManualPack:
         self, db, tenant, user, seeded
     ):
         """HRP-1325: "Fits" is what the PATCH takes. A bot of the tenant's own
-        role that covers the step is offered with its role; once that role
-        is switched off the PATCH refuses the role, so the bot is not
-        offered either."""
+        role that covers a step no role takes is offered with its role; once
+        that role is switched off the PATCH refuses the role, so the bot is
+        not offered either."""
         from app.core.errors import AppError
         from app.modules.ai_workforce import service as agents_service
         from app.modules.ai_workforce.schemas import AgentCreate, PrimitiveOverride
@@ -387,13 +483,17 @@ class TestManualPack:
                 name="Own bot",
                 category="other",
                 pack_id=own.id,
-                primitives=[PrimitiveOverride(code="P1", mode="add")],
+                primitives=[
+                    PrimitiveOverride(code=code, mode="add")
+                    for code in ("P1", "P4", "P5")
+                ],
             ),
             user_id=user.id,
         )
         c = await _container(db, tenant, user)
-        step = await _step(db, tenant, c, ["P1"])
+        step = await _step(db, tenant, c, ["P1", "P4", "P5"])
         row, _ = await _row(db, tenant, c, step["id"])
+        assert row["agent"] is None
         assert row["fitting_bot_ids"] == [bot["id"]]
 
         await db.execute(

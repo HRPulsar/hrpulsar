@@ -225,7 +225,7 @@ export type EmployeeAlertCode =
   | "assessment_pending"
   | "pdp_pending_review";
 
-// HRP-638: development-loop problems, computed from the latest assessment
+// HRP-638: development-loop problems, computed from the done assessments
 // and the open plans. Distinct from the hygiene codes above: several can
 // fire at once, and ``GET /employees?issue=`` filters by them.
 export type EmployeeLoopIssueCode =
@@ -596,6 +596,12 @@ export interface Assessment {
   // HRP-329: true once a calibration was saved — the questionnaire is
   // closed for good (the server rejects submissions with 409).
   has_calibrated_totals?: boolean;
+  // HRP-1226: what the caller may do with this assessment, as the API's
+  // `assessment_access` answers it.
+  can_manage: boolean;
+  can_view_results: boolean;
+  /** Detailed results and the self-versus-manager gap. */
+  can_view_detailed_results: boolean;
 }
 
 export interface AssessmentList {
@@ -863,25 +869,6 @@ export interface AnswerScalePayload {
   levels: AnswerScaleLevelInput[];
 }
 
-// Indicator
-export interface Indicator {
-  id: string;
-  title: string;
-  weight: number;
-  sort_index: number;
-  skill_level_id: string;
-  skill_level_title: string | null;
-  competence_id: string;
-  is_active: boolean;
-  tenant_id: string | null;
-  created_at: string;
-}
-
-// Competence detail (with indicators)
-export interface CompetenceDetail extends Competence {
-  indicators: Indicator[];
-}
-
 // Assessment detail types
 export interface AssessmentParticipant {
   id: string;
@@ -998,6 +985,8 @@ export interface DetailedResultsResponse {
 
 export interface AssessmentDetail extends Assessment {
   initiator_id: string;
+  /** Who created it: full name, or the email when the name is empty. */
+  initiator_name: string | null;
   specialization_id: string | null;
   grade_id: string | null;
   scale_id: string | null;
@@ -1776,17 +1765,6 @@ export interface CandidateQuestion {
   priority: QuestionPriority;
   is_manual: boolean;
   sort_order: number;
-  created_at: string;
-}
-
-export interface AssessmentInvite {
-  id: string;
-  candidate_vacancy_id: string;
-  token: string;
-  email: string;
-  evaluator_name?: string | null;
-  status: string;
-  expires_at: string;
   created_at: string;
 }
 

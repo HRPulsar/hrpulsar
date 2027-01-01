@@ -9,7 +9,8 @@ target-version = ["py314"]
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "BLE"]
+# DTZ005: datetime.now() must be given a timezone (HRP-1390; debt was 0).
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "BLE", "DTZ005"]
 ignore = ["E501", "B008", "E402", "B904"]
 
 [tool.ruff.lint.per-file-ignores]

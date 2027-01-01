@@ -218,7 +218,12 @@ async def test_candidates_ranking_experience_before_reaction(
         emp_reacted.id: {},
         emp_plain.id: {},
     }
-    detail = _card_to_detail(card, breakdown_by_emp=breakdown, can_clear_division=True)
+    detail = _card_to_detail(
+        card,
+        breakdown_by_emp=breakdown,
+        can_clear_division=True,
+        visible_employee_ids=None,
+    )
     ordered = [c["employee_id"] for c in detail["candidates"]]
     assert ordered == [
         emp_qualifies.id,  # qualifying experience wins outright

@@ -11,7 +11,8 @@ import pytest
 from app.core.errors import AppError
 from app.core.security import create_access_token, hash_password
 from app.main import app
-from app.modules.ai import llm_client
+from app.modules.ai import llm_client, providers
+from app.modules.ai_settings import service as ai_settings_service
 from app.modules.auth.models import Role, User, user_roles
 from app.modules.company.models import Tenant
 from app.modules.competence.models import Competence, CompetenceGroup, Indicator
@@ -289,6 +290,69 @@ class TestMapCompetences:
             "skipped": 0,
             "batches": 0,
         }
+        assert llm.calls == []
+
+
+class TestDispatch:
+    """HRP-1401: which model and credentials a mapping run calls with. The
+    model is born in the catalog step alone, so credentials asked for another
+    one, or a call made with another one, show here."""
+
+    MODEL = "model-after-the-catalog"
+    TARGET = providers.GenerationTarget(provider="openai", api_key="the-tenant-s-key")
+
+    def _stand_in(self, monkeypatch, *, refuse: bool) -> list[tuple]:
+        """The settings are read for real; the catalog step and the
+        credentials are stood in for and recorded in the order they ran."""
+        asked: list[tuple] = []
+        read_model = ai_settings_service.get_effective_model_async
+
+        async def checked_model(db, tenant_settings, *, dispatch=True):
+            if not dispatch:
+                # A read projection on the way, not the run's own call.
+                return await read_model(db, tenant_settings, dispatch=False)
+            asked.append(("model", tenant_settings.tenant_id))
+            if refuse:
+                raise AppError("ai_model_unavailable", 409, model="gpt-gone")
+            return self.MODEL
+
+        async def credentials_for(_db, tenant_id, model):
+            asked.append(("credentials", tenant_id, model))
+            return self.TARGET
+
+        monkeypatch.setattr(
+            ai_settings_service, "get_effective_model_async", checked_model
+        )
+        monkeypatch.setattr(providers, "resolve_generation_target", credentials_for)
+        return asked
+
+    async def test_the_run_calls_the_checked_model_with_its_credentials(
+        self, db, tenant, llm, monkeypatch
+    ):
+        asked = self._stand_in(monkeypatch, refuse=False)
+        await _seed(db)
+        await _competence(db, tenant.id, "Contract review")
+
+        result = await mapping_service.map_competences(db, tenant.id)
+
+        assert result.mapped == 1
+        assert asked == [("model", tenant.id), ("credentials", tenant.id, self.MODEL)]
+        call = llm.calls[0]
+        assert (call["model"], call["credentials"]) == (self.MODEL, self.TARGET)
+        assert call["tenant_settings"].tenant_id == tenant.id
+
+    async def test_a_model_the_catalog_refuses_ends_the_run_before_credentials(
+        self, db, tenant, llm, monkeypatch
+    ):
+        asked = self._stand_in(monkeypatch, refuse=True)
+        await _seed(db)
+        await _competence(db, tenant.id, "Contract review")
+
+        with pytest.raises(AppError) as exc:
+            await mapping_service.map_competences(db, tenant.id)
+
+        assert exc.value.code == "ai_model_unavailable"
+        assert asked == [("model", tenant.id)]
         assert llm.calls == []
 
 

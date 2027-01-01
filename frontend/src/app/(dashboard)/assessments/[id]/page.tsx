@@ -6,12 +6,12 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { EmployeeName } from "@/components/employees/employee-name";
 import { EmployeeSummaryLine } from "@/components/employee/employee-summary-line";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isCreditLimitResponse } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCompetenceTree } from "@/hooks/use-competence-tree";
 import { inlineEditKeys, useInlineEdit } from "@/hooks/use-inline-edit";
-import type { AnswerScaleDeleteResult, AnswerScaleDetail, AssessmentDetail, Competence, CompetenceDetail, CompetenceGroupTree, CPAComparisonResult, Employee, EmployeeList, PDP } from "@/lib/types";
+import type { AnswerScaleDeleteResult, AnswerScaleDetail, AssessmentDetail, Competence, CompetenceDetail, CompetenceGroupTree, CPAComparisonResult, Employee, PDP } from "@/lib/types";
 import {
   answerScaleDescription,
   answerScaleLabel,
@@ -23,6 +23,7 @@ import {
   skillLevelLabel,
 } from "@/lib/reference-labels";
 import { scaleOptionSuffix } from "@/lib/scale-option-label";
+import { EmployeeMultiPicker } from "@/components/employee-multi-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -120,6 +121,10 @@ const roleColors: Record<string, string> = {
 // employee and has a route of its own.
 const PARTICIPANT_ROLES = ["manager", "peer", "subordinate"] as const;
 
+// HRP-1409: whoever can still sign in and answer; the other two statuses,
+// inactive and terminated, cannot.
+const PARTICIPANT_STATUSES = ["active", "on_leave"];
+
 // HRP-190 / HRP-192: the Details action buttons read as verbs ("send",
 // "cancel"); keys live in the `assessments` namespace, unknown codes fall
 // back to the raw code with underscores turned into spaces.
@@ -157,23 +162,15 @@ export default function AssessmentDetailPage() {
   const tc = useTranslations("common");
   const tRef = useTranslations("reference");
   const { user: currentUser } = useAuth();
-  const { canManageCatalogues, canManageSection, canViewSection, readsSectionList } =
-    usePermissions();
-  // HRP-826: running assessments is the section's `manage`, not a role
-  // flag - platform_admin reaches it like every section. Reading the
-  // results is the section's list's: `manage`, or `view` for admin, hr and
-  // manager, read-only (QA 27.10) - the API's `runs_assessments` and the
-  // Detailed results route ask the same.
-  const canManage = canManageSection("assessments");
-  const canViewDetailedResults = readsSectionList("assessments");
-  // HRP-243: an Employee-only caller sees the Results card only when
-  // they are the assessee (the `self` participant) AND the assessment is
-  // Done. Peers / subordinates never see results for assessments they
-  // merely participated in. The backend mirrors this — it returns an
-  // empty `results` array — but we also gate render-side so the
-  // condition is explicit in the UI and trivial to test.
-  const isPrivileged = canViewDetailedResults;
+  const { canManageCatalogues, canManageSection, canViewSection } = usePermissions();
   const [assessment, setAssessment] = useState<AssessmentDetail | null>(null);
+  // HRP-1226: what the caller may do here is the API's answer, not derived
+  // from the role, the status or the participants - one's own assessment
+  // started by somebody else is read-only even to an admin. Nothing is
+  // offered until it has loaded.
+  const canManage = assessment?.can_manage ?? false;
+  const canViewResults = assessment?.can_view_results ?? false;
+  const canViewDetailedResults = assessment?.can_view_detailed_results ?? false;
   const [employee, setEmployee] = useState<Employee | null>(null);
   const { tree: competenceTree } = useCompetenceTree();
   const allCompetences = useMemo(
@@ -192,8 +189,23 @@ export default function AssessmentDetailPage() {
     () => PARTICIPANT_ROLES.map((value) => ({ value, label: roleLabel(t, value) })),
     [t],
   );
-  const [partForm, setPartForm] = useState({ employee_id: "", role: "peer" });
-  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [partRole, setPartRole] = useState("peer");
+  const [partIds, setPartIds] = useState<ReadonlySet<string>>(new Set());
+  // Names of whoever was on screen when picked: a refusal names people the
+  // filters may hide by then.
+  const partNames = useRef(new Map<string, string>());
+  // Which of them is being sent, while the batch runs.
+  const [partStep, setPartStep] = useState<{ current: number; total: number } | null>(null);
+  // Employees the server no longer knew when they were being added.
+  const [partGone, setPartGone] = useState<string[]>([]);
+  // HRP-18: the assessee and every existing participant are not offered, so
+  // the same human cannot be added a second time in any role.
+  const partTaken = new Set(partGone);
+  if (assessment) partTaken.add(assessment.employee_id);
+  for (const p of assessment?.participants ?? []) {
+    if (p.employee_id) partTaken.add(p.employee_id);
+  }
+  const partPicked = new Set([...partIds].filter((empId) => !partTaken.has(empId)));
 
   // HRP-715: bumped whenever calibration is saved or cancelled — the
   // divergence block reads its own copy of detailed results and would
@@ -314,6 +326,7 @@ export default function AssessmentDetailPage() {
           // ignore — the button just stays "Create"
         }
       }
+      return detail;
     } catch (err) {
       // HRP-40: 404 is the normal not-visible-to-caller case (Draft for employee,
       // out-of-scope detail) — render the placeholder, don't surface a toast.
@@ -409,18 +422,70 @@ export default function AssessmentDetailPage() {
     }
   }
 
-  async function addParticipant() {
+  function openAddParticipants() {
+    setPartRole("peer");
+    setPartIds(new Set());
+    setPartGone([]);
+    setPartOpen(true);
+  }
+
+  // HRP-1409: the route takes one person per call, so one refusal leaves the
+  // others added; whoever was not stays picked for another try.
+  async function addParticipants() {
+    const ids = [...partPicked];
+    const failed = new Map<string, string>();
+    const gone: string[] = [];
+    const unanswered = new Set<string>();
     setSaving(true);
-    try {
-      await api.post(`/assessments/${id}/participants`, partForm);
-      toast.success(t("toastParticipantAdded"));
-      setPartOpen(false);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("errorParticipantAddFailed"));
-    } finally {
-      setSaving(false);
+    for (const [i, employee_id] of ids.entries()) {
+      setPartStep({ current: i + 1, total: ids.length });
+      try {
+        await api.post(`/assessments/${id}/participants`, { employee_id, role: partRole });
+      } catch (err) {
+        const reason = err instanceof ApiError ? err.message : t("errorParticipantAddFailed");
+        failed.set(employee_id, reason);
+        if (!(err instanceof ApiError)) {
+          unanswered.add(employee_id);
+          continue;
+        }
+        if (err.code === "employee_not_found") gone.push(employee_id);
+        // Out of credits: the rest would be refused the same way.
+        if (isCreditLimitResponse(err.status, { code: err.code })) {
+          for (const untried of ids.slice(i + 1)) failed.set(untried, reason);
+          break;
+        }
+      }
     }
+    // A lost answer is not a refusal: the server may have added the person.
+    for (const p of (await load())?.participants ?? []) {
+      if (p.employee_id && unanswered.has(p.employee_id)) failed.delete(p.employee_id);
+    }
+    const total = ids.length;
+    const counts = { added: total - failed.size, total };
+    if (failed.size === 0) {
+      toast.success(
+        total === 1 ? t("toastParticipantAdded") : t("toastParticipantsPartial", counts),
+      );
+      setPartOpen(false);
+    } else {
+      const lines = [...new Set(failed.values())].map((reason) => {
+        const who = [...failed.keys()].filter((empId) => failed.get(empId) === reason);
+        return t("participantsNotAdded", {
+          names: who.slice(0, 5).map((empId) => partNames.current.get(empId)).join(", "),
+          more: Math.max(0, who.length - 5),
+          reason,
+        });
+      });
+      toast.error(t("toastParticipantsPartial", counts), {
+        description: lines.join("\n"),
+        descriptionClassName: "whitespace-pre-line",
+        duration: 15_000,
+      });
+      setPartIds(new Set(failed.keys()));
+      setPartGone((prev) => [...prev, ...gone]);
+    }
+    setPartStep(null);
+    setSaving(false);
   }
 
   async function saveCriteria(payload: import("@/lib/types").CriteriaUpdate) {
@@ -861,8 +926,6 @@ export default function AssessmentDetailPage() {
   // are locked server-side, so we surface the lock in the UI instead of
   // letting users click a button that 409s.
   // HRP-329: a saved calibration keeps the lock — surveys never reopen.
-  const calibrationLock =
-    !!assessment.calibration_in_progress || !!assessment.has_calibrated_totals;
   // HRP-329 REDO: a calibration lock no longer HIDES the actions. Hiding
   // them left the user with no explanation for the missing button, so the
   // actions stay visible but disabled and a tooltip names the reason. The
@@ -882,15 +945,6 @@ export default function AssessmentDetailPage() {
   // to admin/manager AND to participants — anyone who can already see the page
   // and has both criteria + scale picked.
   const canPreviewQuestions = !!assessment.criteria_type && !!scale;
-  // HRP-243: Employee-only gate for the Results block. Privileged roles
-  // see results in every status that the workflow exposes; an Employee
-  // only sees results when they are the assessee AND the assessment is
-  // Done.
-  const isSelfParticipant = !!currentUser?.id && assessment.participants.some(
-    (p) => p.role === "self" && p.user_id === currentUser.id,
-  );
-  const canViewResults =
-    isPrivileged || (isSelfParticipant && assessment.status_code === "done");
 
   // HRP-731 / HRP-257: growth zones and strengths, split by the one rule
   // the dashboard and the employee card use (isCompetenceGap). Only a
@@ -996,8 +1050,16 @@ export default function AssessmentDetailPage() {
               )}
             </h1>
           )}
-          <p className="text-sm text-muted-foreground">
-            {assessmentTypeTitle(tRef, assessment)}
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="assessment-subtitle"
+          >
+            {assessment.initiator_name
+              ? t("subtitleWithAuthor", {
+                  type: assessmentTypeTitle(tRef, assessment),
+                  author: assessment.initiator_name,
+                })
+              : assessmentTypeTitle(tRef, assessment)}
           </p>
         </div>
         <Badge variant="secondary" className={statusColors[assessment.status_code] || ""}>
@@ -1313,14 +1375,7 @@ export default function AssessmentDetailPage() {
         <CardHeader className="flex-row items-center justify-between">
           <CardTitle className="text-base">{t("participants")}</CardTitle>
           {canAddParticipant && (
-            <Button data-testid="assessment-participants-btn-add" size="sm" variant="outline" onClick={async () => {
-              try {
-                const data = await api.get<EmployeeList>("/employees?limit=100");
-                setEmployees(data.items);
-              } catch { /* ignore */ }
-              setPartForm({ employee_id: "", role: "peer" });
-              setPartOpen(true);
-            }}>
+            <Button data-testid="assessment-participants-btn-add" size="sm" variant="outline" onClick={openAddParticipants}>
               <Plus className="mr-1 h-4 w-4" />
               {t("add")}
             </Button>
@@ -1433,9 +1488,9 @@ export default function AssessmentDetailPage() {
 
       {/* HRP-170: Recommended grade chart unlocks at On Review and stays
           visible for Done and for Cancelled-from-on-review. The backend
-          gates eligibility per assessment.criteria_type, so the presence
-          of a payload is the source of truth here. */}
-      {assessment.recommendation && (
+          gates eligibility per assessment.criteria_type; HRP-1226: it goes
+          with the results, so whoever may not see them gets neither. */}
+      {canViewResults && assessment.recommendation && (
         <AssessmentRecommendationCard recommendation={assessment.recommendation} />
       )}
 
@@ -1647,7 +1702,7 @@ export default function AssessmentDetailPage() {
 
       {/* HRP-154: Detailed results — same visibility window as the
           Results card above (statuses on_review / done / cancelled-from-
-          on-review), restricted to roles that can see calibrated data.
+          on-review), shown by the API's `can_view_detailed_results`.
           HRP-185: the card also drives per-indicator Total calibration —
           it needs the scale snapshot, the in-progress flag, and a callback
           to refresh the parent after start / save / cancel. */}
@@ -1655,7 +1710,9 @@ export default function AssessmentDetailPage() {
         assessmentId={id}
         visible={canViewDetailedResults && assessment.results.length > 0}
         scale={scale ?? null}
-        calibrationInProgress={calibrationLock}
+        // A saved calibration keeps the questionnaire closed but ends the
+        // editing, so `has_calibrated_totals` does not count here (HRP-1226).
+        calibrationInProgress={!!assessment.calibration_in_progress}
         canManage={canManage && !isTerminal}
         onCalibrationChange={async () => {
           await load();
@@ -1779,58 +1836,32 @@ export default function AssessmentDetailPage() {
       </Dialog>
 
       {/* Add participant dialog */}
-      <Dialog open={partOpen} onOpenChange={setPartOpen}>
-        <DialogContent>
+      <Dialog
+        open={partOpen && canAddParticipant}
+        onOpenChange={(open) => {
+          if (!saving) setPartOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl" showCloseButton={!saving}>
           <DialogHeader>
             <DialogTitle>{t("addParticipant")}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label>{tc("employee")}</Label>
-              <Select value={partForm.employee_id} onValueChange={(val) => setPartForm({ ...partForm, employee_id: val })}>
-                <SelectTrigger className="w-full" data-testid="assessment-participant-select-employee">
-                  <SelectValue placeholder={t("selectEmployee")}>
-                    {(() => {
-                      if (!partForm.employee_id) return undefined;
-                      const emp = employees.find((e) => e.id === partForm.employee_id);
-                      return emp ? (emp.user_name || emp.user_email || emp.id.slice(0, 8)) : undefined;
-                    })()}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {(() => {
-                    // HRP-18: hide employees already in this assessment
-                    // (assessee + every existing participant) so the same human
-                    // can't be added a second time in any role.
-                    const takenUserIds = new Set(
-                      assessment.participants.map((p) => p.user_id),
-                    );
-                    const available = employees.filter(
-                      (e) => !takenUserIds.has(e.user_id),
-                    );
-                    if (available.length === 0) {
-                      return (
-                        <div
-                          className="px-2 py-1.5 text-sm text-muted-foreground"
-                          data-testid="assessment-participant-select-empty"
-                        >
-                          {t("everyoneParticipant")}
-                        </div>
-                      );
-                    }
-                    return available.map((emp) => (
-                      <SelectItem key={emp.id} value={emp.id}>
-                        {emp.user_name || emp.user_email || emp.id.slice(0, 8)}
-                      </SelectItem>
-                    ));
-                  })()}
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="min-w-0 space-y-4" inert={saving}>
+            <EmployeeMultiPicker
+              value={partPicked}
+              onChange={(next, shown) => {
+                setPartIds(next);
+                for (const { id: empId, name } of shown) partNames.current.set(empId, name);
+              }}
+              statuses={PARTICIPANT_STATUSES}
+              excludeIds={partTaken}
+              nobodyLeftLabel={t("everyoneParticipant")}
+              testIdPrefix="assessment-participant"
+            />
             <div className="space-y-2">
               <Label>{t("colRole")}</Label>
-              <Select value={partForm.role} items={roleItems} onValueChange={(val) => setPartForm({ ...partForm, role: val })}>
-                <SelectTrigger className="w-full">
+              <Select value={partRole} items={roleItems} onValueChange={setPartRole}>
+                <SelectTrigger className="w-full" data-testid="assessment-participant-select-role">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1843,8 +1874,16 @@ export default function AssessmentDetailPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPartOpen(false)} disabled={saving}>{tc("cancel")}</Button>
-            <Button onClick={addParticipant} disabled={saving || !partForm.employee_id}>
-              {saving ? t("adding") : t("add")}
+            <Button
+              data-testid="assessment-participant-btn-submit"
+              onClick={addParticipants}
+              disabled={saving || partPicked.size === 0}
+            >
+              {partStep
+                ? t("addingStep", partStep)
+                : partPicked.size > 0
+                  ? t("addCount", { count: partPicked.size })
+                  : t("add")}
             </Button>
           </DialogFooter>
         </DialogContent>

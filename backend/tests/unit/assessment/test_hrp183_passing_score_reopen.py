@@ -87,7 +87,7 @@ class TestHRP183PassingScoreRoundtrip:
         )
 
         detail = await service.get_assessment_detail(
-            db, tenant.id, uuid.UUID(str(created["id"]))
+            db, tenant.id, uuid.UUID(str(created["id"])), visible_employee_ids=None
         )
         assert detail["passing_score"] == 95
 
@@ -112,6 +112,6 @@ class TestHRP183PassingScoreRoundtrip:
             CriteriaUpdate(criteria_type="current_positions", passing_score=88),
         )
         detail = await service.get_assessment_detail(
-            db, tenant.id, uuid.UUID(str(created["id"]))
+            db, tenant.id, uuid.UUID(str(created["id"])), visible_employee_ids=None
         )
         assert detail["passing_score"] == 88

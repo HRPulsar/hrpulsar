@@ -11,42 +11,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import enMessages from "../../messages/en.json";
+// The factory's default step is this suite's: one AI drafts for a role.
+import { InProcess } from "./coverage-process-harness";
+import { makeAgent, makeHuman, makeStep as step } from "./coverage-step-factory";
 import type { Lane } from "@/components/coverage/process-lanes";
 import { ProcessMap } from "@/components/coverage/process-map";
 import { ProcessTable } from "@/components/coverage/process-table";
 import { type SecondPart, useStepSecondLine } from "@/components/coverage/step-meta";
 import type { Coverage, CoverageStep } from "@/lib/api/work";
 
-const ANNA = { employee_id: "e-anna", name: "Anna", position: null };
-
-function step(over: Partial<CoverageStep> = {}): CoverageStep {
-  return {
-    step_id: "s1",
-    position: 1,
-    title: "Step",
-    state: "accepted",
-    codes: ["P1"],
-    required_codes: ["P1"],
-    in_scope: true,
-    mode: "draft_then_review",
-    quality: "strong",
-    verdict: "agent",
-    agent: { pack_id: "p1", pack_code: "drafting", agent_id: null, agent_name: null },
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
-    hours_per_year: null,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
-    review_human_share: null,
-    todo: null,
-    ...over,
-  };
-}
+const ANNA = { employee_id: "e-anna", name: "Anna", position: null, status: "active" };
 
 let container: HTMLDivElement;
 let root: Root;
@@ -86,11 +60,13 @@ describe("useStepSecondLine", () => {
   });
 
   it("names who answers for a step AI does", async () => {
-    expect(await secondLine(step({ mode: "automatable", accountable: ANNA }), "ai")).toEqual([{ text: "Answers: Anna" }]);
+    expect(await secondLine(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, accountable: ANNA }), "ai")).toEqual([
+      { text: "Answers: Anna" },
+    ]);
   });
 
   it("names who answers for a step people do (QA task 1)", async () => {
-    expect(await secondLine(step({ mode: "blocked_judgment", accountable: ANNA }), "people")).toEqual([
+    expect(await secondLine(step({ mode: "blocked_judgment", lane: "people", hours_lane: "people", ai_step: false, accountable: ANNA }), "people")).toEqual([
       { text: "Answers: Anna" },
     ]);
   });
@@ -98,22 +74,22 @@ describe("useStepSecondLine", () => {
   it("says nobody is named where the step asks for someone (QA task 2)", async () => {
     const missing = (text: string) => [{ text, tone: "missing" }];
     expect(await secondLine(step({ needs_accountable: true }), "review")).toEqual(missing("Checker not set"));
-    expect(await secondLine(step({ mode: "automatable", needs_accountable: true }), "ai")).toEqual(
+    expect(await secondLine(step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, needs_accountable: true }), "ai")).toEqual(
       missing("Nobody answers for it yet"),
     );
-    expect(await secondLine(step({ mode: "blocked_judgment", needs_accountable: true }), "people")).toEqual(
+    expect(await secondLine(step({ mode: "blocked_judgment", lane: "people", hours_lane: "people", ai_step: false, needs_accountable: true }), "people")).toEqual(
       missing("Nobody answers for it yet"),
     );
   });
 
   it("says nothing where nobody is named and the step asks for nobody", async () => {
     expect(await secondLine(step(), "review")).toEqual([]);
-    expect(await secondLine(step({ mode: "blocked_judgment" }), "people")).toEqual([]);
+    expect(await secondLine(step({ mode: "blocked_judgment", lane: "people", hours_lane: "people", ai_step: false }), "people")).toEqual([]);
   });
 });
 
 describe("a step whose bot is code (HRP-1324)", () => {
-  const bot = (category: "code" | "chat") => ({
+  const bot = (category: "code" | "chat") => makeAgent({
     pack_id: "p1",
     pack_code: "drafting",
     agent_id: "a1",
@@ -125,16 +101,30 @@ describe("a step whose bot is code (HRP-1324)", () => {
     ...COVERAGE,
     // `code_does` is the backend's word: a code bot on the step.
     steps: [
-      step({ step_id: "s1", mode: "automatable", agent: bot(category), code_does: category === "code" }),
+      step({
+        step_id: "s1",
+        mode: "automatable",
+        lane: "ai",
+        hours_lane: "ai",
+        ai_step: true,
+        agent: bot(category),
+        code_does: category === "code",
+      }),
       step({ step_id: "s2", position: 2, agent: bot(category), code_does: category === "code" }),
     ],
   });
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="coverage-match-row-${id}"]`)!;
   const map = (category: "code" | "chat") =>
-    render(<ProcessMap coverage={coverage(category)} ctx={CTX} focus={null} selected={null} onSelect={() => {}} />);
+    render(
+      <InProcess>
+        <ProcessMap coverage={coverage(category)} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
   const table = (category: "code" | "chat") =>
     render(
-      <ProcessTable coverage={coverage(category)} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />,
+      <InProcess>
+        <ProcessTable coverage={coverage(category)} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
     );
 
   it("is Your code on the map's card, in the lane it shares with AI", async () => {
@@ -170,7 +160,8 @@ describe("a step whose bot is code (HRP-1324)", () => {
       reported_by: [],
       silent: false,
     };
-    expect(await secondLine(step({ mode: "automatable", agent: bot("code"), code_does: true, runs }), "ai")).toEqual([
+    const coded = step({ mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, agent: bot("code"), code_does: true, runs });
+    expect(await secondLine(coded, "ai")).toEqual([
       { text: "3 runs in 30 days" },
     ]);
   });
@@ -178,16 +169,39 @@ describe("a step whose bot is code (HRP-1324)", () => {
   it("names the code as the panel does - the name typed, else its code bot's, else the chip's words (QA 21.12)", async () => {
     const steps = [
       // A name typed outranks the code bot's.
-      step({ step_id: "s1", mode: "automatable", agent: bot("code"), code_name: "Python", code_does: true }),
+      step({
+        step_id: "s1",
+        mode: "automatable",
+        lane: "ai",
+        hours_lane: "ai",
+        ai_step: true,
+        agent: bot("code"),
+        code_name: "Python",
+        code_does: true,
+      }),
       // A code step whose bot left with its old role keeps the bot's name.
-      step({ step_id: "s2", position: 2, mode: "automatable", by_code: true, code_name: "sync.py", code_does: true }),
+      step({
+        step_id: "s2",
+        position: 2,
+        mode: "automatable",
+        lane: "ai",
+        hours_lane: "ai",
+        ai_step: true,
+        by_code: true,
+        code_name: "sync.py",
+        code_does: true,
+      }),
       step({ step_id: "s3", position: 3, agent: bot("code"), code_does: true }),
       // Marked as code's with no name: the chip's words.
-      step({ step_id: "s4", position: 4, mode: "automatable", by_code: true, code_does: true }),
+      step({ step_id: "s4", position: 4, mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: true, by_code: true, code_does: true }),
       step({ step_id: "s5", position: 5, by_code: true, code_does: true }),
     ];
     const lines = () => ["s1", "s2", "s3", "s4", "s5"].map((id) => row(id).textContent);
-    await render(<ProcessMap coverage={{ ...COVERAGE, steps }} ctx={CTX} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={{ ...COVERAGE, steps }} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
     const expected = [
       "Your code: Python",
       "Your code: sync.py",
@@ -198,7 +212,9 @@ describe("a step whose bot is code (HRP-1324)", () => {
     lines().forEach((text, i) => expect(text).toContain(expected[i]));
     expect(lines().join(" ")).not.toContain("no bot yet");
     await render(
-      <ProcessTable coverage={{ ...COVERAGE, steps }} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />,
+      <InProcess>
+        <ProcessTable coverage={{ ...COVERAGE, steps }} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
     );
     lines().forEach((text, i) => expect(text).toContain(expected[i]));
   });
@@ -219,23 +235,37 @@ const COVERAGE: Coverage = {
     to_review_after: 0,
     freed: 0,
     automated: 0,
+    fact_30d: null,
   },
   quality: { no: 0, draft: 0, strong: 0, better_than_human: 0 },
   hourly_rate: null,
   hourly_rate_currency: null,
   money: null,
   review_human_share_default: 50,
+  bots: [],
   steps: [
-    step({ step_id: "s1", accountable: { ...ANNA, name: "Anna Maria Petrova-Vodkina" } }),
-    step({ step_id: "s2", position: 2, mode: "blocked_judgment", verdict: "human", accountable: ANNA }),
+    step({ step_id: "s1", accountable: { ...ANNA, name: "Anna Maria Petrova-Vodkina" }, open_items: ["bots"] }),
+    step({
+      step_id: "s2",
+      position: 2,
+      mode: "blocked_judgment",
+      lane: "people",
+      hours_lane: "people",
+      verdict: "human",
+      ai_step: false,
+      accountable: ANNA,
+    }),
   ],
 };
-const CTX = { botsRequired: true };
 const second = (id: string) => document.querySelector<HTMLElement>(`[data-testid="coverage-step-second-${id}"]`);
 
 describe("the second line", () => {
   it("is one truncated line on the map's card, with the full text in its title", async () => {
-    await render(<ProcessMap coverage={COVERAGE} ctx={CTX} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={COVERAGE} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
 
     const line = second("s1")!;
     expect(line.textContent).toBe("Checks: Anna Maria Petrova-Vodkina");
@@ -245,8 +275,8 @@ describe("the second line", () => {
     expect(second("s2")!.textContent).toBe("Answers: Anna");
   });
 
-  const DEEPSEEK = { pack_id: "p1", pack_code: "drafting", agent_id: "a1", agent_name: "DeepSeek", agent_manual: true };
-  const RECRUITER = { employee_id: "e-rec", name: "Recruiter 2010", position: null, label: "assigned" as const, missing_codes: [] };
+  const DEEPSEEK = makeAgent({ pack_id: "p1", pack_code: "drafting", agent_id: "a1", agent_name: "DeepSeek", agent_manual: true });
+  const RECRUITER = makeHuman({ employee_id: "e-rec", name: "Recruiter 2010", position: null, label: "assigned" as const, missing_codes: [] });
   const firstLine = (id: string) =>
     document.querySelector<HTMLElement>(`[data-testid="coverage-match-row-${id}"] > span:nth-of-type(2)`)!;
   // What QA saw: a drafted step with its bot and no checker, and a people's
@@ -254,33 +284,50 @@ describe("the second line", () => {
   const ASKING: Coverage = {
     ...COVERAGE,
     steps: [
-      step({ step_id: "s1", agent: DEEPSEEK, needs_accountable: true }),
+      step({ step_id: "s1", agent: DEEPSEEK, needs_accountable: true, open_items: ["checkers"] }),
       step({
         step_id: "s2",
         position: 2,
         mode: "blocked_judgment",
+        lane: "people",
+        hours_lane: "people",
         verdict: "human",
+        ai_step: false,
         executors: [RECRUITER],
         human: RECRUITER,
         needs_accountable: true,
+        open_items: ["checkers"],
       }),
       step({
         step_id: "s3",
         position: 3,
         mode: "blocked_judgment",
+        lane: "people",
+        hours_lane: "people",
         verdict: "human",
+        ai_step: false,
         executors: [RECRUITER],
         human: RECRUITER,
         accountable: { ...ANNA, name: "Vladimir Sukhov" },
       }),
       // Its open item is the bot's instruction: the first line's.
-      step({ step_id: "s4", position: 4, agent: DEEPSEEK, accountable: ANNA, needs_instruction: true }),
+      step({
+        step_id: "s4",
+        position: 4,
+        agent: DEEPSEEK,
+        accountable: ANNA,
+        needs_instruction: true,
+        open_items: ["instructions"],
+      }),
     ],
   };
-  const ASKING_CTX = { botsRequired: true };
 
   it("keeps who drafts or does the step on the first line, and says who is missing on the second (QA task 2)", async () => {
-    await render(<ProcessMap coverage={ASKING} ctx={ASKING_CTX} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={ASKING} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
 
     expect(firstLine("s1").textContent).toBe("Your bot: DeepSeek");
     expect(second("s1")!.textContent).toBe("Checker not set");
@@ -303,7 +350,11 @@ describe("the second line", () => {
   });
 
   it("names who answers for a people's step under who does it (QA task 1)", async () => {
-    await render(<ProcessMap coverage={ASKING} ctx={ASKING_CTX} focus={null} selected={null} onSelect={() => {}} />);
+    await render(
+      <InProcess>
+        <ProcessMap coverage={ASKING} focus={null} selected={null} onSelect={() => {}} />
+      </InProcess>,
+    );
 
     expect(firstLine("s3").textContent).toBe("Recruiter 2010");
     expect(second("s3")!.textContent).toBe("Answers: Vladimir Sukhov");
@@ -315,7 +366,9 @@ describe("the second line", () => {
 
   it("says the same in the table: who does it in the row, the checker in its column", async () => {
     await render(
-      <ProcessTable coverage={ASKING} ctx={ASKING_CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />,
+      <InProcess>
+        <ProcessTable coverage={ASKING} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
     );
     const cells = (id: string) =>
       [...document.querySelectorAll(`[data-testid="coverage-match-row-${id}"] td`)].map((td) => td.textContent);
@@ -329,7 +382,9 @@ describe("the second line", () => {
 
   it("leaves the checker out of the table's row: it has a Who checks column", async () => {
     await render(
-      <ProcessTable coverage={COVERAGE} ctx={CTX} focus={null} selected={null} openItems={0} onSelect={() => {}} />,
+      <InProcess>
+        <ProcessTable coverage={COVERAGE} focus={null} selected={null} openItems={0} onSelect={() => {}} />
+      </InProcess>,
     );
 
     expect(second("s1")).toBeNull();

@@ -240,54 +240,43 @@ def cleanup_stuck_recruitment_tasks_task(self) -> dict:
     name="app.modules.recruitment.tasks.cleanup_orphan_upload_sessions_task",
 )
 def cleanup_orphan_upload_sessions_task(self) -> dict:
-    """HRP-202: abort upload sessions older than 24h.
+    """HRP-202: retire interview uploads abandoned past their 24 hours.
 
-    Walks ``upload_sessions`` for status='active' rows past their
-    ``expires_at``, aborts the S3 multipart and marks the row
-    ``expired``. Intended to run hourly from celery beat.
+    Hourly from celery beat. The rules live in
+    ``interview_service.cleanup_orphan_upload_sessions``; ``remaining`` is
+    what its per-run limit left for the next hour.
     """
 
-    from sqlalchemy import create_engine, select
-    from sqlalchemy.orm import Session
+    from sqlalchemy import func, select
 
-    from app.config import settings
+    from app.core.task_runner import run_with_async_session
+    from app.modules.recruitment import interview_service
     from app.modules.recruitment.models import UploadSession
 
-    sync_url = settings.database_url.replace("+asyncpg", "+psycopg2")
-    engine = create_engine(sync_url)
-    aborted = 0
-    try:
-        with Session(engine) as db:
-            cutoff = datetime.now(UTC)
-            rows = (
-                db.execute(
-                    select(UploadSession).where(
-                        UploadSession.status == "active",
-                        UploadSession.expires_at <= cutoff,
-                    )
+    async def _run(session_factory) -> dict:
+        async with session_factory() as db:
+            aborted = await interview_service.cleanup_orphan_upload_sessions(db)
+            remaining = await db.scalar(
+                select(func.count())
+                .select_from(UploadSession)
+                .where(
+                    UploadSession.status == "active",
+                    UploadSession.expires_at <= datetime.now(UTC),
                 )
-                .scalars()
-                .all()
             )
-            for row in rows:
-                from app.core.s3 import abort_multipart_upload
+            return {"aborted": aborted, "remaining": remaining}
 
-                try:
-                    abort_multipart_upload(row.s3_key, row.s3_upload_id)
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Could not abort orphan multipart upload %s", row.id
-                    )
-                row.status = "expired"
-                aborted += 1
-            if aborted:
-                db.commit()
-        return {"status": "ok", "aborted": aborted}
+    try:
+        result = run_with_async_session(_run)
     except Exception as exc:  # noqa: BLE001
         logger.exception("cleanup_orphan_upload_sessions_task failed")
         return {"status": "error", "error": str(exc)[:200]}
-    finally:
-        engine.dispose()
+    logger.info(
+        "Orphan upload sweep: %d aborted, %d left for the next run",
+        result["aborted"],
+        result["remaining"],
+    )
+    return {"status": "ok", **result}
 
 
 @celery.task(
@@ -303,35 +292,17 @@ def purge_archived_interviews_task(self) -> dict:
     unrestorable. Intended to run daily from celery beat.
     """
 
-    import asyncio
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-    from app.config import settings
-    from app.database import make_async_engine
+    from app.core.task_runner import run_with_async_session
     from app.modules.recruitment.interview_service import (
         purge_expired_archived_interviews,
     )
 
-    async def _inner() -> int:
-        engine = make_async_engine(
-            settings.database_url,
-            pool_size=2,
-            max_overflow=2,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-        session_factory = async_sessionmaker(
-            engine, class_=AsyncSession, expire_on_commit=False
-        )
-        try:
-            async with session_factory() as db:
-                return await purge_expired_archived_interviews(db)
-        finally:
-            await engine.dispose()
+    async def _run(session_factory) -> int:
+        async with session_factory() as db:
+            return await purge_expired_archived_interviews(db)
 
     try:
-        return {"status": "ok", "purged": asyncio.run(_inner())}
+        return {"status": "ok", "purged": run_with_async_session(_run)}
     except Exception as exc:  # noqa: BLE001
         logger.exception("purge_archived_interviews_task failed")
         return {"status": "error", "error": str(exc)[:200]}
@@ -426,33 +397,15 @@ def apply_recruitment_retention_task(self) -> dict:
     lives in ``gdpr_service.apply_retention``.
     """
 
-    import asyncio
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-    from app.config import settings
-    from app.database import make_async_engine
+    from app.core.task_runner import run_with_async_session
     from app.modules.recruitment.gdpr_service import apply_retention
 
-    async def _inner() -> dict:
-        engine = make_async_engine(
-            settings.database_url,
-            pool_size=2,
-            max_overflow=2,
-            pool_recycle=300,
-            pool_pre_ping=True,
-        )
-        session_factory = async_sessionmaker(
-            engine, class_=AsyncSession, expire_on_commit=False
-        )
-        try:
-            async with session_factory() as db:
-                return await apply_retention(db)
-        finally:
-            await engine.dispose()
+    async def _run(session_factory) -> dict:
+        async with session_factory() as db:
+            return await apply_retention(db)
 
     try:
-        return {"status": "ok", **asyncio.run(_inner())}
+        return {"status": "ok", **run_with_async_session(_run)}
     except Exception as exc:  # noqa: BLE001
         logger.exception("apply_recruitment_retention_task failed")
         return {"status": "error", "error": str(exc)[:200]}

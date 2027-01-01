@@ -8,10 +8,6 @@ import { toast } from "sonner";
 
 interface UseCanvasStateOptions {
   vacancyId: string;
-  /** Limit canvas to one candidate (compact mode). */
-  candidateVacancyId?: string;
-  /** Use a token-based mutation endpoint (invited evaluator). */
-  inviteToken?: string;
   autosaveDelay?: number;
 }
 
@@ -64,8 +60,6 @@ function cellKey(addr: CellAddress) {
 
 export function useCanvasState({
   vacancyId,
-  candidateVacancyId,
-  inviteToken,
   autosaveDelay = 500,
 }: UseCanvasStateOptions): UseCanvasStateResult {
   const t = useTranslations("recruitment");
@@ -93,25 +87,13 @@ export function useCanvasState({
     setLoading(true);
     setError(null);
     try {
-      const url = inviteToken
-        ? `/recruitment/invite/${inviteToken}/canvas`
-        : `/recruitment/vacancies/${vacancyId}/canvas`;
-      const result = await api.get<CanvasData & { evaluator_id?: string }>(url);
-      const filtered = candidateVacancyId
-        ? {
-            ...result,
-            candidates: result.candidates.filter(
-              (c) => c.candidate_vacancy_id === candidateVacancyId,
-            ),
-          }
-        : result;
-      setData(filtered);
+      setData(
+        await api.get<CanvasData>(`/recruitment/vacancies/${vacancyId}/canvas`),
+      );
       // The reload acts as a snapshot reset for the conflict detection —
       // the versions we cached are stale by definition.
       versionMap.current.clear();
-      if (result.evaluator_id) {
-        setSelfEvaluatorId(result.evaluator_id);
-      } else if (!inviteToken && !selfEvaluatorRef.current) {
+      if (!selfEvaluatorRef.current) {
         try {
           const me = await api.get<{ id: string }>("/auth/me");
           setSelfEvaluatorId(me.id);
@@ -126,7 +108,7 @@ export function useCanvasState({
     } finally {
       setLoading(false);
     }
-  }, [vacancyId, candidateVacancyId, inviteToken, t]);
+  }, [vacancyId, t]);
 
   useEffect(() => {
     reload();
@@ -158,36 +140,25 @@ export function useCanvasState({
       edits.map(async (edit) => {
         const key = cellKey(edit);
         try {
-          if (inviteToken) {
-            await api.post(
-              `/recruitment/invite/${inviteToken}/assessments`,
-              {
-                candidate_vacancy_id: edit.candidateVacancyId,
-                competence_id: edit.competenceId,
-                score: edit.next,
-              },
-            );
-          } else {
-            const knownVersion = versionMap.current.get(key);
-            // ``!== undefined`` so a hypothetical version 0 still ships
-            // ``If-Match`` — backend currently starts at 1 but a future
-            // 0-indexed schema would silently disable conflict detection
-            // under a plain truthy check.
-            const headers =
-              knownVersion !== undefined
-                ? { "If-Match": `W/"${knownVersion}"` }
-                : undefined;
-            const response = await api.post<{ version: number }>(
-              `/recruitment/candidate-vacancies/${edit.candidateVacancyId}/assessments`,
-              {
-                competence_id: edit.competenceId,
-                score: edit.next,
-              },
-              headers ? { headers } : undefined,
-            );
-            if (response && typeof response.version === "number") {
-              versionMap.current.set(key, response.version);
-            }
+          const knownVersion = versionMap.current.get(key);
+          // ``!== undefined`` so a hypothetical version 0 still ships
+          // ``If-Match`` — backend currently starts at 1 but a future
+          // 0-indexed schema would silently disable conflict detection
+          // under a plain truthy check.
+          const headers =
+            knownVersion !== undefined
+              ? { "If-Match": `W/"${knownVersion}"` }
+              : undefined;
+          const response = await api.post<{ version: number }>(
+            `/recruitment/candidate-vacancies/${edit.candidateVacancyId}/assessments`,
+            {
+              competence_id: edit.competenceId,
+              score: edit.next,
+            },
+            headers ? { headers } : undefined,
+          );
+          if (response && typeof response.version === "number") {
+            versionMap.current.set(key, response.version);
           }
         } catch (err) {
           if (err instanceof ApiError && err.status === 412) {
@@ -256,7 +227,7 @@ export function useCanvasState({
         t("canvasConflictToast", { count: conflicted.length }),
       );
     }
-  }, [inviteToken, t]);
+  }, [t]);
 
   const scheduleFlush = useCallback(() => {
     if (flushTimer.current) clearTimeout(flushTimer.current);

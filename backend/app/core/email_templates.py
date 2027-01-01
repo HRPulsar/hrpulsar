@@ -1298,59 +1298,6 @@ def _sanitize_subject(text: str) -> str:
     return " ".join(text.split())
 
 
-def render_recruitment_invite_email(
-    token: str,
-    candidate_name: str,
-    vacancy_title: str | None = None,
-    *,
-    expires_in_days: int = 7,
-    locale: str = "en",
-) -> tuple[str, str]:
-    """Return (subject, html_body) for an external evaluator's recruiting invite."""
-    invite_url = public_link(f"/recruitment/invite/{token}", locale)
-    subject = _sanitize_subject(
-        translate(
-            "email.recruitment_invite.subject", locale, candidate_name=candidate_name
-        )
-    )
-    vacancy_line = (
-        translate(
-            "email.recruitment_invite.vacancy_line",
-            locale,
-            vacancy_title=escape(vacancy_title),
-        )
-        if vacancy_title
-        else ""
-    )
-    button = _button(invite_url, translate("email.recruitment_invite.button", locale))
-    content = (
-        _heading(
-            translate(
-                "email.recruitment_invite.heading",
-                locale,
-                candidate_name=escape(candidate_name),
-            )
-        )
-        + _paragraph(
-            translate(
-                "email.recruitment_invite.body",
-                locale,
-                candidate_name=escape(candidate_name),
-                vacancy_line=vacancy_line,
-            )
-        )
-        + f'<div style="margin: 24px 0;">{button}</div>'
-        + _muted(
-            translate(
-                "email.recruitment_invite.note",
-                locale,
-                expires_in_days=expires_in_days,
-            )
-        )
-    )
-    return subject, _render(subject, content, locale=locale)
-
-
 def render_manager_assessment_invite_email(
     token: str,
     candidate_name: str,
@@ -1363,9 +1310,8 @@ def render_manager_assessment_invite_email(
 ) -> tuple[str, str]:
     """Return (subject, html_body) for an HRP-186 external evaluator invite.
 
-    Unlike :func:`render_recruitment_invite_email` (legacy R3 flow), the
-    button targets the ``/public/assessments/{token}`` page and the body
-    carries the recruiter's optional personal message.
+    The button targets the ``/public/assessments/{token}`` page and the
+    body carries the recruiter's optional personal message.
     """
     invite_url = public_link(f"/public/assessments/{token}", locale)
     subject = _sanitize_subject(

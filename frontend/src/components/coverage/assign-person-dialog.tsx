@@ -20,8 +20,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useSaveStep } from "@/components/coverage/process-context";
 import { PeopleSelectList } from "@/components/people-select-list";
-import { type StepPatch, type WorkStep, workApi } from "@/lib/api/work";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
+import { type StepPatch, workApi } from "@/lib/api/work";
 
 export type AssigneeField = "executor_employee_ids" | "accountable_employee_id";
 
@@ -41,7 +43,6 @@ export function AssignPersonDialog({
   currentIds,
   suggestedIds = [],
   onClose,
-  onSaved,
 }: {
   containerId: string;
   stepId: string;
@@ -52,7 +53,6 @@ export function AssignPersonDialog({
    * do's "confirm". Executors only. */
   suggestedIds?: string[];
   onClose: () => void;
-  onSaved: (step: WorkStep) => void;
 }) {
   const t = useTranslations("coverage");
   const tc = useTranslations("common");
@@ -64,6 +64,11 @@ export function AssignPersonDialog({
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(many ? [...currentIds, ...suggestedIds] : currentIds),
+  );
+  const saveStep = useSaveStep();
+  // The checker is saved on the click: only the executors' picks can be lost.
+  useUnsavedChangesGuard(
+    many && (selected.size !== currentIds.length || currentIds.some((id) => !selected.has(id))),
   );
 
   useEffect(() => {
@@ -107,15 +112,10 @@ export function AssignPersonDialog({
 
   async function save(patch: StepPatch) {
     setSaving(true);
-    try {
-      const step = await workApi.updateStep(stepId, patch);
+    if (await saveStep(stepId, patch)) {
       toast.success(t("assignSaved"));
-      onSaved(step);
       onClose();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("saveFailed"));
-      setSaving(false);
-    }
+    } else setSaving(false);
   }
 
   function toggle(id: string) {
@@ -132,7 +132,7 @@ export function AssignPersonDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent
         className="sm:max-w-lg"
         // HRP-1255: open with the window focused, not the search box - a
@@ -151,6 +151,7 @@ export function AssignPersonDialog({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={t("assignSearchPlaceholder")}
+          disabled={saving}
           // HRP-1255: a search over the list below, not a field to fill -
           // the browser's saved emails have no place over the people.
           autoComplete="off"
@@ -187,7 +188,7 @@ export function AssignPersonDialog({
               {t("assignClear")}
             </Button>
           )}
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={saving} onClick={onClose}>
             {t("cancel")}
           </Button>
           {many && (

@@ -1,0 +1,116 @@
+{
+  "compute": {
+    "agent_required": false,
+    "bots": [
+      {
+        "agent_id": "agent:Customer chatbot",
+        "name": "Customer chatbot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      },
+      {
+        "agent_id": "agent:Scheduler",
+        "name": "Scheduler",
+        "pack_code": "coordinator",
+        "pack_id": "pack:coordinator"
+      },
+      {
+        "agent_id": "agent:Voice bot",
+        "name": "Voice bot",
+        "pack_code": "scripted_dialogue",
+        "pack_id": "pack:scripted_dialogue"
+      }
+    ],
+    "candidate_step_ids": [],
+    "container_id": "container:customer_onboarding",
+    "hourly_rate": null,
+    "hourly_rate_currency": null,
+    "hours": {
+      "automated": 0.0,
+      "fact_30d": null,
+      "freed": 0.0,
+      "moves": 0.0,
+      "stays": 0.0,
+      "to_review": 0.0,
+      "to_review_after": 0.0,
+      "total": 0.0,
+      "unestimated": 0
+    },
+    "mapping_pending": false,
+    "money": null,
+    "packs": {
+      "pack:artifact_builder": {
+        "own": false,
+        "title": "Artifact builder"
+      },
+      "pack:compliance_check": {
+        "own": false,
+        "title": "Compliance check"
+      },
+      "pack:coordinator": {
+        "own": false,
+        "title": "Coordinator"
+      },
+      "pack:drafting": {
+        "own": false,
+        "title": "Drafting"
+      },
+      "pack:experiment_design": {
+        "own": false,
+        "title": "Experiment design"
+      },
+      "pack:extraction": {
+        "own": false,
+        "title": "Extraction"
+      },
+      "pack:investigation": {
+        "own": false,
+        "title": "Investigation"
+      },
+      "pack:media_generation": {
+        "own": false,
+        "title": "Media generation"
+      },
+      "pack:scripted_dialogue": {
+        "own": false,
+        "title": "Scripted dialogue"
+      },
+      "pack:triage_router": {
+        "own": false,
+        "title": "Triage and routing"
+      }
+    },
+    "quality": {
+      "better_than_human": 0,
+      "draft": 0,
+      "no": 0,
+      "strong": 0
+    },
+    "review_human_share_default": 50,
+    "shares": null,
+    "status": "draft",
+    "steps": [],
+    "title": "Onboarding a new customer"
+  },
+  "summary": {
+    "automated_share": null,
+    "hours": {
+      "automated": 0.0,
+      "freed": 0.0,
+      "moves": 0.0,
+      "stays": 0.0,
+      "to_review": 0.0,
+      "to_review_after": 0.0,
+      "total": 0.0,
+      "unestimated": 0
+    },
+    "open": {
+      "bots": 0,
+      "checkers": 0,
+      "instructions": 0,
+      "people": 0
+    },
+    "shares": null,
+    "steps": 0
+  }
+}

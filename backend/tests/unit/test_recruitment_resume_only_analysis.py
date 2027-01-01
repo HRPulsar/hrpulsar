@@ -1265,3 +1265,62 @@ class TestRefusedModelFailsBeforeThePaidStage:
         ).scalar_one()
         assert run.status == "failed"
         assert run.current_stage != "competences"
+
+
+class TestTheCallGetsTheCheckedModel:
+    """HRP-1401: the sync rule answers ``(credentials, model)``. The first
+    paid call gets the credentials as resolved and the model as the catalog
+    returned it - not the one the credentials carried, and not the two
+    swapped."""
+
+    async def test_credentials_as_resolved_and_the_model_after_the_catalog(
+        self, db: AsyncSession, tenant, user, cv_pair, monkeypatch
+    ):
+        import asyncio
+
+        import app.modules.ai.llm_client as llm_client
+        from app.config import settings as app_settings
+        from app.modules.ai import model_catalog_service, providers
+        from app.modules.recruitment.tasks import analyze_resume_only_task
+
+        res = await resume_analysis_service.enqueue_resume_only_analysis(
+            db, tenant.id, cv_pair["cv_id"], user.id
+        )
+        await db.commit()
+        target = providers.GenerationTarget(provider="openai", model="byok-model")
+        asked: list[tuple] = []
+
+        def _credentials(sync_db, tenant_id, model):
+            asked.append(("credentials", tenant_id, model))
+            return target
+
+        def _catalog(sync_db, model):
+            asked.append(("catalog", model))
+            return "model-after-the-catalog"
+
+        async def _call(*args, **kwargs):
+            asked.append(("call", kwargs["model"], kwargs["credentials"]))
+            # The answer is not this test's business: the run ends here.
+            raise RuntimeError("the first paid call was reached")
+
+        monkeypatch.setattr(providers, "resolve_generation_target_sync", _credentials)
+        monkeypatch.setattr(
+            model_catalog_service, "resolve_dispatch_model_sync", _catalog
+        )
+        monkeypatch.setattr(llm_client, "generate_json", _call)
+        test_db_url = app_settings.database_url.rsplit("/", 1)[0] + "/hrpulsar_test"
+        monkeypatch.setattr(app_settings, "database_url", test_db_url)
+
+        outcome = await asyncio.to_thread(
+            analyze_resume_only_task.apply, args=(str(res["run_id"]), str(tenant.id))
+        )
+
+        assert outcome.failed()
+        attempt = [
+            ("credentials", tenant.id, None),
+            ("catalog", "byok-model"),
+            ("call", "model-after-the-catalog", target),
+        ]
+        # A failed call is retried, and every attempt resolves the same way.
+        assert asked[:3] == attempt
+        assert asked == attempt * (len(asked) // 3)

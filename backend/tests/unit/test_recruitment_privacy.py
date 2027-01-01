@@ -887,6 +887,96 @@ async def test_export_holds_everything_about_the_candidate(
         assert text_ in dumped, text_
 
 
+async def test_export_holds_the_messages_of_the_invites(
+    db: AsyncSession, tenant, user
+) -> None:
+    """HRP-1423: what the recruiter wrote to evaluators about the candidate -
+    without the evaluator's email and the link's token."""
+
+    async def _invited(tenant_id, user_id, messages: list[str | None]):
+        cand = await _candidate(
+            db, tenant_id, user_id, f"inv-{uuid.uuid4().hex[:8]}@example.com"
+        )
+        vacancy = await service.create_vacancy(
+            db, tenant_id, user_id, VacancyCreate(title="Invites")
+        )
+        cv = await service.attach_candidate(
+            db,
+            tenant_id,
+            user_id,
+            CandidateVacancyCreate(
+                candidate_id=cand.id, vacancy_id=uuid.UUID(str(vacancy["id"]))
+            ),
+        )
+        for message in messages:
+            db.add(
+                AssessmentInvite(
+                    tenant_id=tenant_id,
+                    candidate_vacancy_id=uuid.UUID(str(cv["id"])),
+                    token=f"tok-{uuid.uuid4().hex}",
+                    token_hash=f"hash-{uuid.uuid4().hex}",
+                    email="evaluator@example.com",
+                    evaluator_name="Eva Luator",
+                    expires_at=datetime.now(UTC) + timedelta(days=3),
+                    personal_message=message,
+                )
+            )
+        await db.commit()
+        return cand
+
+    cand = await _invited(tenant.id, user.id, ["Ask about Acme", None])
+    await _invited(tenant.id, user.id, ["about another candidate"])
+    # A row of another tenant pointing at this candidate's card.
+    foreign_tenant = Tenant(name="Other", slug=f"other-{uuid.uuid4().hex[:8]}")
+    db.add(foreign_tenant)
+    await db.flush()
+    own = (
+        (
+            await db.execute(
+                select(AssessmentInvite)
+                .join(
+                    CandidateVacancy,
+                    CandidateVacancy.id == AssessmentInvite.candidate_vacancy_id,
+                )
+                .where(CandidateVacancy.candidate_id == cand.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    db.add(
+        AssessmentInvite(
+            tenant_id=foreign_tenant.id,
+            candidate_vacancy_id=own[0].candidate_vacancy_id,
+            token=f"tok-{uuid.uuid4().hex}",
+            email="foreign@example.com",
+            expires_at=datetime.now(UTC) + timedelta(days=3),
+            personal_message="about another tenant",
+        )
+    )
+    await db.commit()
+
+    payload = await gdpr_service._gather_candidate_payload(db, tenant.id, cand)
+
+    invites = payload["assessment_invites"]
+    assert {i["id"] for i in invites} == {str(i.id) for i in own}
+    assert {i["personal_message"] for i in invites} == {"Ask about Acme", None}
+    assert {i["evaluator_name"] for i in invites} == {"Eva Luator"}
+    dumped = str(payload)
+    for hidden in ("evaluator@example.com", "tok-", "hash-"):
+        assert hidden not in dumped, hidden
+
+    await gdpr_service.gdpr_erase(db, tenant.id, user.id, cand.id)
+    # The erasure updates past the session: read the rows afresh.
+    db.expunge_all()
+    erased = await db.get(Candidate, cand.id)
+    payload = await gdpr_service._gather_candidate_payload(db, tenant.id, erased)
+    assert [i["personal_message"] for i in payload["assessment_invites"]] == [
+        None,
+        None,
+    ]
+
+
 class TestStorageFailure:
     """A blob the storage refuses to delete is queued and retried, never
     reported as gone."""

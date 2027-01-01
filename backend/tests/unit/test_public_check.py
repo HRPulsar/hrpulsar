@@ -21,8 +21,8 @@ from app.modules.ai import llm_client
 from app.modules.auth.models import User
 from app.modules.company.models import Tenant
 from app.modules.primitives import catalog_data
-from app.modules.public_check import router, schemas, service, tasks
-from app.modules.public_check.models import PublicCheck
+from app.modules.public_check import move, router, schemas, service, tasks
+from app.modules.public_check.models import PublicCheck, PublicCheckEmail
 from app.modules.work import service as work_service
 from app.modules.work import tasks as work_tasks
 from app.modules.work.models import WorkContainer, WorkDecompositionSession, WorkStep
@@ -297,6 +297,74 @@ class TestCheckFlow:
             assert (await _run(session_factory, check.id, answer))["status"] == "ready"
             results.append((await client.get(f"{URL}/{token}")).json()["result"])
         assert results[0] == results[1]
+
+    async def test_a_step_no_ai_role_takes_counts_by_its_mode(
+        self, client, db, tenant, user, seeded, enabled, session_factory
+    ):
+        """HRP-1416: a visitor cannot pick an AI role, so the check counts
+        what AI could take by the mode - and a check moved into Coverage
+        follows Coverage's rule: people's until a role takes the step."""
+        # A strong pair and a draft code no one pack holds, and a person's.
+        codes = [["P11", "P12"], ["P13"], ["P6"], ["P6"]]
+        split = {"steps": [{**_SPLIT["steps"][0], "title": f"S{n}"} for n in range(4)]}
+        classes = {
+            "steps": [
+                {
+                    **_CLASSES["steps"][0],
+                    "primitives": step,
+                    "evidence": [
+                        {"code": code, "quote": "q", "confidence": 0.9} for code in step
+                    ],
+                }
+                for step in codes
+            ]
+        }
+
+        def _roleless(*_args, schema=None, **_kwargs):
+            answer = split if schema is DecompositionSchema else classes
+            return schema.model_validate(answer)
+
+        token, check = await _start(client, db, answers={"hourly_rate": 50})
+        await _run(session_factory, check.id, _roleless)
+        result = (await client.get(f"{URL}/{token}")).json()["result"]
+        assert {k: len(v) for k, v in result["buckets"].items()} == {
+            "moves": 1,
+            "to_review": 1,
+            "stays": 2,
+        }
+        assert result["shares"] == {"moves": 25.0, "to_review": 25.0, "stays": 50.0}
+        hours = result["hours"]
+        assert (hours["to_review_after"], hours["freed"]) == (6, 18)
+        assert result["money"]["freed"] == 900.0
+
+        address = PublicCheckEmail(
+            email=user.email.lower(),
+            locale="en",
+            consent_at=datetime.now(UTC),
+            verified_at=datetime.now(UTC),
+            unsubscribe_token_hash=service.hash_token(uuid.uuid4().hex),
+        )
+        db.add(address)
+        await db.flush()
+        await db.execute(
+            update(PublicCheck)
+            .where(PublicCheck.id == check.id)
+            .values(email_id=address.id, expires_at=None)
+        )
+        await db.commit()
+        moved = await move.move_checks(
+            db, tenant_id=tenant.id, user_id=user.id, email=user.email
+        )
+        await db.commit()
+        assert moved == (1, 0)
+        container = await db.scalar(
+            select(WorkContainer).where(WorkContainer.tenant_id == tenant.id)
+        )
+        summary = container.coverage_summary
+        assert summary["shares"] is None
+        assert (summary["hours"]["stays"], summary["hours"]["freed"]) == (48, 0)
+        # The result of the check itself is frozen.
+        assert (await client.get(f"{URL}/{token}")).json()["result"] == result
 
     async def test_the_result_is_frozen_against_later_edits(
         self, client, db, seeded, enabled, session_factory

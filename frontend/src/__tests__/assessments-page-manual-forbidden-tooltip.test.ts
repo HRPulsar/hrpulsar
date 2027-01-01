@@ -53,7 +53,7 @@ describe("Change status modal — Manual forbidden hint (HRP-192 REDO)", () => {
 describe("Create assessment - Single employee needs a title and an employee (HRP-1149)", () => {
   it("derives the missing part from the trimmed title and the picked employee", () => {
     expect(SOURCE).toContain(
-      'const createSingleMissing = !form.title.trim()\n    ? form.employee_id ? "title" : "both"\n    : form.employee_id ? null : "employee";',
+      'const createSingleMissing = createPending ? null : !form.title.trim()\n    ? createEmployee ? "title" : "both"\n    : createEmployee ? null : "employee";',
     );
   });
 

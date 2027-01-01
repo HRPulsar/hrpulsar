@@ -259,23 +259,6 @@ class RecruitmentRoleRead(BaseModel):
     permissions: list[RecruitmentRolePermission]
 
 
-# ─── Audit log ──────────────────────────────────────────────────────
-
-
-class AuditEventRead(BaseModel):
-    id: uuid.UUID
-    user_id: uuid.UUID | None = None
-    user_email: str | None = None
-    user_name: str | None = None
-    action: str
-    entity_type: str
-    entity_id: uuid.UUID | None = None
-    payload_diff: dict | None = None
-    ip: str | None = None
-    user_agent: str | None = None
-    created_at: datetime
-
-
 # ─── GDPR ────────────────────────────────────────────────────────────
 
 

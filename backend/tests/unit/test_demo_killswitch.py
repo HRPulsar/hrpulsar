@@ -36,7 +36,7 @@ from app.modules.recruitment.tasks import (
     analyze_interview_task,
     transcribe_interview_task,
 )
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.unit._consent import sign_consent
@@ -108,6 +108,22 @@ async def _make_demo_setup(
     await db.commit()
     await db.refresh(interview)
     return interview, tenant
+
+
+async def _forget_person(db: AsyncSession, interview: Interview) -> None:
+    """HRP-1422: a candidate added from a resume has no Person row."""
+    await db.execute(
+        update(Candidate)
+        .where(
+            Candidate.id.in_(
+                select(CandidateVacancy.candidate_id).where(
+                    CandidateVacancy.id == interview.candidate_vacancy_id
+                )
+            )
+        )
+        .values(person_id=None)
+    )
+    await db.commit()
 
 
 @pytest.fixture
@@ -516,6 +532,7 @@ async def test_killswitch_analyze_sends_notification(
     """Killswitch must still fire N-06 analysis_ready so the demo user
     sees feedback in the activity timeline."""
     interview, tenant = await _make_demo_setup(db, is_demo=True)
+    await _forget_person(db, interview)
 
     monkeypatch.setattr(
         "app.modules.ai.llm_client.generate_json",
@@ -536,9 +553,11 @@ async def test_killswitch_analyze_sends_notification(
 
     analyze_interview_task.run(str(interview.id), str(tenant.id))
 
-    assert any(
-        c.get("event") == "recruitment.interview.analysis_ready" for c in calls
-    )
+    (call,) = [
+        c for c in calls if c.get("event") == "recruitment.interview.analysis_ready"
+    ]
+    # HRP-1422: the bell reads "AI analysis ready: <name>", not just "ready".
+    assert call["context"]["candidate_name"] == "Elena Volkov"
 
 
 @pytest.mark.asyncio
@@ -602,6 +621,7 @@ async def test_killswitch_transcribe_sends_notification(
 ):
     """Killswitch transcribe must still fire N-05 transcript_ready."""
     interview, tenant = await _make_demo_setup(db, is_demo=True)
+    await _forget_person(db, interview)
     interview.transcription_status = "pending"
     interview.transcript = None
     await db.commit()
@@ -618,9 +638,11 @@ async def test_killswitch_transcribe_sends_notification(
 
     transcribe_interview_task.run(str(interview.id), str(tenant.id))
 
-    assert any(
-        c.get("event") == "recruitment.interview.transcript_ready" for c in calls
-    )
+    (call,) = [
+        c for c in calls if c.get("event") == "recruitment.interview.transcript_ready"
+    ]
+    # HRP-1422: the bell reads "Transcript ready: <name>", not "... None".
+    assert call["context"]["candidate_name"] == "Elena Volkov"
 
 
 @pytest.mark.asyncio
@@ -665,6 +687,116 @@ async def test_killswitch_transcribe_chains_the_analysis(
         )
     ).scalar_one()
     assert refreshed.auto_process is False, "the flag is one-shot"
+
+
+def _notice_that_breaks_the_transaction(db, **_kwargs):
+    """The first recipient's row is committed, the second one's query fails."""
+    from sqlalchemy import text
+
+    db.commit()
+    db.execute(text("SELECT 1/0"))
+
+
+def _notice_that_loses_the_database(db, **_kwargs):
+    """The connection drops and the next one is refused."""
+    from sqlalchemy import event, text
+
+    def _refused(*_args):
+        raise ConnectionError("database is gone")
+
+    db.commit()
+    event.listen(db.get_bind(), "do_connect", _refused)
+    db.connection().invalidate()
+    db.rollback()
+    db.execute(text("SELECT 1"))
+
+
+_BROKEN_NOTICES = pytest.mark.parametrize(
+    "notice",
+    [_notice_that_breaks_the_transaction, _notice_that_loses_the_database],
+)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_notice_does_not_undo_the_transcript(
+    db: AsyncSession, killswitch_on, monkeypatch
+):
+    """HRP-1422: a query that failed inside the notice aborted the task's
+    transaction; its next query then marked the finished transcript failed
+    and retried it - recognised, and billed, a second time."""
+    interview, tenant = await _make_demo_setup(db, is_demo=True)
+    interview.transcription_status = "pending"
+    interview.transcript = None
+    interview.auto_process = True
+    await db.commit()
+    monkeypatch.setattr(
+        "app.modules.recruitment.notifications.notify_sync",
+        _notice_that_breaks_the_transaction,
+    )
+    hops: list[str] = []
+    monkeypatch.setattr(
+        "app.modules.recruitment.tasks.analysis.auto_chain_step",
+        lambda _iv, _tenant, step: hops.append(step),
+    )
+
+    result = transcribe_interview_task.run(str(interview.id), str(tenant.id))
+
+    assert result["status"] == "completed"
+    assert hops == ["analyze"]
+    await db.refresh(interview)
+    assert interview.transcription_status == "completed"
+
+
+@_BROKEN_NOTICES
+@pytest.mark.asyncio
+async def test_a_failed_notice_does_not_undo_the_demo_analysis(
+    db: AsyncSession, killswitch_on, monkeypatch, notice
+):
+    interview, tenant = await _make_demo_setup(db, is_demo=True)
+    monkeypatch.setattr(
+        "app.modules.recruitment.notifications.notify_sync",
+        notice,
+    )
+
+    analyze_interview_task.run(str(interview.id), str(tenant.id))
+
+    await db.refresh(interview)
+    assert interview.analysis_status == "completed"
+
+
+@_BROKEN_NOTICES
+@pytest.mark.asyncio
+async def test_a_failed_notice_leaves_the_analysis_session_usable(
+    db: AsyncSession, killswitch_on, monkeypatch, notice
+):
+    """The real analyses report through ``_notify_analysis_result``: it must
+    neither raise nor hand back a session that refuses the next query."""
+    from app.modules.recruitment.tasks.analysis import _notify_analysis_result
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    interview, tenant = await _make_demo_setup(db, is_demo=True)
+    monkeypatch.setattr(
+        "app.modules.recruitment.notifications.notify_sync",
+        notice,
+    )
+    engine = create_engine(app_settings.database_url.replace("+asyncpg", "+psycopg2"))
+    try:
+        with Session(engine) as own:
+            cv = own.get(CandidateVacancy, interview.candidate_vacancy_id)
+            own.commit()
+            _notify_analysis_result(
+                own,
+                tenant_id=tenant.id,
+                cv=cv,
+                mode="full",
+                ok=True,
+                candidate_name="Elena Volkov",
+            )
+            if notice is _notice_that_breaks_the_transaction:
+                assert own.get(Interview, interview.id) is not None
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.asyncio

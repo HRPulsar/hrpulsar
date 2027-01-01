@@ -33,6 +33,7 @@ def _apply_demo_killswitch_analysis(db, interview, tenant_id: _uuid.UUID) -> dic
         ELENA_INTERVIEW_ANALYSIS,
         TOMAS_INTERVIEW_ANALYSIS,
     )
+    from app.modules.recruitment.common import candidate_display_name
     from app.modules.recruitment.models import (
         AIAssessment,
         Candidate,
@@ -141,7 +142,14 @@ def _apply_demo_killswitch_analysis(db, interview, tenant_id: _uuid.UUID) -> dic
     # interview_service.py uses so the bump semantics stay symmetric
     # across paths (Interview.version is non-null with server default 1).
     interview.version = (interview.version or 1) + 1
+    # Before the commit: nothing below reads the row again, so a database that
+    # goes away during the notice cannot undo the analysis.
+    interview_id = str(interview.id)
     interviewer_id = interview.interviewer_id
+    candidate_name = (
+        candidate_display_name(interview.candidate_vacancy.candidate, fallback="")
+        or None
+    )
     db.commit()
 
     # Mirror the real path: emit N-06 analysis_ready so the interviewer
@@ -156,20 +164,21 @@ def _apply_demo_killswitch_analysis(db, interview, tenant_id: _uuid.UUID) -> dic
             recipient_ids=[interviewer_id] if interviewer_id else [],
             fallback_admins=True,
             context={
-                "interview_id": str(interview.id),
-                "candidate_name": None,
+                "interview_id": interview_id,
+                "candidate_name": candidate_name,
             },
         )
     except Exception:  # noqa: BLE001
-        logger.exception("killswitch analysis notification failed for %s", interview.id)
+        db.rollback()
+        logger.exception("killswitch analysis notification failed for %s", interview_id)
     logger.info(
         "Interview %s analyzed via demo-killswitch (candidate=%s)",
-        interview.id,
+        interview_id,
         candidate_email,
     )
     return {
         "status": "completed",
-        "interview_id": str(interview.id),
+        "interview_id": interview_id,
         "competences": len(seed.get("competence_assessments", [])),
         "demo_killswitch": True,
     }

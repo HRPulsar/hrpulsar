@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import enMessages from "../../messages/en.json";
+import { makeStep, makeWorkStep } from "./coverage-step-factory";
 import type { Coverage, CoverageStep, WorkStep } from "@/lib/api/work";
 
 const updateStep = vi.fn();
@@ -33,64 +34,31 @@ vi.mock("@/hooks/use-permissions", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: toastError } }));
 
 const { HoursEditor } = await import("@/components/coverage/hours-editor");
+const { InProcess } = await import("./coverage-process-harness");
 
 function row(id: string, overrides: Partial<CoverageStep>): CoverageStep {
-  return {
+  return makeStep({
     step_id: id,
-    position: 1,
     title: `Step ${id}`,
-    state: "accepted",
     codes: [],
     required_codes: [],
-    in_scope: true,
-    mode: "draft_then_review",
     quality: "draft",
     verdict: "human",
-    agent: null,
-    human: null,
-    human_backup: false,
-    executors: [],
-    accountable: null,
-    needs_accountable: false,
-    gap_label: null,
+    ai_step: false,
     hours_per_year: 10,
-    hire_need: null,
-    skill_status: "none",
-    tentative: false,
     review_human_share: 50,
-    ...overrides,
-  };
+  }, overrides);
 }
 
 function step(id: string, overrides: Partial<WorkStep> = {}): WorkStep {
-  return {
+  return makeWorkStep({
     id,
-    container_id: "c-1",
-    position: 1,
     title: `Step ${id}`,
-    description: null,
-    phase: null,
-    subject_area: null,
-    responsibility: "none",
-    reversibility: null,
     hours_per_run: 10,
     runs_per_year: 1,
-    output_type: "draft",
     state: "accepted",
-    gap_label: null,
-    notes: null,
-    executor_employee_ids: [],
-    accountable_employee_id: null,
-    review_human_share: null,
-    manual_mode: null,
-    manual_pack_id: null,
-    hourly_rate: null,
-    primitive_codes: [],
-    capabilities: [],
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
     ...overrides,
-  };
+  });
 }
 
 // The process of the feedback thread.
@@ -109,27 +77,30 @@ const COVERAGE: Coverage = {
     to_review_after: 62,
     freed: 65,
     automated: 3,
+    fact_30d: null,
   },
   quality: { no: 1, draft: 2, strong: 1, better_than_human: 0 },
   hourly_rate: null,
   hourly_rate_currency: null,
   money: null,
   review_human_share_default: 50,
+  bots: [],
   steps: [
     row("default", {}),
     row("own", { review_human_share: 30 }),
-    row("agent", { mode: "automatable", review_human_share: null }),
+    row("agent", { mode: "automatable", lane: "ai", hours_lane: "ai", ai_step: false, review_human_share: null }),
   ],
 };
 
 const STEPS = [step("default"), step("own", { review_human_share: 30 }), step("agent")];
 
-const onSaved = vi.fn();
+const stepsSaved = vi.fn();
+const onClose = vi.fn();
 
 /** The process view's side: the coverage catalog's `t`, as it hands it. */
 function Editor({ steps, coverage }: { steps: WorkStep[]; coverage: Coverage }) {
   const t = useTranslations("coverage");
-  return <HoursEditor steps={steps} coverage={coverage} t={t} onClose={() => {}} onSaved={onSaved} />;
+  return <HoursEditor steps={steps} coverage={coverage} t={t} onClose={onClose} />;
 }
 
 let container: HTMLDivElement;
@@ -142,7 +113,8 @@ beforeEach(() => {
     ...patch,
   }));
   toastError.mockReset();
-  onSaved.mockReset();
+  stepsSaved.mockReset();
+  onClose.mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -157,7 +129,9 @@ async function render(coverage: Coverage = COVERAGE, steps: WorkStep[] = STEPS) 
   await act(async () => {
     root.render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <Editor steps={steps} coverage={coverage} />
+        <InProcess canEdit stepsSaved={stepsSaved}>
+          <Editor steps={steps} coverage={coverage} />
+        </InProcess>
       </NextIntlClientProvider>,
     );
   });
@@ -196,7 +170,10 @@ describe("the hours editor", () => {
     await render();
     await save();
 
+    // Nothing to save: the window just closes, nothing is read again.
     expect(updateStep).not.toHaveBeenCalled();
+    expect(stepsSaved).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("sends the share that was typed, and null for the one that was cleared", async () => {
@@ -209,8 +186,9 @@ describe("the hours editor", () => {
       ["default", { review_human_share: 20 }],
       ["own", { review_human_share: null }],
     ]);
-    expect(onSaved).toHaveBeenCalledTimes(1);
-    expect([...onSaved.mock.calls[0][0].keys()]).toEqual(["default", "own"]);
+    expect(stepsSaved).toHaveBeenCalledTimes(1);
+    expect(stepsSaved.mock.calls[0][0].map((s: WorkStep) => s.id)).toEqual(["default", "own"]);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a share the backend would refuse, and sends nothing", async () => {
@@ -251,7 +229,13 @@ describe("the step rate in the hours editor", () => {
     // review share: it is in no review bucket. Which steps the editor lists
     // is the process view's choice (coverage-process-screen.test.tsx).
     await render(
-      { ...PRICED, steps: [...COVERAGE.steps, row("blocked", { mode: "blocked_judgment", review_human_share: null })] },
+      {
+        ...PRICED,
+        steps: [
+          ...COVERAGE.steps,
+          row("blocked", { mode: "blocked_judgment", lane: "people", hours_lane: "people", ai_step: false, review_human_share: null }),
+        ],
+      },
       [...STEPS, step("blocked")],
     );
 

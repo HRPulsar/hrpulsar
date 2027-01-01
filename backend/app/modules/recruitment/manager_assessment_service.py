@@ -116,9 +116,9 @@ def hash_token(token: str) -> str:
     """SHA-256 digest of a token, hex-encoded.
 
     A static SHA-256 is fine here because tokens are 32-byte random
-    ``secrets.token_urlsafe`` strings — the hash is purely to defeat DB
-    dump extraction, not to harden against brute force on a low-entropy
-    secret.
+    ``secrets.token_urlsafe`` strings — there is no low-entropy secret to
+    harden against brute force. It does not protect a DB dump: the invite
+    row keeps the plain token too.
     """
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -191,6 +191,11 @@ async def ensure_default_scale(
         scales[0].is_default = True
         await db.commit()
         await db.refresh(scales[0])
+        log.info(
+            "existing scale made the default: tenant=%s scale=%s",
+            tenant_id,
+            scales[0].id,
+        )
         return scales[0]
 
     scale = AssessmentScale(
@@ -217,6 +222,7 @@ async def ensure_default_scale(
         )
     await db.commit()
     await db.refresh(scale)
+    log.info("default scale created: tenant=%s scale=%s", tenant_id, scale.id)
     return scale
 
 
@@ -1656,6 +1662,7 @@ async def recompute_manager_score(
         cv.manager_score_source_round_id = None
         cv.manager_score_updated_at = datetime.now(UTC)
         await db.commit()
+        log.info("manager score cleared: tenant=%s cv=%s", tenant_id, cv_id)
         return
     cv.manager_score = float(chosen_avg)
     cv.manager_score_source_round_id = chosen.id
@@ -1665,6 +1672,12 @@ async def recompute_manager_score(
     snapshot = vacancy.assessment_scale_snapshot if vacancy else None
     cv.manager_score_weight = _level_to_weight(snapshot, chosen_avg)
     await db.commit()
+    log.info(
+        "manager score recomputed: tenant=%s cv=%s round=%s",
+        tenant_id,
+        cv_id,
+        chosen.id,
+    )
 
 
 async def round_completion(
